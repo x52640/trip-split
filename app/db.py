@@ -558,10 +558,52 @@ def schema_v19(conn: sqlite3.Connection) -> None:
                  "WHERE fx_rate IS NOT NULL AND fx_rate <> ''", (utc_iso(),))
 
 
+# v20（2026-12-18 擁有者後台補完，擁有者後台規格 §5.1、§5.3、§5.4、§5.5）：一次加好整個功能要的表與欄位。
+# - llm_usage：每個真的起來的模型子程序一列（只有數字與群組，不存訊息內容）。token 四欄一起有或一起 NULL；
+#   NULL＝不知道（沒有 result 事件、欄位缺），0＝真的是 0。cost_usd NULL＝不知道。
+# - usage_alerts：用量暴增通知去重。scope＝'group:<group_id>' 或 'all'（不用 NULL：複合主鍵允許 NULL，去重會失效）；
+#   day＝那一列 at 在 TZ_DISPLAY 的日期；kind 目前只有 calls。
+# - group_settings.suspended_at／suspend_prev_enabled：擁有者暫停的時間、暫停當下 enabled 的值（0／1）。
+# - app_heartbeat：單列（id=1）程序啟動時間、pid、版本、worker 最後心跳。
+SCHEMA_V20 = """
+CREATE TABLE llm_usage (
+  usage_id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  group_id TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('image','text','fx')),
+  route TEXT NOT NULL CHECK (route IN ('subscription','api')),
+  model TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('ok','error','timeout','cancelled')),
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cache_read_tokens INTEGER,
+  cache_write_tokens INTEGER,
+  cost_usd REAL
+);
+CREATE INDEX llm_usage_by_group ON llm_usage(group_id, at);
+CREATE INDEX llm_usage_by_at ON llm_usage(at);
+CREATE TABLE usage_alerts (
+  scope TEXT NOT NULL,
+  day TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  at TEXT NOT NULL,
+  PRIMARY KEY (scope, day, kind)
+);
+ALTER TABLE group_settings ADD COLUMN suspended_at TEXT;
+ALTER TABLE group_settings ADD COLUMN suspend_prev_enabled INTEGER CHECK (suspend_prev_enabled IN (0,1));
+CREATE TABLE app_heartbeat (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  started_at TEXT,
+  pid INTEGER,
+  version TEXT,
+  worker_at TEXT
+)
+"""
+
 # 第 N 個元素把 user_version 從 N 升到 N+1；只能往後加，不改舊的。字串＝SQL（以 ; 分句），函式＝收 conn 的轉換。
 MIGRATIONS: list = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
                     SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, schema_v14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17,
-                    SCHEMA_V18, schema_v19]
+                    SCHEMA_V18, schema_v19, SCHEMA_V20]
 
 
 class MigrationError(RuntimeError):

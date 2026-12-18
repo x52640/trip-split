@@ -18,9 +18,10 @@ import tempfile
 import time
 from pathlib import Path
 
-from .. import notify
+from .. import notify, usage
 from ..db import Database, utc_iso
 from ..notify import Notifier
+from ..usage import UsageCall, UsageRecorder
 
 from .base import (
     FX_SCHEMA, RESULT_SCHEMA, TEXT_SCHEMA, CommandConstraints, FxReceipt, parse_fx_result, ExtractionResult, ExtractorError, MemberRef,
@@ -233,6 +234,11 @@ def tools_used(stdout: bytes) -> set[str]:
     return names
 
 
+def _usage_call(kind: str, route: str, model: str) -> UsageCall:
+    """這次模型呼叫的身分；群組讀 usage.CURRENT_GROUP（worker 處理事件時設的）。"""
+    return UsageCall(kind, route, model, usage.CURRENT_GROUP.get())
+
+
 class _NotStarted(ExtractorError):
     """剩餘時間不夠，沒有起子程序（code=timeout）。"""
 
@@ -273,11 +279,14 @@ class ClaudeCliExtractor:
 
     建構時給 api_key_file＋db ⇒ 啟用「額度快用完改用 API」（選路、用量判斷、狀態表 llm_route、通知；
     spec quota-api-fallback §5.3）；沒給 ⇒ 與原本完全相同（只用訂閱、不解析用量、不碰狀態表；
-    scripts/regress_real.py、smoke_text.py 靠這點）。api_only()＝只走 API（smoke_text.py --api）。"""
+    scripts/regress_real.py、smoke_text.py 靠這點）。api_only()＝只走 API（smoke_text.py --api）。
+
+    usage：模型用量記錄（擁有者後台規格 §5.1）；只有 main.build_extractor 會給，腳本自己建的 extractor 不記。"""
 
     def __init__(self, claude_bin: str, token_file: str, model: str, sandbox_root: Path,
                  text_model: str | None = None, *, api_key_file: str = "", db: Database | None = None,
-                 notifier: Notifier | None = None, thresholds: dict[str, float] | None = None):
+                 notifier: Notifier | None = None, thresholds: dict[str, float] | None = None,
+                 usage: UsageRecorder | None = None):
         if not os.path.isabs(claude_bin):
             raise ValueError("claude_bin 必須是絕對路徑")
         if not model.strip() or model.startswith("-"):
@@ -296,20 +305,25 @@ class ClaudeCliExtractor:
         self.thresholds = {"five_hour": 0.95, "seven_day": 0.95, **(thresholds or {})}
         self._api_only = False
         self._api_fail_noticed: float | None = None    # 上次發「API 呼叫失敗」通知（monotonic；記在記憶體）
+        self.usage = usage
 
     @classmethod
     def api_only(cls, claude_bin: str, api_key_file: str, model: str, sandbox_root: Path,
-                 text_model: str | None = None, notifier: Notifier | None = None) -> "ClaudeCliExtractor":
+                 text_model: str | None = None, notifier: Notifier | None = None,
+                 usage: UsageRecorder | None = None) -> "ClaudeCliExtractor":
         """只走 API：不讀訂閱權杖、不經選路、不碰狀態表（smoke_text.py --api；沒權杖檔的只用 API 模式）。
-        notifier：API 呼叫失敗通知（沒給＝只寫 log）。"""
+        notifier：API 呼叫失敗通知（沒給＝只寫 log）。usage：用量記錄（沒給＝不記）。"""
         if not api_key_file:
             raise ValueError("api_only 需要 API 金鑰檔")
-        ex = cls(claude_bin, "", model, sandbox_root, text_model, api_key_file=api_key_file, notifier=notifier)
+        ex = cls(claude_bin, "", model, sandbox_root, text_model, api_key_file=api_key_file, notifier=notifier,
+                 usage=usage)
         ex._api_only = True
         return ex
 
     async def _run(self, args: list[str], env: dict, cwd: Path, stdin: bytes | None,
-                   timeout: float, token: str) -> tuple[int | None, bytes, bytes]:
+                   timeout: float, token: str, *, call: UsageCall | None = None) -> tuple[int | None, bytes, bytes]:
+        """起一個 claude 子程序。call：模型呼叫才給（_flags 的 --help 不給）——子程序起來之後用 try/finally
+        保證剛好記一列用量（ok／error／timeout／cancelled）；例外一律照原樣往外丟。"""
         try:
             proc = await asyncio.create_subprocess_exec(
                 *args, env=env, cwd=str(cwd), stdin=asyncio.subprocess.PIPE,
@@ -332,17 +346,47 @@ class ClaudeCliExtractor:
             await proc.wait()
             return out, err
 
+        ended = "error"          # 起來後的其他例外（例：寫 stdin 時 BrokenPipeError）
+        ended_at: str | None = None  # 子程序結束或被殺的時間（用量的 at；在解析之前取）
+        out = err = b""
         try:
-            out, err = await asyncio.wait_for(communicate(), timeout=max(timeout, 0.1))
-        except TimeoutError:
-            await kill_tree(proc)
-            raise ExtractorError("timeout", f"超過 {timeout:.1f} 秒") from None
-        except BaseException:
-            await kill_tree(proc)
-            raise
-        if err:
-            log.debug("claude stderr: %s", mask(err.decode("utf-8", "replace"), token)[-500:])
-        return proc.returncode, out, err
+            try:
+                out, err = await asyncio.wait_for(communicate(), timeout=max(timeout, 0.1))
+                ended_at = utc_iso()
+            except TimeoutError:
+                ended = "timeout"
+                await kill_tree(proc)
+                ended_at = utc_iso()
+                raise ExtractorError("timeout", f"超過 {timeout:.1f} 秒") from None
+            except asyncio.CancelledError:
+                ended = "cancelled"
+                await kill_tree(proc)
+                ended_at = utc_iso()
+                raise
+            except BaseException:
+                await kill_tree(proc)
+                ended_at = utc_iso()
+                raise
+            ended = ""               # 正常結束：依 stdout 判 ok／error
+            if err:
+                log.debug("claude stderr: %s", mask(err.decode("utf-8", "replace"), token)[-500:])
+            return proc.returncode, out, err
+        finally:
+            if call is not None:
+                self._record(call, ended, ended_at or utc_iso(), proc.returncode, out, err)
+
+    def _record(self, call: UsageCall, ended: str, at: str, code: int | None, out: bytes, err: bytes) -> None:
+        """送出一列用量（不等待、不丟例外）。ok 的唯一定義＝quota.outcome(...).cli_failed 為假。"""
+        if self.usage is None:
+            return
+        try:
+            result = None
+            if not ended:
+                o = quota.outcome(code, out, err)
+                ended, result = ("error" if o.cli_failed else "ok"), o.result
+            self.usage.submit(usage.make_row(call, ended, result, at=at))
+        except Exception:   # noqa: BLE001 — 記用量失敗不影響這次呼叫
+            log.warning("用量記錄失敗", exc_info=True)
 
     async def _flags(self, env: dict, cwd: Path, token: str) -> list[str]:
         if self._optional is None:
@@ -356,16 +400,17 @@ class ClaudeCliExtractor:
         return self._optional
 
     async def _call(self, model: str, system_prompt: str, schema: dict, make_stdin,
-                    timeout: float) -> dict:
+                    timeout: float, kind: str) -> dict:
+        """kind：image／text／fx（用量記錄用，由三個入口傳）。"""
         if self._api_only:
             deadline = asyncio.get_running_loop().time() + timeout
-            return await self._api_call(model, system_prompt, schema, make_stdin, deadline)
+            return await self._api_call(model, system_prompt, schema, make_stdin, deadline, kind=kind)
         if self.route is None:
-            return await self._subscription_only_call(model, system_prompt, schema, make_stdin, timeout)
-        return await self._routed_call(model, system_prompt, schema, make_stdin, timeout)
+            return await self._subscription_only_call(model, system_prompt, schema, make_stdin, timeout, kind)
+        return await self._routed_call(model, system_prompt, schema, make_stdin, timeout, kind)
 
     async def _subscription_only_call(self, model: str, system_prompt: str, schema: dict, make_stdin,
-                                      timeout: float) -> dict:
+                                      timeout: float, kind: str) -> dict:
         """原本的行為（沒設 API 金鑰檔）：一次 claude -p，獨立暫存目錄（finally 清除）、白名單環境、
         總時限內含 --help 檢查。"""
         token = read_token(self.token_file)
@@ -381,7 +426,8 @@ class ClaudeCliExtractor:
             optional = await self._flags(env, cwd, token)
             stdin = make_stdin()
             args = build_args(self.claude_bin, model, optional, system_prompt, schema)
-            code, out, _ = await self._run(args, env, cwd, stdin, deadline - loop.time(), token)
+            code, out, _ = await self._run(args, env, cwd, stdin, deadline - loop.time(), token,
+                                           call=_usage_call(kind, "subscription", model))
             del stdin
             _check_tools(out)
             return structured_output(out, code, token)
@@ -389,7 +435,7 @@ class ClaudeCliExtractor:
             shutil.rmtree(workdir, ignore_errors=True)
 
     async def _attempt(self, model: str, system_prompt: str, schema: dict, make_stdin, deadline: float,
-                       *, token: str | None = None,
+                       *, kind: str, token: str | None = None,
                        api_key: str | None = None,
                        min_start: float = MIN_START_SEC) -> tuple[int | None, bytes, bytes]:
         """一次子程序（訂閱或 API）：自己的暫存目錄；起子程序前一刻剩餘不到 min_start 秒（預設 1 秒；
@@ -409,7 +455,8 @@ class ClaudeCliExtractor:
             remaining = deadline - loop.time()
             if remaining < min_start:
                 raise _NotStarted("timeout", f"剩餘 {max(remaining, 0):.1f} 秒，不啟動 claude")
-            code, out, err = await self._run(args, env, cwd, stdin, remaining, cred)
+            code, out, err = await self._run(args, env, cwd, stdin, remaining, cred, call=_usage_call(
+                kind, "subscription" if token is not None else "api", model))
             del stdin
             return code, out, err
         finally:
@@ -431,7 +478,7 @@ class ClaudeCliExtractor:
         self._notify(notify.msg_api_failed(kind))
 
     async def _api_call(self, model: str, system_prompt: str, schema: dict, make_stdin, deadline: float,
-                        min_start: float = MIN_START_SEC) -> dict:
+                        min_start: float = MIN_START_SEC, *, kind: str) -> dict:
         """API 呼叫（§5.3 第 7 點）：只帶 ANTHROPIC_API_KEY；不解析 rate_limit_event、不動狀態；
         失敗不回頭用訂閱。"""
         try:
@@ -441,7 +488,7 @@ class ClaudeCliExtractor:
             raise
         try:
             code, out, err = await self._attempt(model, system_prompt, schema, make_stdin, deadline,
-                                                 api_key=key, min_start=min_start)
+                                                 kind=kind, api_key=key, min_start=min_start)
         except ExtractorError as exc:
             if exc.code == "cli":
                 self._api_failed("other")
@@ -474,13 +521,13 @@ class ClaudeCliExtractor:
             return False
 
     async def _routed_call(self, model: str, system_prompt: str, schema: dict, make_stdin,
-                           timeout: float) -> dict:
+                           timeout: float, kind: str) -> dict:
         """選路 → 訂閱呼叫 → 收集訊號 → 判斷 → 狀態更新 → 必要時用 API 重做（spec §5.3）。"""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         choice = await self._choose()
         if choice.mode == "api":
-            return await self._api_call(model, system_prompt, schema, make_stdin, deadline)
+            return await self._api_call(model, system_prompt, schema, make_stdin, deadline, kind=kind)
         started = utc_iso()
         token: str | None = None
         token_error: ExtractorError | None = None
@@ -493,7 +540,7 @@ class ClaudeCliExtractor:
         if token is not None:
             # 逾時、無法執行等例外照原樣往外丟：沒有任何訊號，不動狀態（試回名額停在 30 分鐘後）
             code, out, err = await self._attempt(model, system_prompt, schema, make_stdin, deadline,
-                                                 token=token)
+                                                 kind=kind, token=token)
             o = quota.outcome(code, out, err)
             sig = quota.collect(o, self.thresholds)
             log.debug("訂閱用量：%s", " ".join(
@@ -523,7 +570,7 @@ class ClaudeCliExtractor:
                 try:
                     # 起 API 子程序前一刻（讀金鑰、--help、組 stdin 之後）再用 10 秒門檻檢查一次
                     return await self._api_call(model, system_prompt, schema, make_stdin, deadline,
-                                                min_start=REDO_MIN_SEC)
+                                                min_start=REDO_MIN_SEC, kind=kind)
                 except _NotStarted:
                     log.info("額度路由：剩餘不到 %s 秒，不用 API 重做", REDO_MIN_SEC)
                     raise orig from None
@@ -552,7 +599,7 @@ class ClaudeCliExtractor:
                       timeout: float) -> ExtractionResult:
         output = await self._call(
             self.model, SYSTEM_PROMPT, RESULT_SCHEMA,
-            lambda: build_user_message(images, user_text, members, sender_key, constraints), timeout)
+            lambda: build_user_message(images, user_text, members, sender_key, constraints), timeout, "image")
         return parse_result(output, len(images))
 
     async def extract_text(self, user_text: str, members: list[MemberRef], sender_key: str,
@@ -561,10 +608,10 @@ class ClaudeCliExtractor:
         output = await self._call(
             self.text_model, text_prompt(), TEXT_SCHEMA,
             lambda: build_text_message(user_text, members, sender_key, today, examples, quoted_entry, followup),
-            timeout)
+            timeout, "text")
         return parse_text_intent(output)
 
     async def extract_fx(self, image: Path, timeout: float) -> FxReceipt:
         """換匯收據：讀圖模型（CLAUDE_MODEL），無工具；只抄印出的數字，計算由程式做。"""
-        output = await self._call(self.model, FX_PROMPT, FX_SCHEMA, lambda: build_fx_message(image), timeout)
+        output = await self._call(self.model, FX_PROMPT, FX_SCHEMA, lambda: build_fx_message(image), timeout, "fx")
         return parse_fx_result(output)

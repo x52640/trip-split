@@ -103,6 +103,8 @@ class GroupConf:
     settle_currency: str = "TWD"    # 「結算」預設：幣別代碼（合併成那個幣別，預設 TWD）／original（原幣分開）
     owner_user_id: str | None = None    # 啟用這個群組的人（群組管理者）；None＝舊群組（擁有者的）
     owner_active: bool = False          # owner 仍有權限（是擁有者，或 hosts 裡仍是 approved）
+    suspended_at: str | None = None     # 擁有者暫停的時間（v20）；None＝沒有暫停
+    suspend_prev_enabled: int | None = None   # 暫停當下 enabled 的值（0／1）；沒有暫停＝None
 
     @property
     def max_split(self) -> int:
@@ -143,7 +145,8 @@ def load(conn: sqlite3.Connection, group_id: str, settings: Settings) -> GroupCo
         settle_mentions=env.settle_mentions if row["settle_mentions"] is None else bool(row["settle_mentions"]),
         co_admins=co, setup_step=row["setup_step"], enabled_at=row["enabled_at"],
         settle_currency=row["settle_currency"] if row["settle_currency"] in SETTLE_CURRENCIES else SETTLE_DEFAULT,
-        owner_user_id=owner, owner_active=owner_active)
+        owner_user_id=owner, owner_active=owner_active,
+        suspended_at=row["suspended_at"], suspend_prev_enabled=row["suspend_prev_enabled"])
 
 
 def apply(settings: Settings, conf: GroupConf) -> Settings:
@@ -211,7 +214,8 @@ def ensure_row(conn: sqlite3.Connection, group_id: str) -> None:
 
 
 _FIELDS = {"enabled", "country", "currency", "tz", "trip_start", "trip_end", "expected_members", "retention_until",
-           "settle_mentions", "co_admin_user_ids", "setup_step", "enabled_at", "settle_currency", "owner_user_id"}
+           "settle_mentions", "co_admin_user_ids", "setup_step", "enabled_at", "settle_currency", "owner_user_id",
+           "suspended_at", "suspend_prev_enabled"}
 
 
 def update(conn: sqlite3.Connection, group_id: str, **values) -> None:

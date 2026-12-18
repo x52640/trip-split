@@ -85,7 +85,7 @@ class Runner:
         self.api: list = []
         self.calls: list[tuple[str, float, dict]] = []
 
-    async def __call__(self, args, env, cwd, stdin, timeout, token):
+    async def __call__(self, args, env, cwd, stdin, timeout, token, *, call=None):
         mode = "api" if "ANTHROPIC_API_KEY" in env else "sub"
         self.calls.append((mode, timeout, dict(env)))
         queue = self.sub if mode == "sub" else self.api
@@ -877,7 +877,7 @@ def test_migration_v17_to_v18(tmp_path):
                     conn.execute(stmt)
     conn.execute("PRAGMA user_version = 17")
     conn.close()
-    assert migrate(path) == 19 == len(MIGRATIONS)
+    assert migrate(path) == 20 == len(MIGRATIONS)
     with Database(path).read() as c:
         rows = [dict(r) for r in c.execute("SELECT * FROM llm_route")]
         assert len(rows) == 1
@@ -890,7 +890,7 @@ def test_migration_v17_to_v18(tmp_path):
             c.execute("INSERT INTO llm_route (id, mode, updated_at) VALUES (2, 'api', 'x')")
         with pytest.raises(sqlite3.IntegrityError):
             c.execute("UPDATE llm_route SET mode='other' WHERE id=1")
-    assert migrate(path) == 19                                   # 重跑不動
+    assert migrate(path) == 20                                   # 重跑不動
 
 
 # ---------------------------------------------------------------- smoke_text.py --api

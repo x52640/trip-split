@@ -22,11 +22,25 @@
   --mirror-dir / BACKUP_MIRROR_DIR  鏡像位置（空白＝不鏡像）
   --mirror-keep-days / BACKUP_MIRROR_KEEP_DAYS  鏡像端 DB 備份保留天數（預設同 --keep-days）
 結束碼：0 全部成功；1 本機備份失敗；2 本機備份成功但鏡像失敗或有警告。
+
+狀態檔（擁有者後台規格 §5.6）：每次結束（含失敗）原子寫入 <來源資料庫所在目錄>/backup-status.json，
+後台（app/system_status.py）與健康檢查（scripts/healthcheck.py）讀它：
+  attempt_at   這次開始的時間（UTC ISO，帶時區）
+  exit         0／1／2（同結束碼）
+  local_ok_at  最後一次本機備份成功的時間；這次本機失敗就沿用上一次的值（連同 local_file、local_size）
+  local_file   本機備份檔名（只有檔名，不含路徑）
+  local_size   本機備份檔大小（bytes）
+  mirror       off（沒設鏡像或這次本機失敗沒做）／ok／failed／warn
+  error        固定的分類字串（見 ERROR_CODES），不含路徑或例外原文；成功＝null
+  source_id    備份的是哪個 DB：sha256(resolve 後的 DB 絕對路徑) 前 16 碼（不洩漏路徑；健康檢查比對用）
+寫狀態檔失敗只寫 stderr，不改結束碼。
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -34,7 +48,7 @@ import sqlite3
 import stat
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -43,14 +57,23 @@ NAME_FMT = "%Y%m%d-%H%M"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 MIRROR_DB_DIR = "daily"
 MIRROR_IMAGES_DIR = "images"
+STATUS_FILE = "backup-status.json"
+# 狀態檔 error 欄位的固定分類（小寫英數底線；後台只收這種格式）
+ERROR_CODES = ("db_not_found", "sqlite_error", "integrity_failed", "os_error", "unexpected",
+               "mirror_dir_missing", "mirror_integrity_failed", "mirror_io_error", "mirror_warning",
+               "mirror_interrupted")
 
 
 class BackupError(Exception):
-    pass
+    def __init__(self, message: str, code: str = "sqlite_error"):
+        super().__init__(message)
+        self.code = code
 
 
 class MirrorError(Exception):
-    pass
+    def __init__(self, message: str, code: str = "mirror_io_error"):
+        super().__init__(message)
+        self.code = code
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -77,10 +100,14 @@ def _parse_env_file(path: Path) -> dict[str, str]:
 
 
 def setting(name: str) -> str:
-    """環境變數優先，其次 .env（ENV_FILE 或 <專案>/.env）；沒設定回空字串。"""
-    if os.environ.get(name):
+    """環境變數優先，其次 .env（ENV_FILE 或 <專案>/.env）；沒設定回空字串。
+    跟 app/config.py 的 Settings.load 同規則：環境變數只要存在（即使是空字串）就蓋掉 .env。"""
+    if name in os.environ:
         return os.environ[name].strip()
-    env_file = Path(os.environ.get("ENV_FILE") or ".env")
+    raw = os.environ.get("ENV_FILE", ".env")
+    if not raw:                     # ENV_FILE 設成空字串 → 不讀 .env（同 Settings.load：Path("") 不是檔案）
+        return ""
+    env_file = Path(raw)
     if not env_file.is_absolute():
         env_file = PROJECT_ROOT / env_file
     return _parse_env_file(env_file).get(name, "").strip()
@@ -111,7 +138,7 @@ def integrity_ok(path: Path) -> tuple[bool, str]:
 def make_backup(db: Path, backup_dir: Path, now: datetime | None = None) -> Path:
     """一致性備份；成功回傳備份檔路徑，失敗丟 BackupError（不留半成品）。"""
     if not db.is_file():
-        raise BackupError(f"找不到資料庫：{db}")
+        raise BackupError(f"找不到資料庫：{db}", "db_not_found")
     now = now or datetime.now()
     backup_dir.mkdir(parents=True, exist_ok=True)
     target = backup_dir / f"ledger-{now.strftime(NAME_FMT)}.db"
@@ -131,7 +158,7 @@ def make_backup(db: Path, backup_dir: Path, now: datetime | None = None) -> Path
             src.close()
         ok, detail = integrity_ok(tmp)
         if not ok:
-            raise BackupError(f"備份 integrity_check 失敗：{detail}")
+            raise BackupError(f"備份 integrity_check 失敗：{detail}", "integrity_failed")
         os.replace(tmp, target)
     except sqlite3.Error as exc:
         raise BackupError(f"備份失敗：{exc}") from exc
@@ -250,7 +277,7 @@ def mirror(backup: Path, images_dir: Path, mirror_dir: Path, keep_days: int,
            now: datetime | None = None) -> MirrorResult:
     """把本次 DB 備份與收據圖片同步到 mirror_dir。失敗丟 MirrorError。"""
     if not mirror_dir.is_dir():
-        raise MirrorError(f"鏡像位置不存在或不是資料夾（外接硬碟沒掛載？）：{mirror_dir}")
+        raise MirrorError(f"鏡像位置不存在或不是資料夾（外接硬碟沒掛載？）：{mirror_dir}", "mirror_dir_missing")
     result = MirrorResult()
     try:
         mirror_db = mirror_dir / MIRROR_DB_DIR
@@ -259,7 +286,7 @@ def mirror(backup: Path, images_dir: Path, mirror_dir: Path, keep_days: int,
         copy_atomic(backup, target)
         ok, detail = integrity_ok(target)
         if not ok:
-            raise MirrorError(f"鏡像的 DB 備份 integrity_check 失敗：{detail}")
+            raise MirrorError(f"鏡像的 DB 備份 integrity_check 失敗：{detail}", "mirror_integrity_failed")
         result.db_copy = target
         result.db_pruned = prune(mirror_db, keep_days, now)
         rows = image_rows(backup)
@@ -270,6 +297,55 @@ def mirror(backup: Path, images_dir: Path, mirror_dir: Path, keep_days: int,
     except (OSError, sqlite3.Error) as exc:
         raise MirrorError(f"{type(exc).__name__}: {exc}") from exc
     return result
+
+
+# ---- 狀態檔 ----
+
+def utc_iso(dt: datetime) -> str:
+    """跟 app.db.utc_iso 同一個格式（UTC、毫秒、Z）。"""
+    dt = dt.astimezone(UTC)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def _previous_status(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_status(path: Path, status: dict) -> None:
+    """暫存檔＋os.replace 原子寫入。本機這次失敗 → local_ok_at／local_file／local_size 沿用上一次的值，
+    但只在上一次是同一個 DB（source_id 相同）時；不同或舊檔沒有 source_id → 三欄 null。
+    寫失敗只寫 stderr（不含例外原文以外的東西），不丟例外。"""
+    out = dict(status)
+    if out.get("local_ok_at") is None:
+        prev = _previous_status(path)
+        same = prev.get("source_id") is not None and prev.get("source_id") == out.get("source_id")
+        for key in ("local_ok_at", "local_file", "local_size"):
+            out[key] = prev.get(key) if same else None
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        print(f"[backup] 寫狀態檔失敗（不影響備份結果）：{type(exc).__name__}", file=sys.stderr)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def source_id(db: Path) -> str:
+    """DB 的識別碼：sha256(resolve 後的絕對路徑) 前 16 碼。健康檢查用它確認狀態檔是 bot 那個 DB 的備份。"""
+    return hashlib.sha256(str(Path(db).resolve()).encode("utf-8")).hexdigest()[:16]
+
+
+def new_status(now: datetime) -> dict:
+    return {"attempt_at": utc_iso(now), "exit": 1, "local_ok_at": None, "local_file": None,
+            "local_size": None, "mirror": "off", "error": "unexpected"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -283,6 +359,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mirror-keep-days", type=int, default=None)
     args = parser.parse_args(argv)
     db = args.db or default_db()
+    status = new_status(datetime.now(UTC))
+    status["source_id"] = source_id(db)
+    try:
+        return run(args, db, status)
+    finally:
+        # 跟 source_id 同一個基準：LEDGER_DB 是符號連結時寫在連結指向的 DB 所在目錄（健康檢查讀那裡）
+        write_status(Path(db).resolve().parent / STATUS_FILE, status)
+
+
+def run(args: argparse.Namespace, db: Path, status: dict) -> int:
+    """備份＋鏡像；結果同時記進 status（main 結束時寫狀態檔）。"""
     backup_dir = args.backup_dir or default_backup_dir()
     keep_days = args.keep_days if args.keep_days is not None else int(setting("BACKUP_KEEP_DAYS") or 14)
     images_dir = args.images_dir or db.parent / "images"
@@ -295,20 +382,31 @@ def main(argv: list[str] | None = None) -> int:
     try:
         target = make_backup(db, backup_dir)
         removed = prune(backup_dir, keep_days)
-    except (BackupError, OSError) as exc:
+    except BackupError as exc:
         print(f"[backup] 失敗：{exc}", file=sys.stderr)
+        status.update(exit=1, error=exc.code)
         return 1
+    except OSError as exc:
+        print(f"[backup] 失敗：{exc}", file=sys.stderr)
+        status.update(exit=1, error="os_error")
+        return 1
+    size = target.stat().st_size
+    status.update(exit=0, error=None, local_ok_at=utc_iso(datetime.now(UTC)), local_file=target.name,
+                  local_size=size)
     stamp = datetime.now().isoformat(timespec="seconds")
-    print(f"[backup] {stamp} ok {target} ({target.stat().st_size} bytes)"
+    print(f"[backup] {stamp} ok {target} ({size} bytes)"
           f"；清除舊備份 {len(removed)} 份")
     for path in removed:
         print(f"[backup]   已刪 {path.name}")
     if mirror_dir is None:
         return 0
+    # 鏡像真的完成前先記成失敗：Ctrl-C 或非預期例外中斷時，finally 寫的狀態檔不會把它記成成功（例外照往外丟）
+    status.update(exit=2, mirror="failed", error="mirror_interrupted")
     try:
         res = mirror(target, images_dir, mirror_dir, mirror_keep)
     except MirrorError as exc:
         print(f"[backup] {stamp} 鏡像失敗（本機備份已完成）：{exc}", file=sys.stderr)
+        status.update(exit=2, mirror="failed", error=exc.code)
         return 2
     print(f"[backup] 鏡像 ok {res.db_copy}；清除鏡像舊備份 {len(res.db_pruned)} 份；"
           f"收據新增 {res.images_copied}、已有 {res.images_skipped}、到期刪除 {res.images_deleted}")
@@ -316,7 +414,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[backup]   {msg}")
     for msg in res.warnings:
         print(f"[backup] {stamp} 鏡像警告：{msg}", file=sys.stderr)
-    return 2 if res.warnings else 0
+    if res.warnings:
+        status.update(exit=2, mirror="warn", error="mirror_warning")
+        return 2
+    status.update(exit=0, mirror="ok", error=None)
+    return 0
 
 
 if __name__ == "__main__":

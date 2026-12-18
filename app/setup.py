@@ -376,6 +376,11 @@ def enable_prompt(conn, settings: Settings, ctx: Ctx) -> Reply:
     只有擁有者／已核准的群組管理者 @我 才建 group_settings 列（陌生人亂 @ 不留設定）。"""
     if not ctx.user_id:
         return Reply([], {"command": "setup", "error": "forbidden"})
+    if _suspended(conn, ctx.group_id):
+        # 擁有者暫停中：不管誰 @我 都不寫 setup_step（保留暫停前的精靈進度）；不是擁有者 → 暫停說明
+        if not settings.is_global_owner(ctx.user_id):
+            return _suspended_reply("enable_prompt")
+        return build(enable_view(), settings, {"step": "enable_prompt"})
     if hosts.is_approved(conn, settings, ctx.user_id):
         group_conf.ensure_row(conn, ctx.group_id)
         group_conf.update(conn, ctx.group_id, setup_step="enable")
@@ -383,8 +388,20 @@ def enable_prompt(conn, settings: Settings, ctx: Ctx) -> Reply:
 
 
 def join_reply(conn, settings: Settings, ctx: Ctx) -> Reply:
-    """bot 被邀進未啟用的群組（join 事件）→ 主動回啟用卡（說明私人機器人、要核准）。"""
+    """bot 被邀進未啟用的群組（join 事件）→ 主動回啟用卡（說明私人機器人、要核准）。
+    擁有者暫停中的群組：不是擁有者（join 事件通常沒有 userId）→ 暫停說明。"""
+    if _suspended(conn, ctx.group_id) and not settings.is_global_owner(ctx.user_id):
+        return _suspended_reply("join")
     return build(enable_view(), settings, {"step": "join"})
+
+
+def _suspended(conn, group_id: str) -> bool:
+    row = conn.execute("SELECT suspended_at FROM group_settings WHERE group_id=?", (group_id,)).fetchone()
+    return row is not None and row["suspended_at"] is not None
+
+
+def _suspended_reply(step: str) -> Reply:
+    return Reply([hosts.SUSPENDED], {"command": "setup", "step": step, "error": "suspended"})
 
 
 def summary(conn, settings: Settings, ctx: Ctx, note: str | None = None, prefix: str | None = None) -> Reply:
@@ -508,6 +525,8 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
             return build(enable_view(), settings, {"step": "enable_prompt"}, "這個群組還沒啟用記帳")
         if step == "enable":
             check = hosts.enable_check(conn, settings, conf, uid)
+            if check == "suspended":          # 擁有者暫停中：不 claim、不寫任何欄位
+                return _suspended_reply("enable")
             if check == "other":
                 return Reply([hosts.OTHER_OWNER], {"command": "setup", "step": "enable", "error": "other_owner"})
             if check == "limit":
@@ -543,8 +562,10 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
             return summary(conn, settings, ctx, prefix="這個群組已經啟用了")
         now = datetime.now(UTC)
         local = now.astimezone(_tz(conf)).date()
+        if conf.suspended_at:       # 只有擁有者到得了這裡（enable_check）：在場手動覆寫＝清掉暫停
+            hosts.log(conn, uid, "group_resume", None, group=ctx.group_id, result="owner_enable")
         group_conf.update(conn, ctx.group_id, enabled=1, enabled_at=now.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-                          setup_step="country",
+                          setup_step="country", suspended_at=None, suspend_prev_enabled=None,
                           retention_until=group_conf.retention_for(conf.trip_end, local).isoformat())
         if (web := web_action(settings, ctx.group_id)) is not None:     # 有設定網頁：只回一張〔⚙️ 開始設定〕
             return build(web_start_view(web), settings, {"step": "enable", "web": True})

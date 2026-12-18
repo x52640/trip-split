@@ -218,7 +218,7 @@ def test_structured_output_tool_always_allowed(tmp_path, monkeypatch):
     ex._optional = ["--restricted", "--permission-prompts"]
     outputs = []
 
-    async def fake_run(args, env, cwd, stdin, timeout, token):
+    async def fake_run(args, env, cwd, stdin, timeout, token, *, call=None):
         return 0, outputs.pop(0), b""
     monkeypatch.setattr(ex, "_run", fake_run)
 

@@ -401,14 +401,21 @@ def test_migration_v19_keeps_every_row_and_schema(tmp_path: Path):
         before = {t: _dump(c, t) for t in _SAME_TABLES + ("expenses", "group_settings", "fx_live_quotes")}
         schema = {t: (_cols(c, t), _fks(c, t), _indexes(c, t)) for t in ("expenses", "group_settings")}
         fx_before = _dump(c, "fx_quotes")
-    assert migrate(path) == 19 == len(MIGRATIONS)
+    assert migrate(path) == 20 == len(MIGRATIONS)
     with connect(path) as c:
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
         assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1               # 平常連線照舊 ON
+        # v20 在 group_settings 尾端加了 suspended_at、suspend_prev_enabled（舊列都是 NULL）；比對時去掉
+        v20 = {"group_settings": 2}
         for t in _SAME_TABLES + ("expenses", "group_settings"):
-            assert _dump(c, t) == before[t], t                                   # 逐列相同（含原 id）
+            rows = _dump(c, t)
+            if t in v20:
+                assert all(r[-v20[t]:] == (None,) * v20[t] for r in rows), t
+                rows = [r[:-v20[t]] for r in rows]
+            assert rows == before[t], t                                          # 逐列相同（含原 id）
         for t in ("expenses", "group_settings"):
-            assert (_cols(c, t), _fks(c, t), _indexes(c, t)) == schema[t], t     # 欄位、DEFAULT、外鍵、UNIQUE、索引
+            cols = _cols(c, t)[:-v20[t]] if t in v20 else _cols(c, t)
+            assert (cols, _fks(c, t), _indexes(c, t)) == schema[t], t            # 欄位、DEFAULT、外鍵、UNIQUE、索引
         sql = {r["name"]: r["sql"] for r in c.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL")}
         assert "'MYR','TWD'" not in sql["expenses"] and "('MY','TW')" not in sql["group_settings"]
         assert "CHECK (kind IN ('expense','repayment'))" in sql["expenses"]
@@ -430,7 +437,7 @@ def test_migration_v19_keeps_every_row_and_schema(tmp_path: Path):
         assert ledger.get_fx(c, "G") == Decimal("8.4746") and ledger.get_fx(c, "H") is None
         avg = fx_receipt.average(c, "G", "MYR", "TWD")                  # B 批：平均改用原始總額（不先捨入）
         assert (avg.n, avg.rate) == (1, Fraction(1000000, 118000))
-    assert migrate(path) == 19                                                   # 重跑不動
+    assert migrate(path) == 20                                                   # 重跑不動
 
 
 def test_after_v19_can_record_jpy_set_japan_and_settle_jpy(tmp_path: Path):
@@ -491,7 +498,7 @@ def test_migration_rolls_back_when_foreign_key_check_fails(tmp_path: Path):
         assert c.execute("PRAGMA user_version").fetchone()[0] == 18
         assert "'MYR','TWD'" in c.execute("SELECT sql FROM sqlite_master WHERE name='expenses'").fetchone()[0]
         assert c.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='fx_rates_set'").fetchone()[0] == 0
-    assert db.MIGRATIONS[-1] is db.schema_v19
+    assert db.MIGRATIONS[18] is db.schema_v19
 
 
 def test_admin_rate_group_settles_identically_after_v19(tmp_path: Path):

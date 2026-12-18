@@ -262,10 +262,10 @@ def group_code(settings: Settings, group_id: str) -> str:
 # ---- 連結 token：base64url(groupId | 到期 | HMAC) ----
 # purpose：form＝記帳表單（M4c）、ledger＝網頁帳本（M5）、invite＝群組管理者邀請連結（subject 是邀請 nonce，
 # 不是 groupId；hosts.py）、join＝加入網頁、setup＝設定網頁（2026-12-16）；金鑰不同，互相打不開。
-# setup_code 不是 token：設定訊息的群組碼（group_code）。
+# setup_code 不是 token：設定訊息的群組碼（group_code）。admin_group 也不是 token：後台的群組代號（hosts.group_ref）。
 _PURPOSES = {"form": b"liff-link-v1", "ledger": b"liff-ledger-v1", "invite": b"liff-host-invite-v1",
              "join": b"liff-join-v1", "setup": b"liff-setup-v1",
-             "setup_code": b"liff-setup-group-code-v1"}
+             "setup_code": b"liff-setup-group-code-v1", "admin_group": b"admin-group-ref-v1"}
 
 
 def _key(settings: Settings, purpose: str = "form") -> bytes:

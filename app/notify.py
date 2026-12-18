@@ -1,9 +1,11 @@
-"""擁有者通知（Telegram）：額度切換、權杖失效、API 失敗等（spec quota-api-fallback §5.4）。
+"""擁有者通知（Telegram）：額度切換、權杖失效、API 失敗（spec quota-api-fallback §5.4）、
+用量偏高（app/usage.py；擁有者後台規格 §5.3）。
 
 - 背景發送（create_task 並保留參考），不阻塞記帳回覆；每則最多嘗試一次，失敗只寫 log，不補送。
 - bot token 每次從檔案讀，不寫 log；例外字串可能含網址（含 token），記 log 前遮罩。
 - TELEGRAM_BOT_TOKEN_FILE 與 TELEGRAM_CHAT_ID 都設才發；沒設就只寫 log（INFO，內容同通知）。
-- 訊息內容不含任何使用者資料，只有額度狀態。
+- 額度與 API 通知只有額度狀態，不含使用者資料。用量通知含朋友名字、備註、群組名（擁有者後台看得到的名稱），
+  不含 userId、groupId、訊息內容。
 """
 
 from __future__ import annotations
@@ -81,6 +83,15 @@ class Notifier:
         """等背景通知送完（測試、關機用）。"""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+    async def wait_sent(self, timeout: float) -> None:
+        """關機用：等背景通知最多 timeout 秒（不取消還沒送完的；逾時只寫 log）。"""
+        pending = {t for t in self._tasks if not t.done()}
+        if not pending:
+            return
+        _, left = await asyncio.wait(pending, timeout=timeout)
+        if left:
+            log.warning("關機：還有 %d 則通知 %s 秒內沒送完", len(left), timeout)
 
 
 # ---------------------------------------------------------------- 訊息（不含使用者資料）
