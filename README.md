@@ -1,0 +1,114 @@
+# LINE 群組分帳機器人
+
+把 LINE 機器人拉進旅行群組，大家用平常講話的方式記帳（「晚餐 1500 我付的，酒 600 是 M 喝的，其他平分」），或丟收據照片，機器人記下每一筆、算出最後誰該轉多少給誰。
+
+> 個人作品，不保證維護。
+
+## 亮點：AI 讀收據，程式驗算
+
+旅行最麻煩的是收據：日本便利商店 8%／10% 兩種稅率混在一張、居酒屋的お通し和服務費、藥妝店的免稅區和折價券。丟一張照片到群組，模型讀出結構化欄位（小計、折扣、服務費、稅、尾數調整、總額、幣別、日期），**程式再用算式驗算**，對不上就標成「待確認」，不會讓 AI 編出來的數字直接進帳。
+
+<table>
+<tr>
+<td width="50%"><img src="docs/demo/receipts/02_jp_izakaya.jpg" alt="居酒屋收據"></td>
+<td width="50%"><img src="docs/demo/receipts/03_jp_drugstore_taxfree.jpg" alt="藥妝店免稅收據"></td>
+</tr>
+</table>
+
+| 示範收據 | 讀出的總額 | 驗算 | 看點 |
+|---|---|---|---|
+| 🇯🇵 便利商店：8%／10% 混合、內含稅、值引 | ¥3,867 | ✅ 換算法後吻合 | 折扣是否已扣在小計裡，程式自動試其他組合 |
+| 🇯🇵 居酒屋：4 人お通し、服務費 10%、外稅 10% | ¥20,678 | ✅ | 小計 17,090 ＋ 服務費 1,709 ＋ 稅 1,879 |
+| 🇯🇵 藥妝店：免稅區＋課稅區、¥1,000 折價券、拍歪 | ¥18,822 | — | 收據上印的「免稅額 ¥1,744」是沒付的稅，模型沒把它當成要付的錢 |
+| 🇹🇼 電子發票：10% 服務費 | NT$2,244 | ✅ | |
+| 🇲🇾 餐廳：服務費＋SST 6%＋尾數 −0.01、模糊又傾斜 | RM 132.80 | ✅ | 連 −0.01 的現金尾數都讀到 |
+
+> 示範收據是為這個 repo 合成的（店名、地址、電話皆虛構），原始 HTML 在 [`docs/demo/receipts/src/`](docs/demo/receipts/src/)，正確答案在 [`expected.json`](docs/demo/receipts/expected.json)。
+
+**真實收據測試**（ICDAR 2019 SROIE 馬來西亞收據，圖片因授權未收錄）：
+
+| 測試 | 結果 |
+|---|---|
+| 32 張真實收據掃描，總額 | 32/32 正確 |
+| 6 張模擬手機拍攝（傾斜、陰影、模糊、低解析、偏暗） | 6/6 正確 |
+| 2 張讀不到的（嚴重模糊、總額被裁掉） | 2/2 回報「讀不到」，**0 次亂猜** |
+| 驗算 | 28 張直接吻合、4 張換算法吻合、1 張不符 → 標為待確認 |
+| 速度 | 每張約 5 秒 |
+
+細節見 [ARCHITECTURE.md §3 收據辨識](ARCHITECTURE.md)。
+
+> ⚠️ **模型憑證注意**：訂閱權杖（CLAUDE_CODE_OAUTH_TOKEN）只適合個人、小範圍自用測試；使用前請自行確認 Anthropic 的使用條款是否允許。多人、公開或商業營運務必改用 Anthropic API 金鑰，否則可能違反使用條款並有法律風險。
+
+## 主要功能
+
+- **口語記帳**：句子交給 Claude 理解（誰付、誰分、哪個數字是金額），程式只驗證事實（金額要出現在原文、人要是已登記成員）；看不懂就用按鈕反問，不亂猜。
+- **收據讀圖**：拍收據照片，模型讀出各項金額、幣別、日期，程式驗算；讀不清楚就回「讀不到」，不猜數字（見上方亮點）。
+- **彈性分攤**：平分、指定某幾人、某人負擔固定金額、按份數（「阿明帶小孩算兩份」）。
+- **多幣別與結算**：支援 19 種貨幣、30 多個旅遊目的地（收據辨識實測過日本、台灣、馬來西亞）；外幣記帳、台幣結算（兆豐銀行牌價或手動匯率）、換匯收據；結算列出誰該轉多少給誰（欠最多的先配應收最多的，筆數少）。
+- **Flex 卡片＋按鈕**：記帳卡、結算卡、明細、確認與修改都用按鈕操作。
+- **LIFF 網頁**：在 LINE 裡開的記帳表單、加入頁、群組設定精靈、網頁帳本（含收據、修改紀錄、結算推演）。
+- **群組自助設定**：國家／幣別、日期、人數（最多 12 人）、管理員；可借給朋友的群組使用。
+- **保存期限**：到期自動刪收據圖片與原始訊息，帳目文字保留；每日備份腳本。
+
+## 架構
+
+FastAPI 收 LINE webhook → 事件寫進 SQLite 佇列 → 背景 worker 處理 → 用 reply API 回覆。模型呼叫透過 Claude Code CLI（`claude -p`）在隔離的暫存目錄、白名單環境變數、無工具模式下執行。完整架構（收據辨識與驗算、按鈕提問、多幣別結算、測試策略）見 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+程式註解中的「SPEC §x」編號指向內部規格文件，未收錄於此 repo。
+
+| 資料夾 | 內容 |
+|---|---|
+| `app/main.py` | FastAPI 入口：`/webhook`、LIFF 頁面與 API、`/help` |
+| `app/worker/` | 事件佇列處理：文字、圖片、換匯收據流程、回覆遞送 |
+| `app/commands/` | 各指令（記帳、結算、成員、別名、設定、LIFF 表單…）與路由 |
+| `app/entries/` | 記帳的計畫、確認、寫入 |
+| `app/extractor/` | 模型呼叫（`claude_cli.py`）、提示詞（`prompt*.md`）、輸出 schema 與解析 |
+| `app/flex/` | LINE Flex 卡片產生 |
+| `app/static/` | LIFF 網頁與說明網頁（純 HTML／JS） |
+| `app/settle.py`、`app/ledger.py` | 結算與帳本計算 |
+| `app/db.py` | SQLite schema 與 migration |
+| `scripts/` | 備份／還原演練、真模型回歸測試、卡片與帳本本機預覽、讀圖 benchmark |
+| `deploy/` | macOS launchd 範本 |
+| `tests/` | pytest（不連網、不呼叫真模型） |
+| `ARCHITECTURE.md` | 架構說明 |
+
+## 本機執行
+
+需要：Python 3.12 以上、[Claude Code CLI](https://code.claude.com)、一個 LINE Messaging API 頻道、Anthropic API 金鑰。
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+cp .env.example .env && chmod 600 .env
+```
+
+在 `.env` 填：
+
+- `LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`（LINE Developers 後台）
+- `ADMIN_USER_IDS`：你自己的 LINE userId
+- `CLAUDE_BIN`：`claude` 的絕對路徑
+- `ANTHROPIC_API_KEY_FILE`：只含 API 金鑰的檔案（`chmod 600`），`CLAUDE_CODE_OAUTH_TOKEN_FILE` 留空＝只走 API
+
+> ⚠️ 訂閱權杖（CLAUDE_CODE_OAUTH_TOKEN）只適合個人、小範圍自用測試；使用前請自行確認 Anthropic 的使用條款是否允許。多人、公開或商業營運務必改用 Anthropic API 金鑰，否則可能違反使用條款並有法律風險。
+
+啟動：
+
+```bash
+.venv/bin/uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8790
+```
+
+LINE 需要 https 的 webhook，可用 Cloudflare Tunnel、ngrok 等把 `https://你的網域/webhook` 轉到本機 8790，再到 LINE Developers 設定 webhook URL、開啟「Allow bot to join group chats」。把機器人拉進群組後 `@機器人` 就會帶你設定。LIFF 網頁、網頁帳本、說明網頁是選配，設定方式見 `.env.example`。
+
+## 測試
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+測試全部用假的 LINE 與假的 `claude` 腳本，不連網、不花模型費用。`scripts/regress_real.py` 才會呼叫真模型。
+
+**收據測試圖片未收錄**：`tests/fixtures/receipts/` 不在這個 repo；要跑 `scripts/bench_extract.py` 請自備收據圖片與 `manifest.json`（例如 ICDAR 2019 SROIE 資料集）。
+
+## 授權
+
+MIT，見 [LICENSE](LICENSE)。

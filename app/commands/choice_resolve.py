@@ -1,0 +1,225 @@
+"""待選問題（按鈕或打字回答）。"""
+
+from __future__ import annotations
+
+from .. import learn, ledger
+from ..config import Settings
+from ..context import Ctx, Reply, close_job, ensure_open, respond
+from ..db import Database
+
+from .repayment import record_repay
+from .command_lines import run_lines
+
+
+def typed_choice(db: Database, settings: Settings, ctx: Ctx, text: str) -> Reply | Ctx | None:
+    from .. import choices
+    with db.read() as conn:
+        row = choices.latest_open(conn, ctx.group_id, ctx.user_id or "")
+    if row is None:
+        return None
+    opt = choices.typed_option(row, text)
+    if opt is None:
+        return None
+    return resolve_choice(db, settings, ctx, row["choice_id"], opt)
+
+
+def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: str) -> Reply | Ctx:
+    """選了之後：取消／合併／分開／幣別 → 交易內記帳並結束事件；成員 → 回傳換好名字的 Ctx 讓呼叫端重跑。"""
+    import dataclasses
+    import json
+    from .. import choices
+    from ..entries import Ask, _Abort, ask_reply, commit_items, items_reply
+    try:
+        with db.write() as conn:
+            ensure_open(conn, ctx, settings)
+            row = choices.get(conn, ctx.group_id, token)
+            err = choices.check(row, settings, ctx, opt)
+            if err:
+                reply = Reply([err], {"choice": row["kind"] if row else None, "error": "choice"})
+                close_job(conn, ctx, reply)
+                return reply
+            payload = json.loads(row["payload"])
+            kind = row["kind"]
+            if opt == "cancel":
+                choices.close(conn, row, "cancelled")
+                reply = Reply(["好，已取消" + ("" if kind == "command" else "，沒有記帳")], {"choice": kind, "opt": opt})
+                close_job(conn, ctx, reply)
+                return reply
+            if kind == "list" and opt == "merge" and (block := _merge_blocked(conn, settings, ctx, payload)):
+                reply = Reply([block], {"choice": kind, "error": "merge_too_large"})   # 不關題：還能選「分開記」
+                close_job(conn, ctx, reply)
+                return reply
+            if not choices.close(conn, row, "done"):
+                reply = Reply(["這題已經處理過了"], {"choice": kind, "error": "choice"})
+                close_job(conn, ctx, reply)
+                return reply
+            if kind == "multi":
+                return _resolve_multi(conn, settings, ctx, row, payload, opt)
+            if kind == "repay":
+                reply = _resolve_repay(conn, settings, ctx, row, payload, opt)
+                close_job(conn, ctx, reply)
+                return reply
+            if kind == "options":                         # 語義不明的選項：記住（發問者本人選的才記）→ 照一般意圖跑
+                full = payload["resolved"][opt]
+                label = dict(payload["options"])[opt]
+                learned = None
+                if ctx.user_id == row["user_id"]:
+                    learned = learn.learn(conn, settings, ctx, payload["llm_text"], payload["sender"], full,
+                                          payload["choices"])
+                learn.log_event(settings, "chosen", text=payload["llm_text"], choice=label,
+                                resolved=learn.describe(full), learned=learned is not None)
+                return learn.Resolved(learn.resolved_ctx(ctx, payload["text"], row["user_id"], payload["mentions"]),
+                                      full)
+            if kind == "ask":                             # 記帳提問的答案按鈕（§7.5）：用原句跑一般記帳路徑（不學習）
+                from .. import clarify
+                clarify.forget_text(conn, ctx.group_id, row["user_id"], payload["text"])
+                return learn.Resolved(learn.resolved_ctx(ctx, payload["text"], row["user_id"], payload["mentions"]),
+                                      payload["resolved"][opt])
+            if kind == "command":                         # 執行：用發問者身分、同一套指令函式（權限、驗證照舊）
+                as_creator = dataclasses.replace(ctx, user_id=row["user_id"], mentions=payload["mentions"],
+                                                 quoted_id=None)
+                reply = run_lines(conn, settings, as_creator, payload["lines"])
+                close_job(conn, ctx, reply)
+                return reply
+            if kind == "member":
+                name = next(c["name"] for c in payload["candidates"] if f"m{c['id']}" == opt)
+                text = payload["text"].replace(payload["name"], name, 1)
+                return dataclasses.replace(ctx, text=text, user_id=row["user_id"], mentions=payload["mentions"],
+                                           quoted_id=payload["quoted"])
+            if kind == "list":
+                planned = choices.list_items(payload, opt)
+                if not payload["currency"]:
+                    reply = ask_reply(conn, settings, ctx, Ask(
+                        "currency", {"items": [choices.item_dict(i, n) for i, n in planned],
+                                     **({"foreign": payload["foreign"]} if payload.get("foreign") else {})}))
+                    close_job(conn, ctx, reply)
+                    return reply
+            else:   # currency
+                planned = [(dataclasses.replace(i, currency=opt), n)
+                           for i, n in (choices.item_from(d) for d in payload["items"])]
+            created, cards, seq_nos, blocks = commit_items(conn, settings, ctx, planned)
+            reply = items_reply(settings, created, cards, seq_nos, blocks)
+            reply.result.update(choice=kind, opt=opt)
+            close_job(conn, ctx, reply)
+            return reply
+    except _Abort as exc:
+        return respond(db, settings, ctx, Reply([str(exc)], {"error": "ledger"}))
+
+
+def _resolve_multi(conn, settings: Settings, ctx: Ctx, row, payload: dict, opt: str) -> Reply:
+    """一句話多筆：all_k／me_k 補上第 k 筆的分攤者後重出預覽；confirm → 同一個交易寫入全部。"""
+    import dataclasses
+    from .. import choices, ledger
+    from ..entries import Roster, commit_items, items_reply
+    from ..intent import multi_preview
+    if opt == "confirm":
+        planned = []
+        for d in payload["items"]:
+            item, notes = choices.item_from(d)
+            if item.participant_ids == [item.payer_member_id]:
+                notes.append("自己負擔（不影響誰欠誰，只算進花費總額）")
+            planned.append((item, notes))
+        created, cards, seq_nos, blocks = commit_items(conn, settings, ctx, planned)
+        reply = items_reply(settings, created, cards, seq_nos, blocks)
+        reply.result.update(choice="multi", opt=opt)
+        close_job(conn, ctx, reply)
+        return reply
+    if opt.startswith("cur_"):                       # 幣別題：全部記成選的幣別（不支援的幣別＝不換算），再出一次預覽
+        code = payload.pop("foreign", None)
+        payload.pop("ask", None)
+        chosen = opt[4:]
+        items = []
+        for d in payload["items"]:
+            item, notes = choices.item_from(d)
+            try:                                     # 選了的幣別金額不合（例：日圓有小數）→ 整筆 rollback、題目留著
+                ledger.validate_amounts(chosen, item.amount_minor, item.split, settings.max_amount_minor)
+            except ledger.LedgerError as exc:
+                from ..entries import _Abort
+                raise _Abort(f"{item.description or '這筆'}：{exc}") from None
+            if code:
+                notes.append(f"原本寫的是 {code}，依你的選擇記成 {chosen}（沒有換算）")
+            items.append(choices.item_dict(dataclasses.replace(item, currency=chosen), notes))
+        payload["items"] = items
+        payload.pop("options", None)
+        reply = multi_preview(conn, settings, ctx, payload)
+        close_job(conn, ctx, reply)
+        return reply
+    k = int(opt.split("_")[1])
+    roster = Roster(conn, ctx.group_id)
+    item, item_notes = choices.item_from(payload["items"][k])
+    if opt.startswith("all_"):
+        ids = [r["member_id"] for r in roster.active]
+    else:
+        ids = [payload["sender"]]
+    payload["items"][k] = choices.item_dict(dataclasses.replace(item, participant_ids=ids), item_notes)
+    payload["unresolved"] = [i for i in payload["unresolved"] if i != k]
+    payload.pop("options", None)
+    reply = multi_preview(conn, settings, ctx, payload)
+    close_job(conn, ctx, reply)
+    return reply
+
+
+def _resolve_repay(conn, settings: Settings, ctx: Ctx, row, payload: dict, opt: str) -> Reply:
+    """還款卡：ok／repay → 跟打字「還款 X 給 Y N」同一個寫入函式（用發問者身分）；expense → 一般記帳（代墊）；
+    p<id>／q<id> → 補上還錢／收錢的人：都齊了就直接登記（還款或記帳不確定 → 再出二選一卡）。"""
+    import dataclasses
+    from ..entries import commit_items, items_reply
+    from ..intent import repay_card
+    as_creator = dataclasses.replace(ctx, user_id=row["user_id"], mentions=[], quoted_id=None)
+    if opt.startswith("cur_"):                      # 幣別（§5.5）：選了之後金額照該幣別驗；不合 → rollback、題目留著
+        from ..entries import _Abort
+        try:
+            ledger.validate_amounts(opt[4:], payload["amount_minor"], None, settings.max_amount_minor)
+        except ledger.LedgerError as exc:
+            raise _Abort(str(exc)) from None
+        payload = {k: v for k, v in payload.items() if k != "options"}
+        payload["currency"] = opt[4:]
+    elif opt[0] in "pq" and opt[1:].isdigit():
+        payload = {k: v for k, v in payload.items() if k != "options"}
+        payload["payer" if opt[0] == "p" else "payee"] = int(opt[1:])
+    if opt.startswith("cur_") or (opt[0] in "pq" and opt[1:].isdigit()):   # 補齊了就直接登記；還缺 → 再出卡
+        if payload["payer"] is None or payload["payee"] is None or payload["ambiguous"] \
+                or not payload.get("currency"):
+            return repay_card(conn, settings, as_creator, payload)
+        opt = "ok"
+    if opt == "expense":
+        item = ledger.NewExpense(payload["payer"], [payload["payee"]], payload["amount_minor"], payload["currency"],
+                                 payload["date"], "text", 0, description=payload.get("description"))
+        created, cards, seq_nos, blocks = commit_items(conn, settings, as_creator, [(item, [])])
+        reply = items_reply(settings, created, cards, seq_nos, blocks)
+        reply.result.update(choice="repay", opt=opt)
+        return reply
+    reply = record_repay(conn, settings, as_creator, payload["payer"], payload["payee"], payload["amount_minor"],
+                         payload["currency"], payload.get("date"))
+    reply.result.update(choice="repay", opt=opt)
+    return reply
+
+
+def _merge_blocked(conn, settings: Settings, ctx: Ctx, payload: dict) -> str | None:
+    """收據清單選「合併」：合併後的那一筆，只要「接下來能被接受的任何一個幣別」過得了寫入驗證（上限＋零小數）
+    就放行；全部不行才在關掉清單問題之前擋下，讓使用者還能選「分開記」（codex review A 第 3 次、C 第 1 次）。
+    候選幣別：已定 → 只有它；不支援（OTHER）→ 記成預設幣別／TWD；讀不到 →「看不出幣別」可打字回答任何支援幣別。"""
+    from .. import choices
+    from .. import currency as cur
+    from ..entries import foreign_targets
+    total = sum(x["amount_minor"] for x in payload["lines"])
+    split = choices.item_from(payload["base"])[0].split
+    if payload.get("currency"):
+        codes = [payload["currency"]]
+    elif payload.get("foreign"):
+        codes = foreign_targets(settings.default_currency)
+    else:
+        codes = list(cur.CODES)
+    errors = []
+    for c in codes:
+        try:
+            ledger.validate_amounts(c, total, split, settings.max_amount_minor)
+            return None
+        except ledger.LedgerError as exc:
+            errors.append(str(exc))
+    if len(codes) == 1:
+        return f"合併成一筆不行：{errors[0]}；請選「分開記」"
+    if payload.get("foreign"):
+        caps = "、".join(cur.format_money(c, cur.max_minor(c, settings.max_amount_minor)) for c in codes)
+        return f"合併後 {cur.format_amount(None, total)} 超過每筆上限（{caps}），請選「分開記」"
+    return f"合併後 {cur.format_amount(None, total)} 超過每筆上限，請選「分開記」"

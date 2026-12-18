@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>記帳機器人邀請</title>
+<style>
+  :root { --green: #06C755; --text: #111; --grey: #8c8c8c; --line: #e5e5e5; --bg: #f5f6f7; --red: #e5383b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.6 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; color: var(--text); background: var(--bg); }
+  main { max-width: 560px; margin: 0 auto; padding: 24px 16px calc(32px + env(safe-area-inset-bottom)); }
+  .card { background: #fff; border-radius: 14px; padding: 18px 16px; margin-bottom: 14px; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  .lead { color: #333; }
+  .err h1 { color: var(--red); }
+  ol { padding-left: 0; list-style: none; margin: 8px 0 0; counter-reset: s; }
+  ol li { counter-increment: s; padding: 10px 0 10px 40px; position: relative; border-top: 1px solid var(--line); }
+  ol li::before { content: counter(s); position: absolute; left: 0; top: 10px; width: 28px; height: 28px; border-radius: 50%;
+                  background: var(--green); color: #fff; font-weight: 700; text-align: center; line-height: 28px; }
+  ol li b { display: block; }
+  .sub { font-size: 13px; color: var(--grey); }
+  a.btn { display: inline-block; margin-top: 6px; text-decoration: none; border-radius: 8px; padding: 8px 14px; background: var(--green); color: #fff; font-weight: 600; }
+  #status { text-align: center; color: var(--grey); padding: 48px 16px; white-space: pre-line; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body data-liff-id="{{LIFF_ID}}" data-dev="{{DEV}}">
+<main>
+  <div id="status">確認中…</div>
+  <section id="result" class="card" hidden>
+    <h1 id="title"></h1>
+    <div id="lead" class="lead"></div>
+  </section>
+  <section id="steps" class="card" hidden>
+    <b>接下來這樣做：</b>
+    <ol>
+      <li><b>加我為好友</b><span class="sub" id="friendHint">在 LINE 搜尋我的名字，或按下面的按鈕。</span><div id="friend"></div></li>
+      <li><b>把我加進你的群組</b><span class="sub">打開你的群組 → 右上角選單 → 邀請 → 選「<span id="botName">記帳機器人</span>」。</span></li>
+      <li><b>按卡片上的〔✅ 啟用記帳〕</b><span class="sub">我進群組會出一張卡；按下去，再照按鈕選國家、旅程日期、人數就完成了，不用打字。</span></li>
+    </ol>
+    <p class="sub"><a href="/help#admin">📖 管理者怎麼設定（完整說明）</a></p>
+  </section>
+</main>
+{{SDK}}
+<script src="/liff/invite.js"></script>
+</body>
+</html>

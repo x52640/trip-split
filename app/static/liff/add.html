@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>記帳表單</title>
+<style>
+  :root { --green: #06C755; --text: #111; --grey: #8c8c8c; --line: #e5e5e5; --bg: #f5f6f7; --red: #e5383b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; color: var(--text); background: var(--bg); }
+  main { max-width: 480px; margin: 0 auto; padding: 16px 16px calc(96px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 20px; margin: 4px 0 16px; }
+  .card { background: #fff; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+  label.field { display: block; font-size: 13px; color: var(--grey); margin-bottom: 6px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { min-width: 0; }
+  input[type=text], input[type=date], input[inputmode], select, textarea {
+    width: 100%; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--text);
+  }
+  #amount { font-size: 22px; font-weight: 600; flex: 1; }
+  #currency { width: 96px; flex: none; }
+  .members { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .chk { display: flex; align-items: center; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .chk input { width: 20px; height: 20px; accent-color: var(--green); }
+  .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .head label.field { margin: 0; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 10px 14px; cursor: pointer; }
+  .link { background: none; color: var(--green); padding: 4px 6px; font-size: 14px; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: #fff; border-top: 1px solid var(--line); }
+  .bar button { display: block; width: 100%; max-width: 448px; margin: 0 auto; background: var(--green); color: #fff; font-size: 17px; font-weight: 600; padding: 14px; }
+  .bar button:disabled { opacity: .5; }
+  .hint { font-size: 13px; color: var(--grey); margin: 6px 0 0; }
+  .error { color: var(--red); font-size: 14px; margin: 8px 0 0; white-space: pre-line; }
+  #status { text-align: center; color: var(--grey); padding: 48px 16px; white-space: pre-line; }
+  #fallback textarea { font-size: 14px; min-height: 96px; resize: none; }
+  #fallback .copy { background: var(--green); color: #fff; margin-top: 8px; width: 100%; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body data-liff-id="{{LIFF_ID}}">
+<main>
+  <h1 id="title">📝 記一筆帳</h1>
+  <div id="status">載入中…</div>
+
+  <form id="form" hidden novalidate>
+    <div class="card">
+      <label class="field" for="amount">金額</label>
+      <div class="row">
+        <input id="amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0">
+        <select id="currency"></select>
+      </div>
+    </div>
+    <div class="card">
+      <label class="field" for="desc">費用名目（可不填）</label>
+      <p class="hint" id="merchant" hidden style="margin:0 0 6px"></p>
+      <input id="desc" type="text" autocomplete="off" placeholder="例：晚餐、計程車">
+    </div>
+    <div class="card">
+      <label class="field" for="payer">誰付的</label>
+      <select id="payer"></select>
+    </div>
+    <div class="card" id="splitLocked" hidden>
+      <label class="field">誰要分</label>
+      <p class="hint" id="splitLockedNote" style="margin:0"></p>
+    </div>
+    <div class="card" id="splitCard">
+      <div class="head">
+        <label class="field">誰要分</label>
+        <button type="button" id="toggleAll" class="link">全選</button>
+      </div>
+      <div id="members" class="members"></div>
+      <p class="hint" id="splitHint"></p>
+    </div>
+    <div class="card">
+      <label class="field" for="date">日期</label>
+      <input id="date" type="date">
+    </div>
+    <p id="error" class="error" role="alert"></p>
+  </form>
+
+  <div id="fallback" class="card" hidden>
+    <p id="fallbackReason" class="hint" style="margin-top:0"></p>
+    <p><b>請複製下面這行，貼到群組送出：</b></p>
+    <textarea id="fallbackText" readonly></textarea>
+    <button type="button" class="copy" id="copy">複製</button>
+    <p class="hint" id="fallbackHint">貼到群組送出就會記帳（不用 @ 機器人）。</p>
+  </div>
+</main>
+<div class="bar" id="bar" hidden><button type="button" id="submit">送出</button></div>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="/liff/add.js"></script>
+</body>
+</html>

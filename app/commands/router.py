@@ -1,0 +1,222 @@
+"""指令分派：打字指令 run()、卡片按鈕 run_postback()、交給 LLM 的 free_text()。"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from .. import entries, learn, liff
+from ..config import Settings
+from ..context import Ctx, Reply, respond
+from ..db import Database
+from ..entries import EntryPlan
+from ..text_parser import normalize
+
+from .common import (
+    EDIT_RE, FX_CMD_RE, FX_IMAGE_RE, FX_SUB_RE, REPAY_RE, SETTLE_RE, _is_admin, _is_global_owner, _sender_ok,
+    dataclasses_replace, write,
+)
+from .help_menu import (
+    INTRO_WORDS, admin_entry_reply, card_check12_reply, card_check_reply, demo_reply, help_reply,
+    intro_for, is_menu, ledger_reply, liff_open_reply, liff_split_reply, menu_reply,
+)
+from .members import (ADD_MEMBER_WORDS, add_guide, confirm_roster, fix_roster, list_members, register, set_active,
+                      welcome_register)
+from .onboarding import JOIN_WORDS, join_card, join_press, with_nudge
+from .views import details, query_view
+from .expenses import confirm_expense, confirm_seq, delete_ask, delete_expense, delete_seq, edit_expense
+from .settle_fx import fx_quotes_cmd, set_fx, set_fx_button, settle, settle_prefix, settle_words, target_code
+from .repayment import repay
+from .aliases import alias_cmd
+from .natural import defers
+from .choice_resolve import resolve_choice, typed_choice
+from .learned import forget_learned, learned_list, reject_learned
+
+HELP_WORDS = {"", "說明", "help", "幫助", "用法", "?"}
+SETUP_WORDS = {"設定", "群組設定", "設置", "settings", "setting"}
+LEARNED_WORDS = {"學到的", "學到什麼", "學到的說法"}
+# 新增打字指令時，也要在 llm_coverage.py 登記 LLM 的對應（tests/test_llm_coverage.py 會檢查）
+
+
+class FxQuotePlan:
+    """「匯率」：顯示兆豐現鈔牌價＋目前結算匯率（唯讀；不自動設定）。"""
+
+
+@dataclass
+class SettlePlan:
+    """要合併成某個幣別的結算（「結算 JPY」「結算 台幣」，或群組結算幣別是幣別碼時的「結算」）：
+    匯率每個幣別各自選：管理員設定 → 換匯收據加權平均 → 兆豐現鈔賣出（可能要連網，交給 worker）。"""
+    detail: bool = False
+    target: str | None = None     # 幣別碼＝明講；None＝照群組設定（多幣別 §5.4，取代 twd: bool|None）
+
+
+SettleTwdPlan = SettlePlan        # 舊名
+
+
+@dataclass
+class FxImagePlan:
+    """引用換匯收據照片＋「匯率」：讀圖算實際匯率（需 LLM 名額）。"""
+    message_id: str
+
+
+def run(db: Database, settings: Settings, ctx: Ctx, llm: bool = True) -> Reply | EntryPlan | FxQuotePlan:
+    """llm=False：規則備援（LLM 不可用）重跑；固定指令開頭的口語不再交給 LLM，照舊回格式錯誤。"""
+    text = normalize(ctx.text)
+    if learn.REJECT_RE.match(text) and (out := reject_learned(db, settings, ctx)) is not None:
+        return out                                        # 「不是這個」：停用剛剛依學到的說法回的理解
+    if text in LEARNED_WORDS:
+        return write(db, settings, ctx, lambda conn: learned_list(conn, settings, ctx))
+    if m := re.fullmatch(r"忘記\s*#?\s*(\d{1,9})", text):
+        return write(db, settings, ctx, lambda conn: forget_learned(conn, settings, ctx, int(m[1])))
+    if text.lower() in HELP_WORDS and not ctx.quoted_id:   # 設定沒做完／名單沒確認：後面接「還差這一步」（空白只回這個）
+        return write(db, settings, ctx, lambda conn: with_nudge(
+            conn, settings, ctx, help_reply(settings, group_id=ctx.group_id), bare=not text))
+    if is_menu(text):
+        return respond(db, settings, ctx, menu_reply(settings, ctx.group_id))
+    if text in INTRO_WORDS and not ctx.quoted_id:       # 自我介紹（唯讀，沒登記也能看）
+        return write(db, settings, ctx, lambda conn: intro_for(conn, settings, ctx))
+    if text in ADD_MEMBER_WORDS and not ctx.quoted_id:  # 加人步驟卡（唯讀，沒登記也能看）
+        return write(db, settings, ctx, lambda conn: add_guide(conn, settings, ctx))
+    if text in JOIN_WORDS and not ctx.quoted_id:        # 加入卡（〔🙋 我要加入記帳〕；唯讀，沒登記也能看）
+        return write(db, settings, ctx, lambda conn: join_card(conn, settings, ctx))
+    if text in liff.LEDGER_WORDS and not ctx.quoted_id:  # 網頁帳本（M5）：卡片＋開啟按鈕（唯讀）
+        return respond(db, settings, ctx, ledger_reply(settings, ctx.group_id))
+    if (url := liff.form_url(settings, ctx.group_id)) and not ctx.quoted_id:
+        if text.lower() in liff.OPEN_WORDS:               # 「記帳」沒寫金額 → 表單卡片
+            return respond(db, settings, ctx, liff_open_reply(settings, url))
+        if text == liff.SPLIT_WORD:                       # 「分帳」→ 填表記帳／看結算
+            return respond(db, settings, ctx, liff_split_reply(settings, url))
+    if ctx.user_id and text and len(text) <= 30 and not re.search(r"\d", text):
+        out = typed_choice(db, settings, ctx, text)       # 回答上一題（「合併 全部分」「取消」「TWD」「阿明」）
+        if out is not None:
+            return out                                    # Ctx → worker 用新內容重跑
+    if text.lower() in SETUP_WORDS:                        # 群組設定摘要（管理員／共同管理員有修改按鈕）
+        from .. import setup
+        return write(db, settings, ctx, lambda conn: with_nudge(conn, settings, ctx, setup.summary(conn, settings, ctx)))
+    if text.startswith("結算幣別") and not ctx.quoted_id:    # 改「結算」預設幣別（〔💱 結算幣別〕→〔其他幣別…〕後打字）
+        from .. import setup
+        return write(db, settings, ctx, lambda conn: setup.settle_text(conn, settings, ctx, text[4:]))
+    if text in ("後台", "管理後台") and not ctx.quoted_id:     # 擁有者後台入口（只有一顆按鈕，不在群組列任何名單）
+        return respond(db, settings, ctx, admin_entry_reply(settings, ctx))
+    if text == "給我測試數據" and _is_global_owner(settings, ctx):     # 擁有者隱藏指令；其他人照一般文字處理
+        return respond(db, settings, ctx, demo_reply())
+    if text == "卡片檢查" and _is_global_owner(settings, ctx):         # 擁有者隱藏指令：最壞情況卡片（不碰帳本）
+        return respond(db, settings, ctx, card_check_reply())
+    if text in ("卡片檢查 12人", "卡片檢查 12", "卡片檢查12人", "卡片檢查12") and _is_global_owner(settings, ctx):  # 12 人版
+        return respond(db, settings, ctx, card_check12_reply())
+    if llm and ctx.user_id and not ctx.quoted_id and defers(db, ctx, text):
+        return free_text(db, settings, ctx)       # 固定指令開頭但參數是口語（「我是 Remus, 別名 R」）→ 交給 LLM
+    if text == "別名" or text.startswith("別名 "):
+        return write(db, settings, ctx, lambda conn: alias_cmd(conn, settings, ctx, text[2:].strip()))
+    if text.startswith("我是"):
+        return write(db, settings, ctx, lambda conn: register(conn, settings, ctx, text[2:].strip()))
+    if text == "成員":
+        return write(db, settings, ctx, lambda conn: list_members(conn, settings, ctx))
+    if text == "名單確認":
+        return write(db, settings, ctx, lambda conn: confirm_roster(conn, settings, ctx))
+    if m := re.fullmatch(r"成員(停用|啟用)\s*(.*)", text):
+        return write(db, settings, ctx, lambda conn: set_active(conn, settings, ctx, m[1] == "啟用", m[2]))
+    if text.startswith("明細"):
+        return write(db, settings, ctx, lambda conn: details(conn, settings, ctx, text[2:].strip()))
+    if text.startswith("確認"):
+        return write(db, settings, ctx, lambda conn: confirm_expense(conn, settings, ctx, text[2:].strip()))
+    text = settle_prefix(text)                     # 「原幣結算」「台幣結算」「日圓結算」→「結算 原幣」…
+    if (m := SETTLE_RE.match(text)) and (req := settle_words(m[1].split())) is not None:
+        target, detail = req
+        if target_code(settings, target) is not None:   # 要合併（明講或群組設定）：可能要查兆豐牌價 → 交給 worker
+            return SettlePlan(detail=detail, target=target)
+        return write(db, settings, ctx, lambda conn: settle(conn, settings, ctx, target="original", detail=detail))
+    if REPAY_RE.match(text):
+        return write(db, settings, ctx, lambda conn: repay(conn, settings, ctx, text[2:].strip()))
+    if ctx.quoted_id and FX_IMAGE_RE.search(text) and not re.search(r"\d", text):
+        return FxImagePlan(ctx.quoted_id)        # 引用收據照片問匯率：任何人都可送
+    if FX_CMD_RE.match(text) and (m := FX_SUB_RE.fullmatch(text[2:].strip())):
+        return write(db, settings, ctx, lambda conn: fx_quotes_cmd(conn, settings, ctx, m[1], m[2]))
+    if FX_CMD_RE.match(text) and not text[2:].strip():
+        return FxQuotePlan()                     # 查兆豐牌價要連網：交給 worker
+    if FX_CMD_RE.match(text):
+        return write(db, settings, ctx, lambda conn: set_fx(conn, settings, ctx, text[2:].strip()))
+    if m := EDIT_RE.match(text):
+        rest = text[len(m[1]):].strip()
+        if m[1] in ("刪", "刪除"):
+            return write(db, settings, ctx, lambda conn: delete_expense(conn, settings, ctx, rest))
+        return write(db, settings, ctx, lambda conn: edit_expense(conn, settings, ctx, rest))
+    return free_text(db, settings, ctx)
+
+
+def free_text(db: Database, settings: Settings, ctx: Ctx):
+    """不是固定指令：記帳規劃／交給 LLM 理解（IntentPlan）。"""
+    outcome = entries.plan(db, settings, ctx)
+    if isinstance(outcome, Reply):
+        return respond(db, settings, ctx, outcome)
+    return outcome
+
+
+POSTBACK_COMMANDS = {"settle": "結算", "settle_detail": "結算 明細", "today": "明細 今天", "help": "說明",
+                     "confirm": "確認", "delete": "刪除？", "delete_yes": "刪除",
+                     "choice": "（選擇）", "details": "明細", "fx_set": "匯率", "forget": "忘記",
+                     "spending": "花了多少", "pending": "待確認", "settle_twd": "結算 台幣", "fx": "匯率",
+                     "settle_orig": "結算 原幣",
+                     "members": "成員", "menu": "選單", "text_hint": "（記帳提示）",
+                     "roster_fix": "名單確認", "welcome": "我是", "join": "加入"}
+# 可能要連網查牌價：用打字指令同一條路（回傳 Ctx 讓 worker 重跑）。結算幣別預設台幣，所以「結算」也算。
+RERUN_POSTBACKS = {"settle", "settle_detail", "settle_twd", "settle_orig", "fx"}
+SEQ_POSTBACKS = {"confirm", "delete", "delete_yes"}     # 這幾個要帶 seq=N
+DETAIL_ARGS = {"all": "", "today": "今天", "yesterday": "昨天"}
+
+
+def run_postback(db: Database, settings: Settings, ctx: Ctx, cmd: str, seq: int | None = None,
+                 params: dict | None = None) -> Reply | Ctx:
+    """卡片按鈕（postback）：唯讀查詢、帶 seq 的確認／刪除、回答待選問題、明細翻頁、管理員設匯率。
+    權限同打字指令。回傳 Ctx＝要用這個內容重跑一次一般指令（例：選了正確的成員名字）。"""
+    params = params or {}
+    if cmd == "choice":
+        return resolve_choice(db, settings, ctx, params["id"], params["opt"])
+    if cmd == "roster_fix":                      # 人數改成 N 並確認名單：管理員才有效，其他人回「請管理員按」
+        return write(db, settings, ctx, lambda conn: fix_roster(conn, settings, ctx, params["n"]))
+    if cmd == "welcome":                         # 歡迎卡登記按鈕：新朋友本人按（還沒登記，不走 _sender_ok）
+        return write(db, settings, ctx, lambda conn: welcome_register(conn, settings, ctx, params["u"]))
+    if cmd == "join":                            # 加入卡〔🙋 我要加入記帳〕：任何人按（還沒登記，不走 _sender_ok）
+        return write(db, settings, ctx, lambda conn: join_press(conn, settings, ctx))
+    if cmd in RERUN_POSTBACKS:
+        with db.read() as conn:
+            ok = _sender_ok(conn, settings, ctx)
+        if ok:                                   # 沒登記 → 下面 go() 回「請先登記」
+            text = POSTBACK_COMMANDS[cmd]
+            if cur := params.get("cur"):         # 結算卡〔明細〕、quick reply 帶的目標（舊按鈕沒帶 → 照群組設定）
+                text += " " + ("原幣" if cur == "original" else cur)
+            return dataclasses_replace(ctx, text=text)
+
+    def go(conn) -> Reply:
+        if not _sender_ok(conn, settings, ctx):
+            return Reply(["想用按鈕，請先 @我 我是 你的暱稱 登記"], {"postback": cmd, "error": "not_registered"})
+        if cmd in SEQ_POSTBACKS:
+            if seq is None:
+                return Reply([], {"postback": cmd, "error": "format"})
+            if cmd == "confirm":
+                return confirm_seq(conn, settings, ctx, seq)
+            if cmd == "delete":
+                return delete_ask(conn, settings, ctx, seq)
+            return delete_seq(conn, settings, ctx, seq)
+        if cmd == "forget":
+            return forget_learned(conn, settings, ctx, int(params.get("id") or 0))
+        if cmd == "today":
+            return details(conn, settings, ctx, "今天")
+        if cmd == "details":
+            page = params.get("page", 1)
+            return details(conn, settings, ctx, DETAIL_ARGS.get(params["arg"], params["arg"]), page=page)
+        if cmd == "fx_set":
+            return set_fx_button(conn, settings, ctx, params)
+        if cmd in ("spending", "pending"):
+            return query_view(conn, settings, ctx, cmd)
+        if cmd == "members":
+            return list_members(conn, settings, ctx)
+        if cmd == "menu":
+            return menu_reply(settings, ctx.group_id)
+        if cmd == "text_hint":
+            from ..flex import TEXT_ENTRY_HINT
+            return Reply([TEXT_ENTRY_HINT], {"command": "text_hint"})
+        return help_reply(settings, group_id=ctx.group_id)     # 〔完整說明〕沒有網頁時的 postback
+    reply = write(db, settings, ctx, go)
+    reply.result.setdefault("postback", cmd)
+    return reply

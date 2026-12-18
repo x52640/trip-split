@@ -1,0 +1,343 @@
+"""文字／postback 事件分派：固定指令、引用回覆、未啟用群組的設定精靈、成員進出與名稱。"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+
+from .. import clarify, commands, hosts, intent, learn, ledger, liff, setup
+from ..context import BudgetExceeded, Ctx, JobClosed, Reply
+from ..entries import EntryPlan, IntentPlan
+from ..extractor import ExtractorError
+from .events import STALE_BUTTON, postback_command, replace_mentions, stale_postback, strip_self_mentions
+
+# work_left、MIN_EXTRACT_SEC 執行時才從套件（app.worker）取：測試 monkeypatch 套件上的名稱，這裡才看得到
+from .. import worker as _pkg
+
+log = logging.getLogger(__package__)       # 與拆檔前同名（app.worker）
+
+
+class TextHandlersMixin:
+    def _observe_members(self, group_id: str, user_ids: list[str]) -> None:
+        with self.db.write() as conn:
+            for uid in user_ids:
+                conn.execute(
+                    "INSERT INTO members (group_id, line_user_id, display_name) VALUES (?,?,'') "
+                    "ON CONFLICT (group_id, line_user_id) DO NOTHING",
+                    (group_id, uid),
+                )
+
+    def _members_left(self, group_id: str, user_ids: list[str]) -> None:
+        with self.db.write() as conn:
+            changed = 0
+            for uid in user_ids:
+                changed += conn.execute(
+                    "UPDATE members SET active=0 WHERE group_id=? AND line_user_id=? AND active=1",
+                    (group_id, uid),
+                ).rowcount
+            if changed:
+                # 預設名單變動：撤銷名單確認（SPEC §6.2、§7.1）
+                conn.execute(
+                    "UPDATE groups SET roster_ready=0, ledger_version=ledger_version+1 WHERE group_id=?",
+                    (group_id,),
+                )
+
+    async def _handle_setup_only(self, job, payload: dict) -> None:
+        """未啟用群組（webhook 只收 join、@我 的文字、cmd=setup 按鈕，且不存訊息內容）：
+        bot 被邀進群組 → 啟用卡；任何人 @我 → 同一張卡；按鈕 → 啟用（沒核准＝申請）／退出／設定精靈。"""
+        eid, gid = job["webhook_event_id"], job["group_id"]
+        user_id = payload.get("source", {}).get("userId")
+        ctx = Ctx(group_id=gid, event_id=eid, user_id=user_id, text="設定", event_at=job["event_at"],
+                  deadline_at=job["deadline_at"])
+        if job["event_type"] == "join" and payload.get("replyToken"):
+            await self._handle_quick(job, payload, lambda: commands.write(
+                self.db, self.settings, ctx, lambda conn: setup.join_reply(conn, self.settings, ctx)))
+            return
+        if user_id and job["event_type"] == "postback":
+            parsed = setup.parse(payload)
+            if parsed is not None:
+                step, params = parsed
+                if step == "enable":
+                    params = {**params, **await self._applicant_names(gid, user_id)}
+                await self._handle_quick(job, payload, lambda: commands.write(
+                    self.db, self.settings, ctx, lambda conn: setup.handle(conn, self.settings, ctx, step, params)))
+                return
+        elif user_id and job["event_type"] == "message.text":
+            msg = payload.get("message", {})
+            if strip_self_mentions(msg.get("text", ""), msg.get("mention"))[0]:
+                await self._handle_quick(job, payload, lambda: commands.write(
+                    self.db, self.settings, ctx, lambda conn: setup.enable_prompt(conn, self.settings, ctx)))
+                return
+        await asyncio.to_thread(self._finish, eid, "completed", "skipped")
+
+    async def _applicant_names(self, group_id: str, user_id: str) -> dict:
+        """按〔✅ 啟用記帳〕的人要送申請（或是群組管理者）→ 先向 LINE 取他的名字與群組名稱（給後台看）。
+        擁有者、已有待核准／被拒絕申請的人不查。失敗 → 空字串（申請照送）。"""
+        def need() -> bool:
+            with self.db.read() as conn:
+                return hosts.needs_names(conn, self.settings, group_id, user_id)
+        if not await asyncio.to_thread(need):
+            return {}
+        name, gname = await asyncio.gather(self.line.group_member_name(group_id, user_id, timeout=3),
+                                           self.line.group_name(group_id, timeout=3), return_exceptions=True)
+        return {"display_name": name if isinstance(name, str) else "",
+                "group_name": gname if isinstance(gname, str) else ""}
+
+    async def _handle_non_image(self, job, payload: dict) -> None:
+        eid, gid = job["webhook_event_id"], job["group_id"]
+        etype = job["event_type"]
+        user_id = payload.get("source", {}).get("userId")
+        if not self._group_enabled():
+            await self._handle_setup_only(job, payload)
+            return
+
+        if etype == "memberJoined":
+            ids = [m["userId"] for m in payload.get("joined", {}).get("members", []) if m.get("userId")]
+            await asyncio.to_thread(self._observe_members, gid, ids)
+            if ids and payload.get("replyToken"):
+                await self._welcome(job, payload, ids)       # 歡迎卡＋登記按鈕（§7.1，2026-12-10）
+                return
+        elif etype == "memberLeft":
+            ids = [m["userId"] for m in payload.get("left", {}).get("members", []) if m.get("userId")]
+            await asyncio.to_thread(self._members_left, gid, ids)
+        elif etype == "message.text":
+            if user_id:
+                await asyncio.to_thread(self._observe_members, gid, [user_id])
+                self._refresh_name(gid, user_id)
+            msg = payload.get("message", {})
+            mentioned, command_text, mentions = replace_mentions(msg.get("text", ""), msg.get("mention"))
+            quoted = str(msg["quotedMessageId"]) if msg.get("quotedMessageId") else None
+            ctx = Ctx(group_id=gid, event_id=eid, user_id=user_id, text=command_text, mentions=mentions,
+                      quoted_id=quoted, event_at=job["event_at"], deadline_at=job["deadline_at"])
+            # LIFF 表單送出的「📝 記帳：…」：不用 @，照固定格式記帳（不進 LLM）
+            if not mentioned and self.settings.liff_enabled and liff.is_form_message(msg.get("text", "")):
+                await self._handle_quick(job, payload, lambda: commands.liff_entry(
+                    self.db, self.settings, ctx, msg.get("text", "")))
+                return
+            # 記帳卡〔✏️ 修改〕表單送出的「✏️ 修改 #N：…」：不用 @，走改帳同一條路（不進 LLM）
+            if not mentioned and self.settings.liff_enabled and liff.is_edit_message(msg.get("text", "")):
+                await self._handle_quick(job, payload, lambda: commands.liff_edit(
+                    self.db, self.settings, ctx, msg.get("text", "")))
+                return
+            # 加入網頁送出的「🙋 加入：名字｜別名：…」：不用 @，登記＋別名（不進 LLM；身分是發訊者）
+            if not mentioned and self.settings.liff_enabled and liff.is_join_message(msg.get("text", "")):
+                raw = msg.get("text", "")
+                await self._handle_quick(job, payload, lambda: commands.write(
+                    self.db, self.settings, ctx, lambda conn: commands.liff_join(conn, self.settings, ctx, raw)))
+                return
+            # 設定網頁送出的「⚙️ 設定：國家 …｜出發 …｜回程 …｜人數 N」：不用 @，權限用發訊者重查（不進 LLM）
+            if not mentioned and self.settings.liff_enabled and liff.is_setup_message(msg.get("text", "")):
+                raw = msg.get("text", "")
+                await self._handle_quick(job, payload, lambda: commands.write(
+                    self.db, self.settings, ctx, lambda conn: commands.liff_setup(conn, self.settings, ctx, raw)))
+                return
+            # 引用機器人的記帳結果訊息＋固定格式（金額 350、確認、刪…）：不用 #N、也不用 @
+            seqs = await asyncio.to_thread(self._quoted_seqs, gid, quoted) if quoted else []
+            form = commands.quote_form(command_text) if seqs else None
+            if form is not None:
+                await self._handle_quick(job, payload, lambda: commands.run_quote(
+                    self.db, self.settings, ctx, seqs, form))
+                return
+            if quoted and not mentioned and learn.REJECT_RE.match(command_text.strip()) \
+                    and await asyncio.to_thread(self._quoted_learned, gid, quoted):
+                await self._handle_command(job, payload, ctx)      # 引用「依之前的選擇」那則說「不是這個」（不用 @）
+                return
+            # 原發話者長按回覆機器人的提問（§7.5）：不用 @，原句＋問題＋回答一起再理解一次；別人回覆 → 照舊
+            asked = await asyncio.to_thread(self._quoted_clarify, gid, quoted, user_id) \
+                if quoted and not seqs else None
+            if asked is not None:
+                await self._start_followup(job, payload, dataclasses.replace(ctx, quoted_id=None), asked)
+                return
+            if seqs:
+                # 引用的是機器人訊息、不是圖片：當一般文字處理（不要去找被引用的圖片）
+                ctx = dataclasses.replace(ctx, quoted_id=None)
+            if mentioned:
+                await self._handle_command(job, payload, ctx)
+                return
+            if len(seqs) == 1:
+                # 沒 @、回覆某筆記帳卡、又不是固定格式（「幣別改成馬幣」以外的說法）：問 LLM 是不是要改這筆
+                await self._start_quote_edit(job, payload, ctx, seqs[0])
+                return
+        elif etype == "postback":
+            if (sp := setup.parse(payload)) is not None:
+                ctx = Ctx(group_id=gid, event_id=eid, user_id=user_id, text="設定", event_at=job["event_at"],
+                          deadline_at=job["deadline_at"])
+                await self._handle_quick(job, payload, lambda: commands.write(
+                    self.db, self.settings, ctx, lambda conn: setup.handle(conn, self.settings, ctx, *sp)))
+                return
+            parsed = postback_command(payload)
+            if parsed is not None:
+                cmd, seq, params = parsed
+                if cmd == "join" and user_id:           # 加入卡：先向 LINE 取按的人的顯示名稱（用它登記）
+                    await self._learn_name(gid, user_id)
+                ctx = Ctx(group_id=gid, event_id=eid, user_id=user_id, text=commands.POSTBACK_COMMANDS[cmd],
+                          mentions=[], quoted_id=None, event_at=job["event_at"], deadline_at=job["deadline_at"])
+                await self._handle_quick(job, payload, lambda: commands.run_postback(
+                    self.db, self.settings, ctx, cmd, seq, params))
+                return
+            if payload.get("replyToken") and stale_postback(payload):     # 舊卡片上已拿掉的功能：友善提示，不崩
+                await self._handle_quick(job, payload, lambda: Reply([STALE_BUTTON], {"error": "stale_button"}))
+                return
+        # join、未 @ 的文字、不認得的 postback、其他事件：不回覆
+        await asyncio.to_thread(self._finish, eid, "completed", "skipped")
+
+    async def _start_quote_edit(self, job, payload: dict, ctx: Ctx, seq: int) -> None:
+        """引用回覆記帳卡的自然語言：LLM 判斷「改這筆」→ 確認卡；閒聊、LLM 不可用、名額滿 → 照舊不回。"""
+        try:
+            qp = None
+            if self.extractor is not None and self._remaining(job) > self.settings.reply_reserve_sec:
+                qp = await asyncio.to_thread(intent.quote_plan, self.db, self.settings, ctx, seq)
+            reserved = qp is not None and await asyncio.to_thread(self._reserve_slot, ctx, False)
+        except JobClosed:
+            return
+        if not reserved:
+            await asyncio.to_thread(self._skip_open, ctx.event_id)
+            return
+        self._spawn(self._run_quote_edit(job, payload, ctx, qp))
+
+    async def _run_quote_edit(self, job, payload: dict, ctx: Ctx, qp) -> None:
+        reply: Reply | None = None
+        try:
+            left = _pkg.work_left(self.settings, ctx.deadline_at)
+            if left > _pkg.MIN_EXTRACT_SEC:
+                try:
+                    ti = await self.extractor.extract_text(
+                        qp.plan.user_text, qp.plan.members, f"m{qp.plan.sender_id}", qp.plan.today.isoformat(),
+                        timeout=min(self.settings.extract_text_timeout_sec, left), quoted_entry=qp.entry)
+                except ExtractorError as exc:
+                    log.warning("引用改帳判斷失敗（不回覆） event=%s code=%s", ctx.event_id, exc.code)
+                    ti = None
+                if ti is not None:
+                    reply = await asyncio.to_thread(intent.quote_commit, self.db, self.settings, ctx, qp, ti)
+        except JobClosed:
+            return
+        except BudgetExceeded:
+            reply = None
+        except Exception:
+            log.exception("引用改帳處理失敗 event=%s", ctx.event_id)
+            reply = None
+        finally:
+            await asyncio.to_thread(self._release_slot, ctx.event_id)
+        if reply is None:
+            await asyncio.to_thread(self._skip_open, ctx.event_id)
+        else:
+            await self._deliver(job, payload, reply)
+
+    def _quoted_clarify(self, group_id: str, message_id: str, user_id: str | None) -> dict | None:
+        with self.db.read() as conn:
+            return clarify.quoted(conn, group_id, message_id, user_id)
+
+    def _quoted_learned(self, group_id: str, message_id: str) -> bool:
+        with self.db.read() as conn:
+            return learn.quoted_learned(conn, group_id, message_id) is not None
+
+    def _quoted_seqs(self, group_id: str, message_id: str) -> list[int]:
+        with self.db.read() as conn:
+            return ledger.quoted_seqs(conn, group_id, message_id)
+
+    async def _handle_quick(self, job, payload: dict, fn) -> None:
+        """按鈕／引用回覆的固定指令：不進 LLM，一個短交易內處理並結束事件，用這個事件自己的 reply token 回覆。"""
+        if self._remaining(job) <= self.settings.reply_reserve_sec:
+            await asyncio.to_thread(self._finish, job["webhook_event_id"], "expired", "skipped", "budget_exceeded")
+            return
+        try:
+            reply = await asyncio.to_thread(fn)
+        except JobClosed:
+            return
+        except BudgetExceeded:
+            await self._expire(job, payload)
+            return
+        if isinstance(reply, Ctx):      # 選了正確的成員名字 → 用新內容當一般指令重跑
+            await self._handle_command(job, payload, reply)
+            return
+        if isinstance(reply, learn.Resolved):   # 選了「語義不明」的某個選項 → 照一般意圖路徑
+            await self._run_resolved(job, payload, reply)
+            return
+        await self._deliver(job, payload, reply)
+
+    async def _handle_command(self, job, payload: dict, ctx: Ctx) -> None:
+        if self._remaining(job) <= self.settings.reply_reserve_sec:
+            await asyncio.to_thread(self._finish, ctx.event_id, "expired", "skipped", "budget_exceeded")
+            return
+        try:
+            outcome = await asyncio.to_thread(commands.run, self.db, self.settings, ctx)
+        except JobClosed:
+            return
+        except BudgetExceeded:
+            await self._expire(job, payload)
+            return
+        if isinstance(outcome, Ctx):            # 打字回答了「成員是誰」→ 用換好名字的內容重跑
+            await self._handle_command(job, payload, outcome)
+            return
+        if isinstance(outcome, learn.Resolved):
+            await self._run_resolved(job, payload, outcome)
+            return
+        if isinstance(outcome, IntentPlan):
+            await self._start_intent(job, payload, ctx, outcome)
+            return
+        if isinstance(outcome, EntryPlan):
+            await self._start_llm(job, payload, ctx, outcome)
+            return
+        if isinstance(outcome, commands.SettlePlan):
+            self._spawn(self._run_settle_merge(job, payload, ctx, outcome.detail, outcome.target))
+            return
+        if isinstance(outcome, commands.FxImagePlan):
+            await self._start_fx_image(job, payload, ctx, outcome)
+            return
+        if isinstance(outcome, commands.FxQuotePlan):
+            self._spawn(self._run_fx(job, payload, ctx))   # 連網，不擋其他指令
+            return
+        await self._deliver(job, payload, outcome)
+
+    # ---- 成員名稱 ----
+
+    async def _welcome(self, job, payload: dict, ids: list[str]) -> None:
+        """新朋友入群：向 LINE 取顯示名稱（取不到 → None，卡片只給打字提示）、存成 display_name，回歡迎卡。"""
+        gid = job["group_id"]
+        ids = ids[:commands.members.WELCOME_MAX]
+        got = await asyncio.gather(*(self.line.group_member_name(gid, u, timeout=3) for u in ids),
+                                   return_exceptions=True)
+        joined = [(u, n if isinstance(n, str) else None) for u, n in zip(ids, got)]
+
+        def save() -> None:
+            with self.db.write() as conn:
+                for uid, name in joined:
+                    if name:
+                        conn.execute("UPDATE members SET display_name=? WHERE group_id=? AND line_user_id=? "
+                                     "AND display_name<>?", (name, gid, uid, name))
+        await asyncio.to_thread(save)
+        ctx = Ctx(group_id=gid, event_id=job["webhook_event_id"], user_id=None, text="（新朋友加入）",
+                  event_at=job["event_at"], deadline_at=job["deadline_at"])
+        await self._handle_quick(job, payload, lambda: commands.write(
+            self.db, self.settings, ctx, lambda conn: commands.welcome(conn, self.settings, ctx, joined)))
+
+    async def _learn_name(self, group_id: str, user_id: str) -> None:
+        """按〔🙋 我要加入記帳〕的人：建 members 列、向 LINE 取顯示名稱（3 秒；取不到就留空，卡片請他打字）。"""
+        await asyncio.to_thread(self._observe_members, group_id, [user_id])
+        name = await self.line.group_member_name(group_id, user_id, timeout=3)
+        if not name:
+            return
+
+        def save() -> None:
+            with self.db.write() as conn:
+                conn.execute("UPDATE members SET display_name=? WHERE group_id=? AND line_user_id=? "
+                             "AND display_name<>?", (name, group_id, user_id, name))
+        await asyncio.to_thread(save)
+
+    def _refresh_name(self, group_id: str, user_id: str) -> None:
+        if self.line.profile_cached(group_id, user_id):
+            return
+
+        async def refresh() -> None:
+            name = await self.line.group_member_name(group_id, user_id)
+            if not name:
+                return
+
+            def save() -> None:
+                with self.db.write() as conn:
+                    conn.execute("UPDATE members SET display_name=? WHERE group_id=? AND line_user_id=? "
+                                 "AND display_name<>?", (name, group_id, user_id, name))
+            await asyncio.to_thread(save)
+
+        self._spawn(refresh())

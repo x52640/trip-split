@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>drugstore</title>
+<!-- Synthetic demo receipt. Store, address, phone and numbers are fictional. -->
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%}
+body{display:flex;justify-content:center;align-items:flex-start;padding:40px 0;
+  font-family:"Menlo","Hiragino Kaku Gothic ProN","Hiragino Sans","PingFang TC",monospace;color:#1d1d1d}
+.paper{position:relative;padding:34px 34px 46px;font-size:19px;line-height:1.5;
+  background:
+    repeating-linear-gradient(0deg,rgba(0,0,0,.018) 0 1px,transparent 1px 3px),
+    radial-gradient(ellipse at 30% 20%,rgba(255,255,255,.9),rgba(246,244,238,1) 70%),
+    #f6f4ee;
+  box-shadow:0 18px 30px rgba(0,0,0,.35),0 2px 4px rgba(0,0,0,.25)}
+.paper:after{content:"";position:absolute;left:0;right:0;bottom:-10px;height:10px;
+  background:linear-gradient(-45deg,transparent 7px,#f6f4ee 0) 0 0/14px 10px,
+             linear-gradient(45deg,transparent 7px,#f6f4ee 0) 0 0/14px 10px}
+.c{text-align:center}.r{text-align:right}
+.row{display:flex;justify-content:space-between;gap:12px}
+.row .l{flex:1;white-space:nowrap;overflow:hidden}
+.ind{padding-left:1.6em;color:#333}
+.hr{border-top:2px dashed #555;margin:10px 0}
+.hr2{border-top:3px double #444;margin:10px 0}
+.big{font-size:30px;font-weight:700;letter-spacing:2px}
+.huge{font-size:34px;font-weight:700}
+.b{font-weight:700}.sm{font-size:15px;color:#333}
+.logo{font-weight:900;letter-spacing:4px}
+.barcode{display:flex;justify-content:center;align-items:stretch;margin:14px auto 4px}
+.barcode i{display:block}
+.qr{display:grid;margin:6px}
+.inv{display:inline-block;border:2px solid #111;padding:2px 8px;font-weight:700}
+
+body{background:radial-gradient(circle at 40% 30%,#d9d4cc,#a9a39a);}
+.paper{box-shadow:22px 26px 34px rgba(0,0,0,.45),0 2px 4px rgba(0,0,0,.3)}</style></head><body>
+
+<div style="padding:30px;transform:rotate(-1.1deg)">
+<div class="paper" style="width:700px">
+  <div class="c logo" style="font-size:36px">✚ くすりのミナトヤ</div>
+  <div class="c b">MINATOYA DRUG 天満橋北店</div>
+  <div class="c sm">架空府みなと区天満橋北2-7-9</div>
+  <div class="c sm">TEL 000-111-2222　登録番号 T0000000000002</div>
+  <div class="c sm">Tax-Free Shop / 免税店 許可番号 0000-00</div>
+  <div class="hr"></div>
+  <div class="row"><span>2026年11月22日(日) 15:03</span><span>レジ 05</span></div>
+  <div class="row"><span>レシートNo. 3391</span><span>担当 112</span></div>
+  <div class="hr2"></div>
+  <div class="b">【課税対象商品 / Taxable】</div>
+  <div class="row"><span class="l">　不織布マスク 30枚入</span><span>¥748</span></div><div class="row"><span class="l">　救急絆創膏 Mサイズ</span><span>¥418</span></div><div class="row"><span class="l">※はちみつのど飴 袋</span><span>¥216</span></div>
+  <div class="row"><span>課税小計</span><span>¥1,382</span></div>
+  <div class="row ind sm"><span>(10%対象 ¥1,166 内消費税 ¥106)</span><span></span></div>
+  <div class="row ind sm"><span>(8%対象 ¥216 内消費税 ¥16)</span><span></span></div>
+  <div class="hr"></div>
+  <div class="b">【免税対象商品 / Tax-free (消耗品)】</div>
+  <div class="row"><span class="l">薬用化粧水 しっとり 500ml</span><span></span></div><div class="row ind"><span>@¥1,280 × 2</span><span>¥2,560</span></div><div class="row"><span class="l">UVカット ジェル SPF50+</span><span></span></div><div class="row ind"><span>@¥1,580 × 3</span><span>¥4,740</span></div><div class="row"><span class="l">クール目薬 15ml</span><span></span></div><div class="row ind"><span>@¥980 × 4</span><span>¥3,920</span></div><div class="row"><span class="l">保湿フェイスマスク 30枚</span><span></span></div><div class="row ind"><span>@¥1,690 × 2</span><span>¥3,380</span></div><div class="row"><span class="l">胃腸薬 錠剤 120錠</span><span></span></div><div class="row ind"><span>@¥1,480 × 1</span><span>¥1,480</span></div><div class="row"><span class="l">蒸気ホットアイマスク 12枚</span><span></span></div><div class="row ind"><span>@¥1,180 × 2</span><span>¥2,360</span></div>
+  <div class="row"><span>免税小計 (税抜)</span><span>¥18,440</span></div>
+  <div class="row"><span>割引 アプリクーポン</span><span>-¥1,000</span></div>
+  <div class="row ind sm"><span>(¥10,000以上 ¥1,000OFF No.CP-8821)</span><span></span></div>
+  <div class="row"><span>免税対象額</span><span>¥17,440</span></div>
+  <div class="row ind sm"><span>免税額(消費税相当 10%)</span><span>¥1,744</span></div>
+  <div class="hr2"></div>
+  <div class="row huge"><span>合計</span><span>¥18,822</span></div>
+  <div class="row"><span>クレジット</span><span>¥18,822</span></div>
+  <div class="hr"></div>
+  <div class="sm">※印は軽減税率(8%)対象</div>
+  <div class="sm">免税品は出国まで開封しないでください。</div>
+  <div class="sm">Please do not open tax-free items until departure.</div>
+  <div class="sm">パスポート No. TW*****21 / 確認済</div>
+  <div class="barcode" style="height:50px"><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i></div>
+  <div class="c sm">1122-05-3391</div>
+  <div style="position:absolute;left:44px;bottom:40px;transform:rotate(-14deg);
+      border:4px solid rgba(200,30,40,.78);color:rgba(200,30,40,.78);border-radius:50%;
+      width:150px;height:150px;display:flex;flex-direction:column;align-items:center;justify-content:center;
+      font-weight:900;font-family:'Hiragino Mincho ProN',serif;box-shadow:inset 0 0 0 4px rgba(246,244,238,1),inset 0 0 0 7px rgba(200,30,40,.7)">
+      <div style="font-size:44px;letter-spacing:4px">免税</div><div style="font-size:15px">TAX FREE</div></div>
+</div></div>
+</body></html>

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>konbini</title>
+<!-- Synthetic demo receipt. Store, address, phone and numbers are fictional. -->
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%}
+body{display:flex;justify-content:center;align-items:flex-start;padding:40px 0;
+  font-family:"Menlo","Hiragino Kaku Gothic ProN","Hiragino Sans","PingFang TC",monospace;color:#1d1d1d}
+.paper{position:relative;padding:34px 34px 46px;font-size:19px;line-height:1.5;
+  background:
+    repeating-linear-gradient(0deg,rgba(0,0,0,.018) 0 1px,transparent 1px 3px),
+    radial-gradient(ellipse at 30% 20%,rgba(255,255,255,.9),rgba(246,244,238,1) 70%),
+    #f6f4ee;
+  box-shadow:0 18px 30px rgba(0,0,0,.35),0 2px 4px rgba(0,0,0,.25)}
+.paper:after{content:"";position:absolute;left:0;right:0;bottom:-10px;height:10px;
+  background:linear-gradient(-45deg,transparent 7px,#f6f4ee 0) 0 0/14px 10px,
+             linear-gradient(45deg,transparent 7px,#f6f4ee 0) 0 0/14px 10px}
+.c{text-align:center}.r{text-align:right}
+.row{display:flex;justify-content:space-between;gap:12px}
+.row .l{flex:1;white-space:nowrap;overflow:hidden}
+.ind{padding-left:1.6em;color:#333}
+.hr{border-top:2px dashed #555;margin:10px 0}
+.hr2{border-top:3px double #444;margin:10px 0}
+.big{font-size:30px;font-weight:700;letter-spacing:2px}
+.huge{font-size:34px;font-weight:700}
+.b{font-weight:700}.sm{font-size:15px;color:#333}
+.logo{font-weight:900;letter-spacing:4px}
+.barcode{display:flex;justify-content:center;align-items:stretch;margin:14px auto 4px}
+.barcode i{display:block}
+.qr{display:grid;margin:6px}
+.inv{display:inline-block;border:2px solid #111;padding:2px 8px;font-weight:700}
+
+body{background:linear-gradient(135deg,#9b7b5a,#7a5b3f);}
+</style></head><body>
+
+<div class="paper" style="width:660px;transform:rotate(-0.6deg)">
+  <div class="c logo big">HARUKAZE MART</div>
+  <div class="c b" style="font-size:22px">ハルカゼマート 港南ひばり台店</div>
+  <div class="c sm">〒000-0000 架空県みなと市ひばり台3-14-1</div>
+  <div class="c sm">電話：000-0000-0000</div>
+  <div class="c sm">登録番号 T0000000000000</div>
+  <div class="hr"></div>
+  <div class="c b" style="font-size:24px;letter-spacing:6px">領 収 書</div>
+  <div class="row"><span>2026年11月21日(土) 09:42</span><span>レジ#2</span></div>
+  <div class="row"><span>取引No.0418-2271</span><span>責No.0573</span></div>
+  <div class="hr"></div>
+  <div class="row"><span class="l">※おにぎり 紅しゃけ</span><span>¥160</span></div><div class="row"><span class="l">※おにぎり ツナマヨネーズ</span><span>¥150</span></div><div class="row"><span class="l">※ふんわりたまごサンド</span><span>¥298</span></div><div class="row"><span class="l">※緑茶 525ml</span><span></span></div><div class="row ind"><span>¥140 × 2点</span><span>¥280</span></div><div class="row"><span class="l">※なめらかカスタードプリン</span><span>¥198</span></div><div class="row"><span class="l">※からあげ棒 しお</span><span>¥220</span></div><div class="row ind"><span>値引 (ホットスナック30円引)</span><span>-¥30</span></div><div class="row"><span class="l">※ホットコーヒー L</span><span>¥180</span></div><div class="row"><span class="l">※ポテトチップス うすしお</span><span>¥178</span></div><div class="row"><span class="l">　油性ボールペン 0.5 黒</span><span>¥165</span></div><div class="row"><span class="l">　USB充電ケーブル 1m</span><span>¥1,320</span></div><div class="row"><span class="l">　綿100% ハンドタオル</span><span>¥550</span></div><div class="row"><span class="l">　ウェットティッシュ 60枚</span><span>¥198</span></div>
+  <div class="hr"></div>
+  <div class="row"><span>小計 (13点)</span><span>¥3,867</span></div>
+  <div class="row huge"><span>合　計</span><span>¥3,867</span></div>
+  <div class="row ind"><span>(10%対象</span><span>¥2,233)</span></div>
+  <div class="row ind"><span>(　内消費税等</span><span>¥203)</span></div>
+  <div class="row ind"><span>(8%対象</span><span>¥1,634)</span></div>
+  <div class="row ind"><span>(　内消費税等</span><span>¥121)</span></div>
+  <div class="hr"></div>
+  <div class="row"><span>お預り</span><span>¥5,000</span></div>
+  <div class="row b" style="font-size:22px"><span>お釣り</span><span>¥1,133</span></div>
+  <div class="hr"></div>
+  <div class="sm">※印は軽減税率(8%)適用商品です</div>
+  <div class="sm">ハルカゼポイントカード No.****-****-7731</div>
+  <div class="row sm"><span>今回獲得ポイント</span><span>19P</span></div>
+  <div class="row sm"><span>累計ポイント</span><span>1,284P</span></div>
+  <div class="row sm"><span>うち期間限定(2027/01/31まで)</span><span>120P</span></div>
+  <div class="hr"></div>
+  <div class="c sm">いつもご利用ありがとうございます</div>
+  <div class="c sm">店内でのご飲食は店員にお申し出ください</div>
+  <div class="barcode" style="height:54px"><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i></div>
+  <div class="c sm" style="letter-spacing:3px">20261121 0418 2271 02</div>
+</div>
+</body></html>

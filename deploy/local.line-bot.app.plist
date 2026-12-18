@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  範本：部署前把 __APP_DIR__ 換成專案絕對路徑（例如 ~/line-bot 的絕對路徑），
+  並先建立 __APP_DIR__/logs。launchd 不輪替 log，需另設 newsyslog（SPEC §14.1-6）。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.line-bot.app</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__APP_DIR__/.venv/bin/uvicorn</string>
+    <string>--factory</string>
+    <string>app.main:create_app</string>
+    <string>--host</string>
+    <string>127.0.0.1</string>
+    <string>--port</string>
+    <string>8790</string>
+    <string>--no-server-header</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__APP_DIR__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ENV_FILE</key>
+    <string>__APP_DIR__/.env</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>__APP_DIR__/logs/app.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__APP_DIR__/logs/app.err.log</string>
+</dict>
+</plist>

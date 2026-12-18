@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>記帳機器人使用說明</title>
+<!--
+  說明網頁（GET /help）：內容唯一來源。改這頁時注意（tests/test_help_page.py 會檢查）：
+  - <kbd>X</kbd>＝固定指令，router 一定要認得 X；<kbd class="reply">X</kbd>＝長按回覆記帳訊息時打的字（quote_form 認得）；
+    口語例子用 <q>（交給模型理解，不檢查）。可以照打的句子包在 <span class="say">…</span>（綠色泡泡）。
+  - 章節 id 固定（start record edit settle members faq admin），聊天卡片與邀請頁會直接連到 #admin 等。
+  - 最常用的放前面；管理者的東西放在 #admin、用 <details> 收合。只寫記帳相關功能（不寫天氣、旅遊問答、閒聊）。
+  - 不放擁有者專用功能、不放任何帳務或個人資料、不外連任何資源；help.js 只切換 hidden／open，不把字串當 HTML 插入。
+  - {{LOOKBACK}}、{{MAX_IMAGES}} 由 help_page.render() 換成 .env 的值。
+-->
+<style>
+  :root { --green: #06C755; --text: #111; --sub: #6b6b6b; --line: #e5e5e5; --bg: #f5f6f7; --card: #fff;
+          --chip: #eef0f2; --me: #c9f0c4; --me-text: #111; --bot: #fff; --amber: #a35f00; --amber-bg: #fff4e5;
+          --kbd: #f0f2f4; --link: #1f6feb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --text: #eaeaea; --sub: #a0a0a0; --line: #333; --bg: #111214; --card: #1c1d20; --chip: #2a2c30;
+            --me: #2f6b2a; --me-text: #f2f2f2; --bot: #26282c; --amber: #ffb347; --amber-bg: #3a2b14; --kbd: #2d3036;
+            --link: #6aa6ff; }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-padding-top: 64px; -webkit-text-size-adjust: 100%; }
+  body { margin: 0; font: 16px/1.65 -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+         color: var(--text); background: var(--bg); }
+  a { color: var(--link); }
+  header.top { background: var(--card); border-bottom: 1px solid var(--line); }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 0 14px; }
+  header.top h1 { font-size: 21px; margin: 0; padding: 16px 0 2px; }
+  header.top p { margin: 0 0 10px; color: var(--sub); font-size: 14px; }
+  .bar { position: sticky; top: 0; z-index: 5; background: var(--card); border-bottom: 1px solid var(--line); padding: 8px 0; }
+  .bar input { width: 100%; font: inherit; font-size: 15px; padding: 8px 12px; border: 1px solid var(--line);
+               border-radius: 10px; background: var(--bg); color: var(--text); }
+  nav.toc { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0 12px; }
+  nav.toc a { text-decoration: none; color: var(--text); background: var(--chip); border-radius: 999px; padding: 5px 12px; font-size: 14px; }
+  main { padding-bottom: calc(40px + env(safe-area-inset-bottom)); }
+  section { margin-top: 18px; }
+  section > h2 { font-size: 19px; margin: 0 4px 8px; }
+  section > p.lead { margin: -4px 4px 10px; font-size: 14px; color: var(--sub); }
+  .item { background: var(--card); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+  .item h3 { font-size: 16px; margin: 0 0 6px; }
+  .item p { margin: 6px 0; }
+  .item ul, .item ol { margin: 6px 0; padding-left: 22px; }
+  .item li { margin: 4px 0; }
+  .note { font-size: 14px; color: var(--sub); }
+  .warn { background: var(--amber-bg); color: var(--amber); border-radius: 10px; padding: 8px 12px; font-size: 14px; margin: 8px 0; }
+  kbd { font: inherit; font-size: 15px; background: var(--kbd); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
+  q { quotes: "「" "」"; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; margin: 6px 0; }
+  th, td { border-bottom: 1px solid var(--line); padding: 7px 4px; text-align: left; vertical-align: top; }
+  th { color: var(--sub); font-weight: 500; }
+  td:first-child { width: 58%; }
+  /* 可以照打的句子：綠色泡泡（跟聊天裡自己發的訊息同色） */
+  .say { display: inline-block; background: var(--me); color: var(--me-text); border-radius: 10px; padding: 2px 9px;
+         font-size: 15px; line-height: 1.5; margin: 1px 0; overflow-wrap: anywhere; }
+  .say q::before, .say q::after { content: none; }
+  .say kbd { background: transparent; padding: 0; font-size: inherit; white-space: normal; }
+  .say .at { color: inherit; text-decoration: underline; }
+  ul.ex { list-style: none; padding-left: 0; }
+  ul.ex li { margin: 6px 0; }
+  .chat { background: var(--bg); border-radius: 12px; padding: 10px; margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+  .me, .bot { margin: 0; max-width: 88%; border-radius: 14px; padding: 7px 11px; font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+  .me { align-self: flex-end; background: var(--me); color: var(--me-text); border-top-right-radius: 4px; }
+  .bot { align-self: flex-start; background: var(--bot); border: 1px solid var(--line); border-top-left-radius: 4px; }
+  .me kbd { background: transparent; padding: 0; font-size: inherit; }
+  .me q::before, .me q::after { content: none; }
+  .at { color: var(--link); font-weight: 600; }
+  .me .at { color: inherit; text-decoration: underline; }
+  .quoted { display: block; font-size: 12px; opacity: .75; border-left: 3px solid currentColor; padding-left: 6px; margin-bottom: 3px; }
+  .photo { display: block; font-size: 13px; opacity: .8; }
+  .bot b { display: block; }
+  .btn { display: inline-block; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 2px 8px; margin: 4px 4px 0 0; background: var(--chip); }
+  .who { font-size: 11px; color: var(--sub); margin: 0 4px; }
+  details > summary { cursor: pointer; color: var(--link); font-size: 14px; margin-top: 6px; }
+  details.fold > summary { color: var(--text); font-size: 16px; font-weight: 600; margin: 0; list-style-position: outside; }
+  details.fold[open] > summary { margin-bottom: 6px; }
+  [hidden] { display: none !important; }
+  #empty { text-align: center; color: var(--sub); padding: 24px 0; }
+  footer { color: var(--sub); font-size: 13px; text-align: center; padding: 16px 0 0; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <h1>📒 記帳機器人使用說明</h1>
+    <p>我只負責記帳：記帳、查帳、結算。綠色泡泡裡的句子可以照打。</p>
+  </div>
+</header>
+<div class="bar">
+  <div class="wrap">
+    <input id="q" type="search" placeholder="🔍 搜尋，例如：收據、改金額、日圓、還款" aria-label="搜尋說明" autocomplete="off">
+  </div>
+</div>
+<main class="wrap">
+  <nav class="toc" aria-label="章節">
+    <a href="#start">🚀 30 秒上手</a>
+    <a href="#record">📝 記帳</a>
+    <a href="#edit">✏️ 改帳刪帳</a>
+    <a href="#settle">💰 查帳結算</a>
+    <a href="#members">👥 成員</a>
+    <a href="#faq">❓ 常見問題</a>
+    <a href="#admin">🛠 管理者</a>
+  </nav>
+  <p id="empty" hidden>找不到符合的說明，換個字試試看。</p>
+
+  <!-- ======================= 1. 30 秒上手 ======================= -->
+  <section id="start">
+    <h2>🚀 30 秒上手</h2>
+
+    <article class="item">
+      <h3>每句先 @我</h3>
+      <p>在輸入框打 <b>@</b>，從跳出來的清單點這個機器人（變成藍字），再打要說的話。這頁的 <span class="at">@我</span> 就是這個動作。</p>
+      <p class="note">不用 @ 的只有三種：長按我的記帳訊息回覆（改帳）、長按我的問題回覆（回答）、記帳表單送出的訊息。</p>
+    </article>
+
+    <article class="item">
+      <h3>最常用的四件事</h3>
+      <table>
+        <tr><th>想做什麼</th><th>這樣打</th></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>晚餐 1200 全部分</q></span></td><td>記一筆：你付，全部人平分</td></tr>
+        <tr><td>傳收據照片 → 長按照片〔回覆〕→ <span class="say"><span class="at">@我</span> <q>全部分</q></span></td><td>照收據記一筆</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <kbd>明細 今天</kbd></span></td><td>看今天記了什麼</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <kbd>結算</kbd></span></td><td>誰該給誰多少</td></tr>
+      </table>
+      <div class="chat">
+        <p class="me"><span class="at">@我</span> <q>晚餐 1200 全部分</q></p>
+        <div class="bot"><b>✅ #12 晚餐</b>TWD 1,200｜小美 付<br>分攤：小美、阿明、小王、阿傑（每人 300）<br><span class="btn">✏️ 修改</span><span class="btn">🗑 刪除</span></div>
+      </div>
+      <p class="note">每筆帳都有編號（#12），之後改帳、刪帳都靠它。不想打字：<kbd>選單</kbd> 叫出按鈕卡；<kbd>記帳</kbd> 開記帳表單。</p>
+    </article>
+
+    <article class="item">
+      <h3>第一次用：加入記帳</h3>
+      <p>要一起分帳的人，各按一下群組裡的〔🙋 我要加入記帳〕，填名字（可加別名，例：R、林林）送出。找不到那張卡就打 <kbd>加入</kbd>。</p>
+      <p class="note">人到齊（＝管理員設定的人數）會自動確認名單，之後就能「全部分」。</p>
+    </article>
+  </section>
+
+  <!-- ======================= 2. 記帳 ======================= -->
+  <section id="record">
+    <h2>📝 記帳</h2>
+    <p class="lead">三種方式：打字、收據照片、記帳表單。<b>沒寫誰付＝你付；沒寫誰分＝全部人平分；沒寫幣別＝群組預設幣別。</b></p>
+
+    <article class="item">
+      <h3>打字：誰分</h3>
+      <table>
+        <tr><th>這樣打</th><th>意思</th></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>晚餐 1200 全部分</q></span></td><td>全部人平分</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>計程車 300 我跟阿明分</q></span></td><td>你和阿明兩人分</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>咖啡 180 阿明 小王 分</q></span></td><td>阿明、小王分（你付但不分）</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>門票 900 除了 小王</q></span></td><td>小王不分，其他人平分</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>宵夜 400 4人分</q></span></td><td>名單剛好 4 人時＝全部人</td></tr>
+      </table>
+      <p class="note">名字可以用別名或 @某人。「全部分」「N人分」要名單確認後才能用，還沒確認就直接寫名字。</p>
+    </article>
+
+    <article class="item">
+      <h3>打字：誰付</h3>
+      <table>
+        <tr><th>這樣打</th><th>意思</th></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>計程車 300 阿明付 全部分</q></span></td><td>阿明付，全部人平分</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>晚餐 300 阿明付 我跟阿明分</q></span></td><td>阿明付，你和阿明分</td></tr>
+      </table>
+    </article>
+
+    <article class="item">
+      <h3>打字：不是平分</h3>
+      <table>
+        <tr><th>這樣打</th><th>意思</th></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>臭豆腐 280 阿明付 小美只要出 100</q></span></td><td>小美出 100，剩下其他人平分</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>燒烤 3000 我付，啤酒 600 是阿明跟小王喝的，其他大家分</q></span></td><td>啤酒 600 只算阿明、小王；剩下 2400 全部人分</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>午餐 600 我付 我不喝酒 其他人平分</q></span></td><td>你付，但你不分</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>包車 2700 阿傑出兩份 其他人一人一份</q></span></td><td>阿傑算 2 份</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>午餐 我 180、阿明 100</q></span></td><td>各出各的，總額 280</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>午餐我出400 其他人一人100</q></span></td><td>你 400，其他每人 100</td></tr>
+      </table>
+      <p class="note">「三七分」「我出一半」這種比例記不了，我會問你改成金額或份數。說不清楚時我會給按鈕讓你選。</p>
+    </article>
+
+    <article class="item">
+      <h3>打字：一句記好幾筆</h3>
+      <ul class="ex">
+        <li><span class="say"><span class="at">@我</span> <q>午餐 480 酒 1200 飲料 30 全部分</q></span></li>
+        <li><span class="say"><span class="at">@我</span> <q>早餐 120 咖啡 90 咖啡是阿明的 其他我跟小王分</q></span></li>
+      </ul>
+      <p>我會先給預覽，按〔全部記下〕才真的記，每筆各自一個編號。第二句：咖啡只算阿明，早餐你和小王分。</p>
+      <p class="note">一句裡只能有一種幣別，不同幣別請分開記。</p>
+    </article>
+
+    <article class="item">
+      <h3>收據照片：傳完怎麼叫我</h3>
+      <p><b>只傳照片我不會讀</b>，要再叫我一次：</p>
+      <ol>
+        <li>把收據照片傳到群組。</li>
+        <li><b>長按那張照片 →〔回覆〕</b>。</li>
+        <li>打 <b>@</b> 選我，後面寫誰分（和誰付），送出。</li>
+      </ol>
+      <div class="chat">
+        <p class="me"><span class="photo">🧾（收據照片）</span></p>
+        <p class="me"><span class="quoted">🧾 照片</span><span class="at">@我</span> <q>阿明付 全部分</q></p>
+        <div class="bot"><b>✅ #13 一蘭拉麵</b>JPY 4,560｜阿明 付<br>分攤：小美、阿明、小王、阿傑（每人 1,140）</div>
+      </div>
+      <p>回覆照片時可以補的話：</p>
+      <table>
+        <tr><th>這樣打</th><th>意思</th></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>全部分</q></span></td><td>你付，全部人平分</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>阿明付 全部分</q></span></td><td>阿明付</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>我跟阿明分</q></span></td><td>只有你和阿明分</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>除了 小王</q></span></td><td>小王不分</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>金額 350 全部分</q></span></td><td>金額讀錯或讀不到：用你寫的</td></tr>
+      </table>
+      <p class="note">金額、店名、日期、幣別我從收據讀。照片只能平分（可以指定哪些人分）；要指定某人出多少，先記好再<a href="#edit">改分法</a>。</p>
+    </article>
+
+    <article class="item">
+      <h3>收據照片：不長按、好幾張</h3>
+      <ul>
+        <li><b>不想長按</b>：傳完照片 {{LOOKBACK}} 分鐘內直接 <span class="say"><span class="at">@我</span> <q>我跟阿明分</q></span>（這句一定要寫誰分，例如「全部分」）。我會用<b>你自己</b>最近一張還沒記的照片。</li>
+        <li><b>好幾張、分法都一樣</b>：<span class="say"><span class="at">@我</span> <q>記最近 3 張 全部分</q></span>，每張各記一筆。張數要剛好等於你 {{LOOKBACK}} 分鐘內還沒記的照片數，一次最多 {{MAX_IMAGES}} 張。</li>
+        <li><b>好幾張、分法不一樣</b>：一張一張長按回覆，各寫各的分法。</li>
+        <li><b>一張圖有好幾筆消費</b>（例如發票清單）：我會列出來，按〔合併成一筆〕或〔分開記〕。</li>
+      </ul>
+      <p class="note">同一張照片記過了，再叫我只會告訴你是第幾號，不會重複記。一張圖裡有兩種幣別我不會記，請分開記。</p>
+    </article>
+
+    <article class="item">
+      <h3>記帳表單：用選的，不用記指令</h3>
+      <p>按卡片上的〔📝 填表記帳〕，或打 <span class="say"><span class="at">@我</span> <kbd>記帳</kbd></span> 叫出按鈕（群組有開表單才有）。</p>
+      <ol>
+        <li><b>金額</b>：填數字（不要逗號），右邊選幣別。</li>
+        <li><b>費用名目</b>：例：晚餐、計程車（可不填）。</li>
+        <li><b>誰付的</b>：預設是你，可改。</li>
+        <li><b>誰要分</b>：預設全部打勾；不分的人取消勾。勾到的人平分。</li>
+        <li><b>日期</b>：預設今天。</li>
+        <li>按〔送出〕：會用你的名義在群組發一則「📝 記帳：…」，我看到就記，不用 @。</li>
+      </ol>
+      <p class="note">表單只能平分；要指定金額或份數請打字。</p>
+    </article>
+
+    <article class="item">
+      <h3>外幣</h3>
+      <p><b>寫了幣別就照寫的記</b>，代碼、中文名、符號都可以：</p>
+      <ul class="ex">
+        <li><span class="say"><span class="at">@我</span> <q>拉麵 JPY 1200 全部分</q></span></li>
+        <li><span class="say"><span class="at">@我</span> <q>計程車 泰銖 350 我跟阿明分</q></span></li>
+        <li><span class="say"><span class="at">@我</span> <q>早餐美金18 全部分</q></span></li>
+      </ul>
+      <ul>
+        <li>沒寫幣別、或只寫「元」「塊」＝群組預設幣別（設定的國家決定）。</li>
+        <li>只寫 <b>$</b> 或 <b>¥</b>，看不出是哪一國的錢時，我會給按鈕問你。</li>
+        <li>日圓、韓元、印尼盾、越南盾<b>沒有小數</b>（寫 JPY 1200.5 會請你改）。</li>
+        <li>不支援的幣別（例如南非幣）不會記，會問你要記成哪個幣別（數字照原本的，不換算）。</li>
+      </ul>
+      <details>
+        <summary>支援哪 19 種幣別</summary>
+        <p class="note">TWD 台幣、MYR 令吉、USD 美金、HKD 港幣、GBP 英鎊、JPY 日圓、AUD 澳幣、CAD 加幣、SGD 新加坡幣、CHF 瑞士法郎、THB 泰銖、NZD 紐幣、EUR 歐元、KRW 韓元、IDR 印尼盾、PHP 菲律賓披索、MOP 澳門幣、VND 越南盾、CNY 人民幣。</p>
+      </details>
+    </article>
+
+    <article class="item">
+      <h3>卡片上的橘字</h3>
+      <div class="warn">⚠ 待確認，未納入結算</div>
+      <p>收據讀得不太確定時，我照樣記，但標成<b>待確認</b>：<b>結算不算它</b>。核對沒問題就按〔✅ 確認〕或打 <kbd>確認 #12</kbd>；金額不對先改再確認。</p>
+      <div class="warn">⚠ 跟 #12（晚餐，阿明 付）同一天同金額，是不是記了兩次？</div>
+      <p>這筆<b>還是有記進去</b>。真的重複就按〔🗑 刪除〕或打 <kbd>刪 #13</kbd>；不是就不用管。</p>
+    </article>
+  </section>
+
+  <!-- ======================= 3. 改帳與刪帳 ======================= -->
+  <section id="edit">
+    <h2>✏️ 改帳刪帳</h2>
+    <p class="lead">只有<b>記那筆帳的人</b>或<b>管理員</b>可以改、刪、確認。</p>
+
+    <article class="item">
+      <h3>最快：長按記帳卡回覆</h3>
+      <p>長按我回的那張記帳卡 →〔回覆〕，直接打要改的，<b>不用 #、不用 @</b>：</p>
+      <div class="chat">
+        <p class="me"><span class="quoted">✅ #12 晚餐 TWD 1,200</span><kbd class="reply">金額 350</kbd></p>
+        <div class="bot"><b>✏️ 已修改</b>#12 晚餐 TWD 350｜小美 付</div>
+      </div>
+      <table>
+        <tr><th>回覆時打</th><th>改什麼</th></tr>
+        <tr><td><kbd class="reply">金額 350</kbd></td><td>金額</td></tr>
+        <tr><td><kbd class="reply">付款人 阿明</kbd></td><td>誰付</td></tr>
+        <tr><td><kbd class="reply">分 阿明 小王</kbd></td><td>改成阿明、小王平分</td></tr>
+        <tr><td><kbd class="reply">分 阿明 100 我</kbd></td><td>阿明出 100，剩下你出</td></tr>
+        <tr><td><kbd class="reply">平分</kbd></td><td>原本的人改回平分</td></tr>
+        <tr><td><kbd class="reply">幣別 JPY</kbd></td><td>幣別</td></tr>
+        <tr><td><kbd class="reply">日期 2026-12-08</kbd></td><td>日期</td></tr>
+        <tr><td><kbd class="reply">說明 宵夜</kbd></td><td>名稱</td></tr>
+        <tr><td><kbd class="reply">確認</kbd>／<kbd class="reply">刪</kbd></td><td>確認這筆／刪掉這筆</td></tr>
+      </table>
+      <p class="note">用講的也行（<q>這筆其實是阿明付的</q>、<q>小王也有吃</q>），我會先給「要這樣改嗎？」的卡，按了才改。</p>
+    </article>
+
+    <article class="item">
+      <h3>用表單改：〔✏️ 修改〕</h3>
+      <p>按記帳卡上的〔✏️ 修改〕，表單會填好這筆的內容，改完送出（群組有開表單才有）。按鈕 30 天後過期，打 <kbd>改 #12</kbd> 拿新的。</p>
+    </article>
+
+    <article class="item">
+      <h3>打字改：改 #編號</h3>
+      <p>找不到那張卡時，前面加「改 #編號」，後面跟回覆的寫法一樣：</p>
+      <ul class="ex">
+        <li><span class="say"><span class="at">@我</span> <kbd>改 #12 金額 84.60</kbd></span></li>
+        <li><span class="say"><span class="at">@我</span> <kbd>改 #12 分 阿明 小王</kbd></span></li>
+        <li><span class="say"><span class="at">@我</span> <kbd>改 #12 分 阿傑x2 我 小王</kbd></span>（阿傑算 2 份）</li>
+        <li><span class="say"><span class="at">@我</span> <kbd>改 #12 分 全部 平分</kbd></span>（改成名單上全部人平分）</li>
+      </ul>
+      <p class="note">改金額或付款人時，指定金額的部分會保留、其他人重新平分。</p>
+    </article>
+
+    <article class="item">
+      <h3>刪除</h3>
+      <p>按卡片上的〔🗑 刪除〕（會再問一次），或打 <span class="say"><span class="at">@我</span> <kbd>刪 #12</kbd></span>（直接刪）。刪掉的帳不算進結算，編號不會重用。</p>
+    </article>
+  </section>
+
+  <!-- ======================= 4. 查帳與結算 ======================= -->
+  <section id="settle">
+    <h2>💰 查帳結算</h2>
+
+    <article class="item">
+      <h3>看帳</h3>
+      <table>
+        <tr><th>這樣打</th><th>看到什麼</th></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <kbd>明細 今天</kbd></span></td><td>今天的帳</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>今天花了多少</q></span></td><td>花費統計（也可問 <q>吃的花了多少</q>）</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>我要收或付多少錢</q></span></td><td>你自己的收付（也可問 <q>阿明花了多少</q>）</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>還有哪些帳沒確認</q></span></td><td>待確認的帳</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <kbd>帳本</kbd></span></td><td>網頁帳本：總覽、可搜尋明細、每日花費、結算推演、收據照片</td></tr>
+      </table>
+      <p class="note">全部的帳：<kbd>明細</kbd>；某一天：<kbd>明細 2027-01-09</kbd>。用問的我只查、不改帳。網頁帳本只有本群組已加入的人打得開（群組有開才有），按鈕 30 天後過期，再打一次 <kbd>帳本</kbd>。</p>
+    </article>
+
+    <article class="item">
+      <h3>結算：誰該給誰多少</h3>
+      <div class="chat">
+        <p class="me"><span class="at">@我</span> <kbd>結算</kbd></p>
+        <div class="bot"><b>💰 結算（TWD）</b>小王 → 小美 1,400<br>阿傑 → 小美 870<br><span class="note">1 JPY = 0.2077 TWD（兆豐現鈔賣出）</span></div>
+      </div>
+      <table>
+        <tr><th>這樣打</th><th>意思</th></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <kbd>結算</kbd></span></td><td>照群組設定（預設全部換成台幣合併算）</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <kbd>結算 日圓</kbd></span></td><td>這一次全部換成日圓算（<kbd>結算 台幣</kbd> 等其他幣別也行）</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <kbd>結算 原幣</kbd></span></td><td>每個幣別分開算，不換算（也可打 <kbd>原幣結算</kbd>）</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <kbd>結算 明細</kbd></span></td><td>逐筆列出每人分到多少，看怎麼算的</td></tr>
+      </table>
+      <p class="note">結算只是報表，<b>不代表已經付錢</b>，查幾次都不會清掉；待確認的帳不算。換算用的匯率卡上都會寫（順序：管理員設定 → 大家的換匯單據平均 → 兆豐現鈔賣出牌價）。</p>
+    </article>
+
+    <article class="item">
+      <h3>還錢了：登記還款</h3>
+      <p>私下轉帳還錢後登記一下，結算就會扣掉：</p>
+      <ul class="ex">
+        <li><span class="say"><span class="at">@我</span> <kbd>還款 小王 給 阿明 700</kbd></span></li>
+        <li><span class="say"><span class="at">@我</span> <q>阿明給了我 700</q></span>（我會先給確認卡）</li>
+      </ul>
+      <p class="note">還錢的人、收錢的人或管理員可以登記。</p>
+    </article>
+
+    <article class="item">
+      <h3>匯率與換匯單據</h3>
+      <ul>
+        <li><kbd>匯率</kbd>：查兆豐現鈔牌價和目前結算會用的匯率。</li>
+        <li>換完錢，長按換匯單據照片回覆 <span class="say"><span class="at">@我</span> <q>匯率</q></span> → 算出實際匯率（含手續費），之後結算會用大家的平均。</li>
+        <li><kbd>匯率 平均</kbd>、<kbd>匯率 清單</kbd>、<kbd>匯率 刪 2</kbd>（刪第 2 張換匯單據；送出的人或管理員）。</li>
+      </ul>
+    </article>
+  </section>
+
+  <!-- ======================= 5. 成員 ======================= -->
+  <section id="members">
+    <h2>👥 成員</h2>
+
+    <article class="item">
+      <h3>名字、別名、名單</h3>
+      <ul>
+        <li>改暱稱：<kbd>我是 阿明</kbd>（群組內不能重複；已記的帳會跟著顯示新名字）。</li>
+        <li>短名字也認得：<kbd>別名 Amy A</kbd>；看自己的 <kbd>別名</kbd>；刪掉 <kbd>別名 刪 A</kbd>。</li>
+        <li>看名單：<kbd>成員</kbd>。</li>
+      </ul>
+    </article>
+
+    <article class="item">
+      <h3>中途加人、有人不來了</h3>
+      <ul>
+        <li><b>新朋友加入</b>：打 <kbd>加人</kbd> 看步驟。新朋友按〔🙋 我要加入記帳〕，管理員按〔人數改成 N 並確認名單〕。舊帳不變；加入前就有他的份，改那筆：<kbd>改 #12 分 全部 平分</kbd>。</li>
+        <li><b>還沒開始記帳就有人不來</b>：管理員 <span class="at">@我</span>，按〔不等了，就這 N 人〕。</li>
+        <li><b>已經在記帳了</b>：管理員打 <kbd>成員停用 阿明</kbd>，之後的「全部分」不含他，以前的帳照算；恢復用 <kbd>成員啟用 阿明</kbd>。有人退出 LINE 群組會自動停用。</li>
+      </ul>
+    </article>
+  </section>
+
+  <!-- ======================= 6. 常見問題 ======================= -->
+  <section id="faq">
+    <h2>❓ 常見問題</h2>
+
+    <article class="item">
+      <h3>我說話它都沒反應</h3>
+      <ul>
+        <li>要 <b>@ 我</b>：打 @ 後要從清單點選我（變藍字），自己打「@名字」不算。</li>
+        <li>只傳照片不會回，要再叫我（見〈<a href="#record">收據照片</a>〉）。</li>
+        <li>群組還沒啟用記帳時，我只會回「要啟用嗎」的卡。</li>
+      </ul>
+    </article>
+
+    <article class="item">
+      <h3>可以跟它聊天、問天氣嗎？</h3>
+      <p>不行。我只負責記帳：記帳、查帳、結算。跟記帳無關的話，我只會回一句「我只負責記帳，打「說明」看怎麼用」。</p>
+    </article>
+
+    <article class="item">
+      <h3>記錯了</h3>
+      <p>長按那張記帳卡回覆 <kbd class="reply">金額 350</kbd>，或按〔✏️ 修改〕。整筆不要了：<kbd>刪 #12</kbd>。見〈<a href="#edit">改帳刪帳</a>〉。</p>
+    </article>
+
+    <article class="item">
+      <h3>「全部分」被擋：名單尚未確認</h3>
+      <p>還有人沒加入，或人數跟設定對不上。請大家按〔🙋 我要加入記帳〕；有人不來了，管理員按〔不等了，就這 N 人〕。急著記就先寫名字：<span class="say"><span class="at">@我</span> <q>晚餐 1200 我跟阿明分</q></span>。</p>
+    </article>
+
+    <article class="item">
+      <h3>回「處理中」「處理逾時」「讀圖失敗」</h3>
+      <p>同時太多人叫我，或這次沒處理完。<b>先打 <kbd>明細 今天</kbd> 看有沒有記進去</b>，沒有再叫我一次，避免記兩筆。</p>
+    </article>
+
+    <article class="item">
+      <h3>兩個人記了同一筆</h3>
+      <p>同一天同金額我會提醒，但兩筆都會記。請其中一人刪掉自己那筆：<kbd>刪 #13</kbd>。</p>
+    </article>
+
+    <article class="item">
+      <h3>按鈕按了說過期</h3>
+      <table>
+        <tr><th>按鈕</th><th>有效期</th><th>過期怎麼辦</th></tr>
+        <tr><td>我問你的選擇題</td><td>30 分鐘</td><td>重新說一次</td></tr>
+        <tr><td>〔✏️ 修改〕</td><td>30 天</td><td><kbd>改 #12</kbd></td></tr>
+        <tr><td>〔📝 填表記帳〕</td><td>30 天</td><td><kbd>記帳</kbd></td></tr>
+        <tr><td>〔📒 網頁帳本〕</td><td>30 天</td><td><kbd>帳本</kbd></td></tr>
+      </table>
+    </article>
+  </section>
+
+  <!-- ======================= 7. 管理者 ======================= -->
+  <section id="admin">
+    <h2>🛠 管理者</h2>
+    <p class="lead">按〔✅ 啟用記帳〕的人是管理員。點標題展開。</p>
+
+    <article class="item">
+      <details class="fold">
+        <summary>從零開始：把我加進群組到可以記帳</summary>
+        <ol>
+          <li><b>加我進群組</b>：先加我為 LINE 好友，再到群組右上角選單 → 邀請 → 選我。</li>
+          <li><b>按〔✅ 啟用記帳〕</b>：這是私人機器人，要先經過擁有者核准；還沒核准的人按下去會送出申請，核准後再按一次。</li>
+          <li><b>按〔⚙️ 開始設定〕</b>：開一個小網頁，約 1 分鐘填好：國家（決定預設幣別和「今天」是哪天）、出發日／回程日（可不填）、人數（2–12 人）、結算要合併成哪個幣別。</li>
+          <li><b>請大家按〔🙋 我要加入記帳〕</b>，人到齊自動確認名單，我會貼「🎉 可以開始記帳了！」。</li>
+        </ol>
+        <p class="note">設定還沒做完：管理員 <span class="at">@我</span> 一下（不用打字），我會再給〔⚙️ 開始設定〕。</p>
+      </details>
+    </article>
+
+    <article class="item">
+      <details class="fold">
+        <summary>之後要改設定</summary>
+        <p>打 <kbd>設定</kbd> 看目前設定；管理員和共同管理員會看到修改按鈕：</p>
+        <ul>
+          <li>〔⚙️ 修改設定〕：國家、旅程日期、人數、結算幣別。改國家不改已記的帳，只影響之後的預設幣別。</li>
+          <li>〔💱 結算幣別〕：「結算」預設合併成台幣、群組預設幣別、原幣分開，或打 <kbd>結算幣別 日圓</kbd>。</li>
+          <li>〔🔔 結算後@〕：結算後要不要 @ 要付錢的人。</li>
+          <li>〔🛡 共同管理員〕、〔⏸ 停用記帳〕：只有管理員看得到。</li>
+        </ul>
+      </details>
+    </article>
+
+    <article class="item">
+      <details class="fold">
+        <summary>設定結算匯率</summary>
+        <p><kbd>匯率 JPY 0.21</kbd>＝1 日圓算 0.21（結算幣別），優先於換匯單據和兆豐牌價。反過來寫也行：<q>匯率 1 TWD = 33 KRW</q>。要寫幣別。</p>
+        <p class="note">改匯率會重算那個幣別全部的帳。匯率跟著「幣別＋結算幣別」走：改了結算幣別，舊匯率保留不用，改回來就恢復。印尼盾、越南盾的兆豐牌價精度低，建議設匯率或用換匯單據。</p>
+      </details>
+    </article>
+
+    <article class="item">
+      <details class="fold">
+        <summary>管理員、共同管理員能做什麼</summary>
+        <table>
+          <tr><th>角色</th><th>能做什麼</th></tr>
+          <tr><td>管理員</td><td>全部：設定、名單、匯率、停用成員、改刪別人的帳；只有他能指派共同管理員、停用記帳</td></tr>
+          <tr><td>共同管理員</td><td>同上，但不能指派共同管理員、不能停用記帳</td></tr>
+          <tr><td>一般成員</td><td>記帳、查帳、結算；只能改刪自己記的帳</td></tr>
+        </table>
+        <p class="note">人數對不上時手動確認名單：<kbd>名單確認</kbd>。</p>
+      </details>
+    </article>
+
+    <article class="item">
+      <details class="fold">
+        <summary>我記住的說法</summary>
+        <p>我聽不懂時會給選項，大家選了我就記住。<kbd>學到的</kbd> 列出來，<kbd>忘記 3</kbd> 忘掉第 3 個；我照記住的說法回錯了，長按那則回覆打 <kbd>不是這個</kbd>。</p>
+      </details>
+    </article>
+
+    <article class="item">
+      <details class="fold">
+        <summary>收據保存期限、停用記帳</summary>
+        <ul>
+          <li><b>保存期限</b>＝回程日＋21 天（沒填日期＝啟用日＋60 天）。到期刪掉<b>收據照片和訊息原文</b>，帳目本身和結算照常。要留收據請自己先存。</li>
+          <li><b>停用記帳</b>：<kbd>設定</kbd> →〔⏸ 停用記帳〕。帳本保留；恢復：管理員 <span class="at">@我</span> → 按〔✅ 啟用記帳〕。</li>
+          <li><b>請我離開</b>：停用後 <span class="at">@我</span>，在「要啟用嗎」的卡上按〔👋 退出群組〕。</li>
+        </ul>
+      </details>
+    </article>
+  </section>
+
+  <footer>沒寫到的問題，在群組問管理員。</footer>
+</main>
+<script src="/help.js"></script>
+</body>
+</html>

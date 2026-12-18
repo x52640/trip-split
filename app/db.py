@@ -1,0 +1,684 @@
+"""SQLite：schema、migration（PRAGMA user_version）與連線。
+
+每次操作開一條短連線；寫入一律 BEGIN IMMEDIATE 短交易。
+網路操作（下載、LINE 回覆、LLM）不得包在交易內。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+SCHEMA_V1 = """
+CREATE TABLE groups (
+  group_id TEXT PRIMARY KEY,
+  name TEXT,
+  fx_rate TEXT,
+  roster_ready INTEGER NOT NULL DEFAULT 0 CHECK (roster_ready IN (0,1)),
+  ledger_version INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE members (
+  member_id INTEGER PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  line_user_id TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  nickname TEXT,
+  nickname_norm TEXT,
+  aliases TEXT NOT NULL DEFAULT '[]',
+  registered INTEGER NOT NULL DEFAULT 0 CHECK (registered IN (0,1)),
+  active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0,1)),
+  UNIQUE (group_id, line_user_id),
+  UNIQUE (group_id, nickname_norm)
+);
+
+CREATE TABLE event_jobs (
+  webhook_event_id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  event_type TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  event_at TEXT NOT NULL,
+  first_received_at TEXT NOT NULL,
+  deadline_at TEXT,
+  state TEXT NOT NULL CHECK (state IN
+    ('queued','processing','completed','rejected','expired','failed')),
+  result_json TEXT,
+  reply_status TEXT NOT NULL DEFAULT 'pending' CHECK (reply_status IN
+    ('pending','sent','failed','unknown','skipped')),
+  error_code TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE expenses (
+  expense_id INTEGER PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  seq_no INTEGER NOT NULL CHECK (seq_no > 0),
+  payer_member_id INTEGER NOT NULL REFERENCES members(member_id),
+  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+  currency TEXT NOT NULL CHECK (currency IN ('MYR','TWD')),
+  merchant TEXT,
+  description TEXT,
+  category TEXT,
+  occurred_on TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('image','text')),
+  source_event_id TEXT NOT NULL REFERENCES event_jobs(webhook_event_id),
+  source_item_index INTEGER NOT NULL CHECK (source_item_index >= 0),
+  raw_extraction TEXT,
+  needs_review INTEGER NOT NULL DEFAULT 0 CHECK (needs_review IN (0,1)),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','deleted')),
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (group_id, seq_no),
+  UNIQUE (source_event_id, source_item_index)
+);
+
+CREATE TABLE expense_shares (
+  expense_id INTEGER NOT NULL REFERENCES expenses(expense_id),
+  member_id INTEGER NOT NULL REFERENCES members(member_id),
+  share_minor INTEGER NOT NULL CHECK (share_minor >= 0),
+  PRIMARY KEY (expense_id, member_id)
+);
+
+CREATE TABLE images (
+  message_id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  line_user_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  event_at TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  expense_id INTEGER REFERENCES expenses(expense_id),
+  purged_at TEXT
+);
+
+CREATE TABLE audit_log (
+  id INTEGER PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  expense_id INTEGER REFERENCES expenses(expense_id),
+  source_event_id TEXT NOT NULL REFERENCES event_jobs(webhook_event_id),
+  action TEXT NOT NULL,
+  by_user TEXT NOT NULL,
+  before_json TEXT,
+  after_json TEXT,
+  at TEXT NOT NULL
+);
+
+CREATE INDEX jobs_by_state ON event_jobs(state, first_received_at);
+CREATE INDEX images_by_sender ON images(group_id, line_user_id, event_at);
+CREATE INDEX expenses_by_day ON expenses(group_id, occurred_on, status);
+"""
+
+# v2（M3）：唯一 LLM 名額。保留與接受命令在同一短交易完成（SPEC §6.3）。
+SCHEMA_V2 = """
+CREATE TABLE llm_slot (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  event_id TEXT,
+  acquired_at TEXT,
+  expires_at TEXT
+);
+INSERT INTO llm_slot (id) VALUES (1);
+CREATE INDEX images_unlinked ON images(expense_id, received_at)
+"""
+
+# v3：LLM 名額改為 N 個（LLM_SLOTS），每列＝一個持有中的名額；保留仍在同一短交易內完成。
+SCHEMA_V3 = """
+DROP TABLE llm_slot;
+CREATE TABLE llm_slots (
+  event_id TEXT PRIMARY KEY,
+  acquired_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+)
+"""
+
+# v4（M4b）：還款與一般帳共用 expenses（同一個 #編號序列、audit、改／刪）。
+# 還款存成：payer＝還錢的人，唯一一筆 expense_shares＝收錢的人（份額＝金額）。
+SCHEMA_V4 = """
+ALTER TABLE expenses ADD COLUMN kind TEXT NOT NULL DEFAULT 'expense'
+  CHECK (kind IN ('expense','repayment'))
+"""
+
+# v5：換匯收據算出的匯率（只供「匯率 平均」參考，不是帳；結算匯率仍只由管理員「匯率 X」設定）。
+SCHEMA_V5 = """
+CREATE TABLE fx_quotes (
+  quote_id INTEGER PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  source_message_id TEXT NOT NULL,
+  twd_minor INTEGER NOT NULL CHECK (twd_minor > 0),
+  myr_minor INTEGER NOT NULL CHECK (myr_minor > 0),
+  rate TEXT NOT NULL,
+  merchant TEXT,
+  created_by TEXT NOT NULL,
+  source_event_id TEXT NOT NULL REFERENCES event_jobs(webhook_event_id),
+  at TEXT NOT NULL,
+  UNIQUE (group_id, source_message_id)
+)
+"""
+
+# v6：機器人送出的記帳結果訊息 id → 帳目編號（使用者引用回覆那則訊息就能改／確認／刪，不用打 #N）。
+# 只存 LINE 回給我們的訊息 id，30 天後清掉。
+SCHEMA_V6 = """
+CREATE TABLE bot_messages (
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  message_id TEXT NOT NULL,
+  seq_no INTEGER NOT NULL,
+  at TEXT NOT NULL,
+  PRIMARY KEY (group_id, message_id, seq_no)
+);
+CREATE INDEX bot_messages_at ON bot_messages(at)
+"""
+
+# v7：等使用者按按鈕回答的問題（多筆清單要合併或分開、幣別、成員是誰…）。
+# payload＝已解析好的待記帳內容（JSON）；30 分鐘過期；只有建立者或管理員能選。
+SCHEMA_V7 = """
+CREATE TABLE pending_choices (
+  choice_id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('list','currency','member','clarify')),
+  payload TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','done','cancelled')),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+CREATE INDEX pending_choices_user ON pending_choices(group_id, user_id, state)
+"""
+
+# v8：pending_choices 加 kind 'multi'（一句話多筆的預覽確認）。SQLite 不能改 CHECK → 換表搬資料。
+SCHEMA_V8 = """
+CREATE TABLE pending_choices_v8 (
+  choice_id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('list','currency','member','clarify','multi')),
+  payload TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','done','cancelled')),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+INSERT INTO pending_choices_v8 SELECT choice_id, group_id, user_id, kind, payload, state, created_at, expires_at,
+  resolved_at FROM pending_choices;
+DROP TABLE pending_choices;
+ALTER TABLE pending_choices_v8 RENAME TO pending_choices;
+CREATE INDEX pending_choices_user ON pending_choices(group_id, user_id, state)
+"""
+
+# v9：pending_choices.kind 不再用 CHECK 限制（新增題型不必每次換表；程式端驗證），加入 'command'（確認後執行指令）。
+SCHEMA_V9 = """
+CREATE TABLE pending_choices_v9 (
+  choice_id TEXT PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  user_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','done','cancelled')),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  resolved_at TEXT
+);
+INSERT INTO pending_choices_v9 SELECT choice_id, group_id, user_id, kind, payload, state, created_at, expires_at,
+  resolved_at FROM pending_choices;
+DROP TABLE pending_choices;
+ALTER TABLE pending_choices_v9 RENAME TO pending_choices;
+CREATE INDEX pending_choices_user ON pending_choices(group_id, user_id, state)
+"""
+
+# v10：學到的說法（語義不明 → 選項 → 記住）；learned_messages＝哪則機器人回覆是「依之前的選擇」回的
+SCHEMA_V10 = """
+CREATE TABLE learned_phrases (
+  id INTEGER PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  phrase_norm TEXT NOT NULL,
+  example_text TEXT NOT NULL DEFAULT '',
+  resolved_json TEXT NOT NULL,
+  options_json TEXT NOT NULL DEFAULT '[]',
+  executable INTEGER NOT NULL DEFAULT 0 CHECK (executable IN (0,1)),
+  hits INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT,
+  last_used_by TEXT,
+  disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0,1)),
+  UNIQUE (group_id, phrase_norm)
+);
+CREATE TABLE learned_messages (
+  group_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  learned_id INTEGER NOT NULL REFERENCES learned_phrases(id),
+  at TEXT NOT NULL,
+  PRIMARY KEY (group_id, message_id)
+)
+"""
+
+# v11（M4d）：每個群組自己的設定（管理員在群組用按鈕設）。沒有這一列＝未啟用；欄位 NULL＝用 .env 的預設值。
+# co_admin_user_ids：JSON 陣列（LINE userId）；setup_step：設定精靈進度（enable／country／dates／members／done）。
+SCHEMA_V11 = """
+CREATE TABLE group_settings (
+  group_id TEXT PRIMARY KEY REFERENCES groups(group_id),
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0,1)),
+  country TEXT CHECK (country IN ('MY','TW')),
+  currency TEXT CHECK (currency IN ('MYR','TWD')),
+  tz TEXT,
+  trip_start TEXT,
+  trip_end TEXT,
+  expected_members INTEGER CHECK (expected_members > 0),
+  retention_until TEXT,
+  settle_mentions INTEGER CHECK (settle_mentions IN (0,1)),
+  co_admin_user_ids TEXT NOT NULL DEFAULT '[]',
+  setup_step TEXT,
+  enabled_at TEXT,
+  updated_at TEXT NOT NULL
+)
+"""
+
+# v12（§7.5）：機器人問發話者的問題（記帳句看不懂、事實檢查沒過）→ 送出的訊息 id。
+# 原發話者長按回覆那則訊息就能回答（不用 @）；payload＝原句（含 mention 位置）、給 LLM 的原句、已問答過的紀錄、
+# 這次的問題；rounds＝已經問了幾次。24 小時後清掉；保存期限到期時一併刪（retention.py）。
+SCHEMA_V12 = """
+CREATE TABLE clarify_messages (
+  group_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  rounds INTEGER NOT NULL DEFAULT 1,
+  at TEXT NOT NULL,
+  PRIMARY KEY (group_id, message_id)
+);
+CREATE INDEX clarify_messages_at ON clarify_messages(at)
+"""
+
+# v13（§8.4a 指定金額分攤）：
+# - expense_shares.fixed＝這份是使用者指定的「總共負擔」（1），或平分剩下的錢（0）。
+# - expense_shares.item_minor＝歸這人的個人品項金額（「酒 600 是阿明的」；0＝沒有），份額＝品項＋平分的部分。
+# 只看份額分不出「誰是指定的、品項多少」（例 280：R 指定 100、M 平分剩下的 180），改金額時要靠這兩欄重算。
+# 既有的帳全部是平分 → 預設 0。
+SCHEMA_V13 = """
+ALTER TABLE expense_shares ADD COLUMN fixed INTEGER NOT NULL DEFAULT 0 CHECK (fixed IN (0,1));
+ALTER TABLE expense_shares ADD COLUMN item_minor INTEGER NOT NULL DEFAULT 0 CHECK (item_minor >= 0)
+"""
+
+
+
+def schema_v14(conn: sqlite3.Connection) -> None:
+    """v14（§8.4a 通用分攤格式，2026-12-10）：expenses.split_spec＝分攤規格 JSON
+    {"portions": [{"amount": 最小單位, "members": [member_id…]}…], "rest": [member_id…]}；NULL＝平分。
+    v13 的指定金額轉進來：fixed=1 的人 → portion {他的份額, [他]}，他不在 rest；item_minor>0 的人 →
+    portion {品項金額, [他]}，他也在 rest；rest＝fixed=0 的人。算出來的份額跟 v13 存的一樣。
+    expense_shares.fixed／item_minor 不刪、之後不再寫（保留是為了退回 v13 版程式碼時還能寫入）。"""
+    conn.execute("ALTER TABLE expenses ADD COLUMN split_spec TEXT")
+    rows = conn.execute("SELECT expense_id, member_id, share_minor, fixed, item_minor FROM expense_shares "
+                        "WHERE expense_id IN (SELECT expense_id FROM expense_shares WHERE fixed=1 OR item_minor>0) "
+                        "ORDER BY expense_id, member_id").fetchall()
+    specs: dict[int, dict] = {}
+    for r in rows:
+        spec = specs.setdefault(r[0], {"portions": [], "rest": []})
+        if r[3]:
+            spec["portions"].append({"amount": r[2], "members": [r[1]]})
+        else:
+            spec["rest"].append(r[1])
+            if r[4] > 0:
+                spec["portions"].append({"amount": r[4], "members": [r[1]]})
+    for eid, spec in specs.items():
+        conn.execute("UPDATE expenses SET split_spec=? WHERE expense_id=?",
+                     (json.dumps(spec, separators=(",", ":")), eid))
+
+
+# v15（2026-12-10 結算幣別）：
+# - group_settings.settle_currency：「結算」預設 TWD（合併台幣）或 original（原幣分開）；既有群組一律 TWD。
+# - fx_live_quotes：bot 最近一次查到的兆豐現鈔牌價（不分群組；每個幣別一列，查詢成功就覆蓋）。
+#   網頁帳本不連網，改讀這張表；LINE 結算查不到牌價時也退用它。字串存 Decimal；fetched_at＝UTC 查詢時間。
+SCHEMA_V15 = """
+ALTER TABLE group_settings ADD COLUMN settle_currency TEXT NOT NULL DEFAULT 'TWD'
+  CHECK (settle_currency IN ('TWD','original'));
+CREATE TABLE fx_live_quotes (
+  code TEXT PRIMARY KEY,
+  cash_buy TEXT NOT NULL,
+  cash_sell TEXT NOT NULL,
+  quoted_at TEXT NOT NULL,
+  fetched_at TEXT NOT NULL
+)
+"""
+
+# v16（2026-12-16 群組管理者）：擁有者（ADMIN_USER_IDS）指派朋友當「群組管理者」，朋友在自己的群組啟用記帳。
+# - group_settings.owner_user_id：啟用這個群組的人（LINE userId）；NULL＝舊群組（擁有者的，行為不變）。
+# - hosts：已核准的群組管理者（approved／revoked）；display_name 只給後台顯示，note＝擁有者產生邀請時寫的備註。
+# - host_requests：未啟用群組裡沒核准的人按〔✅ 啟用記帳〕＝申請（同一人＋同一群組只有一列）。
+# - host_invites：後台產生的一次性邀請連結（nonce＋到期 unix 秒；簽章在 liff.py purpose=invite）。
+# - host_audit：後台／CLI／群組裡對管理者的所有變更（核准、拒絕、撤銷、邀請、啟用…）。
+SCHEMA_V16 = """
+ALTER TABLE group_settings ADD COLUMN owner_user_id TEXT;
+CREATE INDEX group_settings_owner ON group_settings(owner_user_id);
+CREATE TABLE hosts (
+  host_id INTEGER PRIMARY KEY,
+  line_user_id TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK (status IN ('approved','revoked')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE host_requests (
+  request_id INTEGER PRIMARY KEY,
+  line_user_id TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  group_id TEXT NOT NULL,
+  group_name TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','approved','rejected')),
+  created_at TEXT NOT NULL,
+  decided_at TEXT,
+  UNIQUE (line_user_id, group_id)
+);
+CREATE INDEX host_requests_state ON host_requests(state, created_at);
+CREATE TABLE host_invites (
+  invite_id INTEGER PRIMARY KEY,
+  nonce TEXT NOT NULL UNIQUE,
+  note TEXT NOT NULL DEFAULT '',
+  client_req TEXT UNIQUE,
+  created_at TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at TEXT,
+  used_by INTEGER REFERENCES hosts(host_id),
+  cancelled_at TEXT
+);
+CREATE TABLE host_audit (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  host_id INTEGER,
+  detail_json TEXT
+)
+"""
+
+# v17（2026-12-16 群組數上限）：每位群組管理者最多能「同時啟用」幾個群組（1–10）。
+# - hosts.max_groups：他的上限；計數＝group_settings.owner_user_id＝他且 enabled=1 的群組（擁有者不受限）。
+# - host_invites.max_groups：產生邀請時設定，兌換時成為他的上限。
+# 既有的群組管理者、邀請一律補預設 3（ADD COLUMN 的 DEFAULT 直接套到既有列）。
+SCHEMA_V17 = """
+ALTER TABLE hosts ADD COLUMN max_groups INTEGER NOT NULL DEFAULT 3 CHECK (max_groups BETWEEN 1 AND 10);
+ALTER TABLE host_invites ADD COLUMN max_groups INTEGER NOT NULL DEFAULT 3 CHECK (max_groups BETWEEN 1 AND 10)
+"""
+
+# v18（2026-12-16 額度快用完改用 API）：LLM 呼叫走訂閱還是 API 的路由狀態，只有一列（id=1）。
+# retry_at＝mode=api 時何時起試回訂閱（utc_iso；NULL 或格式壞＝已到期）；reason＝切到 API 的原因；
+# detail＝通知／log 用摘要（不含使用者內容）；auth_failed_at＝最近一次判定訂閱權杖失效的時間；
+# version＝寫入切到 API 的訊號、試回名額、切回訂閱時 +1（試回靠它判斷期間有沒有新證據）；
+# missing_report_noticed_at＝上次發「沒拿到用量資料」通知的時間（限頻）。規則見 app/extractor/route.py。
+SCHEMA_V18 = """
+CREATE TABLE llm_route (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  mode TEXT NOT NULL DEFAULT 'subscription' CHECK (mode IN ('subscription','api')),
+  retry_at TEXT,
+  reason TEXT CHECK (reason IS NULL OR reason IN ('seven_day','five_hour','rejected','auth')),
+  detail TEXT,
+  auth_failed_at TEXT,
+  version INTEGER NOT NULL DEFAULT 0,
+  missing_report_noticed_at TEXT,
+  updated_at TEXT NOT NULL
+);
+INSERT INTO llm_route (id, mode, updated_at) VALUES (1, 'subscription', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+"""
+
+# v19（2026-12-17 多幣別，多幣別規格 §5.10，原文未收錄在公開版）：
+# 四個擋新幣別的 CHECK 不能 ALTER → 照 SQLite 官方改表程序重建 expenses、group_settings、fx_quotes
+# （建新表 → 依欄位名複製、保留原 id → DROP 舊表 → RENAME → 重建索引）。migrate() 在交易外先關 foreign_keys，
+# COMMIT 前跑 foreign_key_check。帳目數值完全不動（D4）。
+# - expenses.currency：只檢查格式（三個大寫字母）；支不支援由程式（app/currency.py）驗，之後加幣別不用再換表。
+# - group_settings：country 拿掉 CHECK（程式驗）；currency 同上；settle_currency＝'original' 或幣別代碼。
+# - fx_quotes：換匯收據改成不分方向的幣別對 cur1 < cur2（依代碼排序）＋各自的 minor；paid_code＝客人付出的幣別
+#   （只顯示；舊資料 NULL）；rate＝1 cur1 = ? cur2（顯示用）；excluded＝1 不列入平均。舊列 → (MYR, myr_minor,
+#   TWD, twd_minor)（MYR < TWD，rate 意義不變）。
+# - fx_live_quotes.batch：兆豐同一次查詢的批次 id（交叉匯率兩端要同一批，D12）；舊列設成 fetched_at。
+# - fx_rates_set：管理員匯率「1 code = num／den base」；groups.fx_rate 非空 → (MYR, TWD, fx_rate, 1, 'migration')。
+#   之後不再讀寫 groups.fx_rate（D11；欄位留著不刪）。
+_V19_EXPENSES = """
+CREATE TABLE expenses_v19 (
+  expense_id INTEGER PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  seq_no INTEGER NOT NULL CHECK (seq_no > 0),
+  payer_member_id INTEGER NOT NULL REFERENCES members(member_id),
+  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+  currency TEXT NOT NULL CHECK (currency GLOB '[A-Z][A-Z][A-Z]'),
+  merchant TEXT,
+  description TEXT,
+  category TEXT,
+  occurred_on TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('image','text')),
+  source_event_id TEXT NOT NULL REFERENCES event_jobs(webhook_event_id),
+  source_item_index INTEGER NOT NULL CHECK (source_item_index >= 0),
+  raw_extraction TEXT,
+  needs_review INTEGER NOT NULL DEFAULT 0 CHECK (needs_review IN (0,1)),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','deleted')),
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'expense' CHECK (kind IN ('expense','repayment')),
+  split_spec TEXT,
+  UNIQUE (group_id, seq_no),
+  UNIQUE (source_event_id, source_item_index)
+)"""
+
+_V19_GROUP_SETTINGS = """
+CREATE TABLE group_settings_v19 (
+  group_id TEXT PRIMARY KEY REFERENCES groups(group_id),
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0,1)),
+  country TEXT,
+  currency TEXT CHECK (currency GLOB '[A-Z][A-Z][A-Z]'),
+  tz TEXT,
+  trip_start TEXT,
+  trip_end TEXT,
+  expected_members INTEGER CHECK (expected_members > 0),
+  retention_until TEXT,
+  settle_mentions INTEGER CHECK (settle_mentions IN (0,1)),
+  co_admin_user_ids TEXT NOT NULL DEFAULT '[]',
+  setup_step TEXT,
+  enabled_at TEXT,
+  updated_at TEXT NOT NULL,
+  settle_currency TEXT NOT NULL DEFAULT 'TWD'
+    CHECK (settle_currency = 'original' OR settle_currency GLOB '[A-Z][A-Z][A-Z]'),
+  owner_user_id TEXT
+)"""
+
+_V19_FX_QUOTES = """
+CREATE TABLE fx_quotes_v19 (
+  quote_id INTEGER PRIMARY KEY,
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  source_message_id TEXT NOT NULL,
+  cur1 TEXT NOT NULL CHECK (cur1 GLOB '[A-Z][A-Z][A-Z]'),
+  cur1_minor INTEGER NOT NULL CHECK (cur1_minor > 0),
+  cur2 TEXT NOT NULL CHECK (cur2 GLOB '[A-Z][A-Z][A-Z]'),
+  cur2_minor INTEGER NOT NULL CHECK (cur2_minor > 0),
+  paid_code TEXT CHECK (paid_code IS NULL OR paid_code IN (cur1, cur2)),
+  rate TEXT NOT NULL,
+  excluded INTEGER NOT NULL DEFAULT 0 CHECK (excluded IN (0,1)),
+  merchant TEXT,
+  created_by TEXT NOT NULL,
+  source_event_id TEXT NOT NULL REFERENCES event_jobs(webhook_event_id),
+  at TEXT NOT NULL,
+  CHECK (cur1 < cur2),
+  UNIQUE (group_id, source_message_id)
+)"""
+
+_V19_FX_RATES_SET = """
+CREATE TABLE fx_rates_set (
+  group_id TEXT NOT NULL REFERENCES groups(group_id),
+  code TEXT NOT NULL CHECK (code GLOB '[A-Z][A-Z][A-Z]'),
+  base TEXT NOT NULL CHECK (base GLOB '[A-Z][A-Z][A-Z]'),
+  num TEXT NOT NULL,
+  den TEXT NOT NULL,
+  by_user TEXT NOT NULL,
+  at TEXT NOT NULL,
+  CHECK (code <> base),
+  PRIMARY KEY (group_id, code, base)
+)"""
+
+
+def _rebuild(conn: sqlite3.Connection, table: str, create_sql: str, columns: dict[str, str]) -> None:
+    """SQLite 官方改表程序：新表 → 依欄位名複製（columns：新欄位 → 舊表的取值運算式）→ DROP → RENAME。
+    呼叫端負責重建索引。需要 foreign_keys OFF（migrate 已處理），否則 DROP 被引用的表會失敗。"""
+    new = f"{table}_v19"
+    conn.execute(create_sql)
+    cols = ", ".join(columns)
+    exprs = ", ".join(columns.values())
+    conn.execute(f"INSERT INTO {new} ({cols}) SELECT {exprs} FROM {table}")   # 表名、欄位名都是程式內固定字串
+    conn.execute(f"DROP TABLE {table}")
+    conn.execute(f"ALTER TABLE {new} RENAME TO {table}")
+
+
+def schema_v19(conn: sqlite3.Connection) -> None:
+    same = lambda names: {n: n for n in names}      # noqa: E731
+    _rebuild(conn, "expenses", _V19_EXPENSES, same(
+        ["expense_id", "group_id", "seq_no", "payer_member_id", "amount_minor", "currency", "merchant",
+         "description", "category", "occurred_on", "source", "source_event_id", "source_item_index",
+         "raw_extraction", "needs_review", "status", "created_by", "created_at", "updated_at", "kind",
+         "split_spec"]))
+    conn.execute("CREATE INDEX expenses_by_day ON expenses(group_id, occurred_on, status)")
+    _rebuild(conn, "group_settings", _V19_GROUP_SETTINGS, same(
+        ["group_id", "enabled", "country", "currency", "tz", "trip_start", "trip_end", "expected_members",
+         "retention_until", "settle_mentions", "co_admin_user_ids", "setup_step", "enabled_at", "updated_at",
+         "settle_currency", "owner_user_id"]))
+    conn.execute("CREATE INDEX group_settings_owner ON group_settings(owner_user_id)")
+    _rebuild(conn, "fx_quotes", _V19_FX_QUOTES, {
+        "quote_id": "quote_id", "group_id": "group_id", "source_message_id": "source_message_id",
+        "cur1": "'MYR'", "cur1_minor": "myr_minor", "cur2": "'TWD'", "cur2_minor": "twd_minor",
+        "paid_code": "NULL", "rate": "rate", "excluded": "0", "merchant": "merchant", "created_by": "created_by",
+        "source_event_id": "source_event_id", "at": "at"})
+    conn.execute("ALTER TABLE fx_live_quotes ADD COLUMN batch TEXT")
+    conn.execute("UPDATE fx_live_quotes SET batch = fetched_at")
+    conn.execute(_V19_FX_RATES_SET)
+    conn.execute("INSERT INTO fx_rates_set (group_id, code, base, num, den, by_user, at) "
+                 "SELECT group_id, 'MYR', 'TWD', fx_rate, '1', 'migration', ? FROM groups "
+                 "WHERE fx_rate IS NOT NULL AND fx_rate <> ''", (utc_iso(),))
+
+
+# 第 N 個元素把 user_version 從 N 升到 N+1；只能往後加，不改舊的。字串＝SQL（以 ; 分句），函式＝收 conn 的轉換。
+MIGRATIONS: list = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
+                    SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, schema_v14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17,
+                    SCHEMA_V18, schema_v19]
+
+
+class MigrationError(RuntimeError):
+    """migration 後外鍵檢查有結果（資料有孤兒列）；整個 migration 已 ROLLBACK。"""
+
+
+def utc_iso(dt: datetime | None = None) -> str:
+    """固定格式 UTC 時間字串（可直接字串比較大小）。"""
+    dt = (dt or datetime.now(UTC)).astimezone(UTC)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def parse_iso(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def finish_job(conn: sqlite3.Connection, event_id: str, state: str, reply_status: str | None,
+               error_code: str | None = None, result: dict | None = None) -> None:
+    """結束事件並清掉 payload 內的 reply token（呼叫端持有交易）。"""
+    row = conn.execute(
+        "SELECT payload_json FROM event_jobs WHERE webhook_event_id=?", (event_id,)
+    ).fetchone()
+    payload = json.loads(row["payload_json"])
+    payload.pop("replyToken", None)
+    conn.execute(
+        "UPDATE event_jobs SET state=?, reply_status=COALESCE(?, reply_status), "
+        "error_code=?, result_json=?, payload_json=?, updated_at=? WHERE webhook_event_id=?",
+        (state, reply_status, error_code,
+         json.dumps(result, ensure_ascii=False) if result is not None else None,
+         json.dumps(payload, ensure_ascii=False), utc_iso(), event_id),
+    )
+
+
+def save_understanding(conn: sqlite3.Connection, event_id: str, text: str) -> None:
+    """模型對這則訊息的理解（TEXT_SCHEMA 的 understanding，含訊息內容）存在事件原文 payload_json 的
+    llm_understanding：保存期限到期時 retention 把 payload_json 換成 stub，跟原文一起清掉。app log 不記內容。"""
+    conn.execute("UPDATE event_jobs SET payload_json=json_set(payload_json, '$.llm_understanding', ?) "
+                 "WHERE webhook_event_id=?", (text, event_id))
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    # isolation_level=None：自行用 BEGIN 控制交易
+    conn = sqlite3.connect(path, timeout=5, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
+def migrate(path: Path) -> int:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = connect(path)
+    try:
+        # 重建被外鍵引用的表（v19）要關外鍵；交易內改不了，所以在 BEGIN 前關（只影響這條連線，平常照舊 ON）
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("BEGIN IMMEDIATE")
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        for i in range(version, len(MIGRATIONS)):
+            step = MIGRATIONS[i]
+            if callable(step):
+                step(conn)
+            else:
+                for stmt in step.split(";"):
+                    if stmt.strip():
+                        conn.execute(stmt)
+            conn.execute(f"PRAGMA user_version = {i + 1}")
+        if version < len(MIGRATIONS) and (bad := conn.execute("PRAGMA foreign_key_check").fetchall()):
+            raise MigrationError(f"外鍵檢查失敗（{len(bad)} 列），例：{tuple(bad[0])}")
+        conn.execute("COMMIT")
+        return conn.execute("PRAGMA user_version").fetchone()[0]
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+
+
+class Database:
+    def __init__(self, path: Path):
+        self.path = path
+
+    @contextmanager
+    def read(self) -> Iterator[sqlite3.Connection]:
+        conn = connect(self.path)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def snapshot(self) -> Iterator[sqlite3.Connection]:
+        """唯讀一致性讀取（網頁帳本）：query_only 連線＋單一讀取交易，交易內每個查詢看到同一個版本（WAL）。
+        結束一律 ROLLBACK，不寫任何東西。"""
+        conn = connect(self.path)
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            conn.execute("BEGIN")
+            conn.execute("SELECT 1 FROM groups LIMIT 1").fetchall()     # 讀取交易從這裡開始（固定版本）
+            yield conn
+        finally:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            conn.close()
+
+    @contextmanager
+    def write(self) -> Iterator[sqlite3.Connection]:
+        """BEGIN IMMEDIATE 短交易；例外時 rollback。"""
+        conn = connect(self.path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()

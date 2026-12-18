@@ -1,0 +1,62 @@
+[
+  {
+    "file": "01_jp_konbini.jpg",
+    "currency": "JPY",
+    "subtotal": "3897",
+    "discount": "30",
+    "service_charge": "0",
+    "tax": "324",
+    "tax_included": true,
+    "total": "3867",
+    "date": "2026-11-21",
+    "store": "ハルカゼマート 港南ひばり台店 (fictional)"
+  },
+  {
+    "file": "02_jp_izakaya.jpg",
+    "currency": "JPY",
+    "subtotal": "17090",
+    "discount": "0",
+    "service_charge": "1709",
+    "tax": "1879",
+    "tax_included": false,
+    "total": "20678",
+    "date": "2026-11-21",
+    "store": "炉端酒場 いさりび 星見町駅前店 (fictional)"
+  },
+  {
+    "file": "03_jp_drugstore_taxfree.jpg",
+    "currency": "JPY",
+    "subtotal": "19822",
+    "discount": "1000",
+    "service_charge": "0",
+    "tax": "122",
+    "tax_included": true,
+    "total": "18822",
+    "date": "2026-11-22",
+    "store": "くすりのミナトヤ 天満橋北店 (fictional)"
+  },
+  {
+    "file": "04_tw_einvoice_restaurant.jpg",
+    "currency": "TWD",
+    "subtotal": "2040",
+    "discount": "0",
+    "service_charge": "204",
+    "tax": null,
+    "tax_included": true,
+    "total": "2244",
+    "date": "2026-12-14",
+    "store": "山嵐小館 (fictional)"
+  },
+  {
+    "file": "05_my_restaurant_sst.jpg",
+    "currency": "MYR",
+    "subtotal": "113.90",
+    "discount": "0.00",
+    "service_charge": "11.39",
+    "tax": "7.52",
+    "tax_included": false,
+    "total": "132.80",
+    "date": "2026-10-05",
+    "store": "Restoran Teratai Senja (fictional)"
+  }
+]

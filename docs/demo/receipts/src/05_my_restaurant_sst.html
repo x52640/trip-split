@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>my</title>
+<!-- Synthetic demo receipt. Store, address, phone and numbers are fictional. -->
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%}
+body{display:flex;justify-content:center;align-items:flex-start;padding:40px 0;
+  font-family:"Menlo","Hiragino Kaku Gothic ProN","Hiragino Sans","PingFang TC",monospace;color:#1d1d1d}
+.paper{position:relative;padding:34px 34px 46px;font-size:19px;line-height:1.5;
+  background:
+    repeating-linear-gradient(0deg,rgba(0,0,0,.018) 0 1px,transparent 1px 3px),
+    radial-gradient(ellipse at 30% 20%,rgba(255,255,255,.9),rgba(246,244,238,1) 70%),
+    #f6f4ee;
+  box-shadow:0 18px 30px rgba(0,0,0,.35),0 2px 4px rgba(0,0,0,.25)}
+.paper:after{content:"";position:absolute;left:0;right:0;bottom:-10px;height:10px;
+  background:linear-gradient(-45deg,transparent 7px,#f6f4ee 0) 0 0/14px 10px,
+             linear-gradient(45deg,transparent 7px,#f6f4ee 0) 0 0/14px 10px}
+.c{text-align:center}.r{text-align:right}
+.row{display:flex;justify-content:space-between;gap:12px}
+.row .l{flex:1;white-space:nowrap;overflow:hidden}
+.ind{padding-left:1.6em;color:#333}
+.hr{border-top:2px dashed #555;margin:10px 0}
+.hr2{border-top:3px double #444;margin:10px 0}
+.big{font-size:30px;font-weight:700;letter-spacing:2px}
+.huge{font-size:34px;font-weight:700}
+.b{font-weight:700}.sm{font-size:15px;color:#333}
+.logo{font-weight:900;letter-spacing:4px}
+.barcode{display:flex;justify-content:center;align-items:stretch;margin:14px auto 4px}
+.barcode i{display:block}
+.qr{display:grid;margin:6px}
+.inv{display:inline-block;border:2px solid #111;padding:2px 8px;font-weight:700}
+
+body{background:linear-gradient(200deg,#4a5a52,#2c3631);}
+</style></head><body>
+
+<div style="filter:blur(0.7px) contrast(1.05) brightness(0.97);transform:rotate(1.5deg);padding:30px">
+<div class="paper" style="width:640px;font-size:20px">
+  <div class="c logo" style="font-size:32px">RESTORAN TERATAI SENJA</div>
+  <div class="c sm">(Fictional Sdn. Bhd. 000000-X)</div>
+  <div class="c sm">No. 12, Jalan Teratai 3/7, Taman Senja,</div>
+  <div class="c sm">00000 Bandar Khayalan, Selangor</div>
+  <div class="c sm">Tel: 00-0000 0000</div>
+  <div class="c sm">SST Reg No: X00-0000-00000000</div>
+  <div class="hr"></div>
+  <div class="c b" style="font-size:24px">TAX INVOICE</div>
+  <div class="row"><span>Inv No: TS-261005-0147</span><span>Table: 08</span></div>
+  <div class="row"><span>Date: 05/10/2026 13:07</span><span>Pax: 3</span></div>
+  <div class="row"><span>Cashier: AINA</span><span>POS: T1</span></div>
+  <div class="hr"></div>
+  <div class="row sm b"><span style="width:2em">Qty</span><span class="l">Description</span><span style="width:4.5em" class="r">RM</span></div>
+  <div class="row"><span style="width:2em">2</span><span class="l">Nasi Lemak Ayam Goreng</span><span style="width:4.5em" class="r">31.80</span></div><div class="row"><span style="width:2em">1</span><span class="l">Char Kuey Teow Basah</span><span style="width:4.5em" class="r">13.50</span></div><div class="row"><span style="width:2em">3</span><span class="l">Roti Canai</span><span style="width:4.5em" class="r">6.60</span></div><div class="row"><span style="width:2em">1</span><span class="l">Satay Ayam (10 cucuk)</span><span style="width:4.5em" class="r">18.00</span></div><div class="row"><span style="width:2em">1</span><span class="l">Mee Goreng Mamak</span><span style="width:4.5em" class="r">11.90</span></div><div class="row"><span style="width:2em">3</span><span class="l">Teh Tarik</span><span style="width:4.5em" class="r">10.50</span></div><div class="row"><span style="width:2em">1</span><span class="l">Kopi O Ais</span><span style="width:4.5em" class="r">3.20</span></div><div class="row"><span style="width:2em">1</span><span class="l">Ais Kacang</span><span style="width:4.5em" class="r">8.80</span></div><div class="row"><span style="width:2em">2</span><span class="l">Air Sirap Bandung</span><span style="width:4.5em" class="r">9.60</span></div>
+  <div class="hr"></div>
+  <div class="row"><span>Subtotal</span><span>113.90</span></div>
+  <div class="row"><span>Service Charge 10%</span><span>11.39</span></div>
+  <div class="row"><span>SST 6%</span><span>7.52</span></div>
+  <div class="row"><span>Rounding Adj</span><span>-0.01</span></div>
+  <div class="hr2"></div>
+  <div class="row huge"><span>TOTAL</span><span>RM 132.80</span></div>
+  <div class="row"><span>DuitNow QR</span><span>132.80</span></div>
+  <div class="hr"></div>
+  <div class="c sm">SST 6% charged on subtotal + service charge</div>
+  <div class="c sm">Terima kasih! Sila datang lagi.</div>
+  <div class="c sm">Thank you, please come again</div>
+  <div class="barcode" style="height:40px"><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i></div>
+</div></div>
+</body></html>

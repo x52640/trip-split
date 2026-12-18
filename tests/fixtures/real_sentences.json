@@ -1,0 +1,600 @@
+[
+ {
+  "id": "reg-mark",
+  "text": "我是 帥哥馬克",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "seed": {
+   "unregistered": [
+    "帥哥馬克"
+   ],
+   "roster_confirmed": false
+  },
+  "expect": {
+   "kind": "command",
+   "command": "register"
+  },
+  "note": "2026-12-08 登記；固定指令"
+ },
+ {
+  "id": "reg-remus-alias",
+  "text": "我是Remus, 別名R",
+  "sender": "Remus",
+  "quoted": null,
+  "seed": {
+   "unregistered": [
+    "Remus"
+   ],
+   "roster_confirmed": false
+  },
+  "expect": {
+   "kind": [
+    "command",
+    "command_card"
+   ],
+   "command": [
+    "register",
+    "alias"
+   ]
+  },
+  "note": "線上第一次回 error nickname（把「Remus, 別名R」整串當暱稱）；第二次給確認卡。正確：直接登記 Remus＋別名 R，或給確認卡都算對"
+ },
+ {
+  "id": "alias-mark",
+  "text": "我的別名 M",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "seed": {
+   "no_alias": [
+    "帥哥馬克"
+   ]
+  },
+  "expect": {
+   "kind": [
+    "command",
+    "command_card"
+   ],
+   "command": "alias"
+  },
+  "note": "口語別名指令；線上直接設定（command alias）"
+ },
+ {
+  "id": "roster-confirm",
+  "text": "名單確認",
+  "sender": "Remus",
+  "quoted": null,
+  "seed": {
+   "roster_confirmed": false
+  },
+  "expect": {
+   "kind": "command",
+   "command": "roster"
+  },
+  "note": "管理員確認名單；固定指令"
+ },
+ {
+  "id": "late-snack-unregistered",
+  "text": "宵夜398 全部分",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "seed": {
+   "unregistered": [
+    "帥哥馬克"
+   ],
+   "roster_confirmed": false
+  },
+  "expect": {
+   "kind": "error",
+   "error": "not_registered"
+  },
+  "note": "還沒登記就記帳：要叫他先登記，不能記帳"
+ },
+ {
+  "id": "late-snack",
+  "text": "宵夜398 全部分",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "398",
+   "currency": "TWD",
+   "payer": "帥哥馬克",
+   "participants": "all",
+   "description_contains": "宵夜"
+  },
+  "note": "線上第二次因名單未確認被護欄擋（guardrail）；名單齊全時應直接記帳"
+ },
+ {
+  "id": "fx-quote-my",
+  "text": "馬來西亞匯率多少？",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "fx_quote"
+  },
+  "note": "查匯率（回歸測試的兆豐牌價一律回 503，只看意圖對不對）"
+ },
+ {
+  "id": "debt-personal",
+  "text": "我欠債或是別人欠我多少？",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": [
+    "query",
+    "settle"
+   ],
+   "view": "personal"
+  },
+  "note": "問自己欠多少；線上回 query_view personal。給結算也可以接受"
+ },
+ {
+  "id": "repay-m-to-r-601",
+  "text": "M給了R 601元",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "repay",
+   "payer": "帥哥馬克",
+   "payee": "Remus",
+   "amount": "601"
+  },
+  "note": "口語還款 → 還款確認卡（或直接登記）"
+ },
+ {
+  "id": "repay-cmd-mention",
+  "text": "還款 我給 ⟦0⟧ 150元",
+  "mentions": [
+   "Remus"
+  ],
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "repay",
+   "payer": "帥哥馬克",
+   "payee": "Remus",
+   "amount": "150"
+  },
+  "note": "線上回 error format（「我給 @某人」＋「元」不認得）；正確應登記 馬克→Remus 150"
+ },
+ {
+  "id": "repay-cmd",
+  "text": "還款 M 給 R 150",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "repay",
+   "committed": true,
+   "payer": "帥哥馬克",
+   "payee": "Remus",
+   "amount": "150"
+  },
+  "note": "原文「還款\\nM 給 R 150」（換行在去掉 @ 後被壓成空白）；固定指令直接登記"
+ },
+ {
+  "id": "settle",
+  "text": "結算",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "settle"
+  },
+  "note": "固定指令（線上打過 3 次，去重）"
+ },
+ {
+  "id": "repay-m-gave-me-451",
+  "text": "M 給了我451塊",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "repay",
+   "payer": "帥哥馬克",
+   "payee": "Remus",
+   "amount": "451"
+  },
+  "note": "「我」＝發訊者 Remus"
+ },
+ {
+  "id": "balance-now",
+  "text": "目前帳務",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "settle"
+  },
+  "note": "口語查帳 → 結算（線上打過 2 次，去重）"
+ },
+ {
+  "id": "repay-m-to-r-500",
+  "text": "M 給 R 500",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "repay",
+   "payer": "帥哥馬克",
+   "payee": "Remus",
+   "amount": "500"
+  },
+  "note": "沒寫「還款」開頭 → 還款確認卡"
+ },
+ {
+  "id": "repay-r-to-m-999",
+  "text": "R 給了 M 999 塊錢",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "repay",
+   "payer": "Remus",
+   "payee": "帥哥馬克",
+   "amount": "999"
+  },
+  "note": "發訊者推定 Remus（只有本人或管理員能登記）"
+ },
+ {
+  "id": "balance-info",
+  "text": "帳務資訊",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "settle"
+  },
+  "note": "口語查帳 → 結算"
+ },
+ {
+  "id": "card-check",
+  "text": "卡片檢查",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "card_check"
+  },
+  "note": "管理員隱藏指令"
+ },
+ {
+  "id": "lunch-120",
+  "text": "午餐 120 全部分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "120",
+   "currency": "TWD",
+   "payer": "Remus",
+   "participants": "all",
+   "description_contains": "午餐"
+  },
+  "note": "最基本的記帳句"
+ },
+ {
+  "id": "fruit-no-bot-mention",
+  "text": "⟦0⟧ 水果 299 是 ⟦1⟧ 付款",
+  "mentions": [
+   "Remus",
+   "Remus"
+  ],
+  "to_bot": false,
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "ignored"
+  },
+  "note": "沒有 @機器人（@ 的是 Remus）：不能記帳、不回覆"
+ },
+ {
+  "id": "fruit-299-paid-by-mention",
+  "text": "水果299 是 ⟦0⟧ 付款, 全部分",
+  "mentions": [
+   "Remus"
+  ],
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "299",
+   "currency": "TWD",
+   "payer": "Remus",
+   "participants": "all",
+   "description_contains": "水果"
+  },
+  "note": "線上被護欄誤擋（guardrail）；朋友代打，付款人是被 @ 的 Remus"
+ },
+ {
+  "id": "fruit-300-m-helped-pay",
+  "text": "水果300 M 幫忙付的。",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "300",
+   "currency": "TWD",
+   "payer": "帥哥馬克",
+   "description_contains": "水果"
+  },
+  "note": "線上第一次回 error entry、修正後記成 #7。分攤者沒寫，不檢查（全部分或只有 Remus 都說得通）"
+ },
+ {
+  "id": "members",
+  "text": "成員",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "members"
+  },
+  "note": "固定指令"
+ },
+ {
+  "id": "dinner-braised-85",
+  "text": "晚餐 滷味85 r付的\n全部分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "85",
+   "currency": "TWD",
+   "payer": "Remus",
+   "participants": "all",
+   "description_contains": "滷味"
+  },
+  "note": "小寫別名 r、換行"
+ },
+ {
+  "id": "corn-bread-300",
+  "text": "玉米＋麵包 300 r付錢 全部分",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "300",
+   "currency": "TWD",
+   "payer": "Remus",
+   "participants": "all",
+   "description_contains": "麵包"
+  },
+  "note": "「＋」是品名不是兩筆；發訊者推定馬克（付款人不是發訊者）"
+ },
+ {
+  "id": "menu",
+  "text": "menu",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "menu"
+  },
+  "note": "選單"
+ },
+ {
+  "id": "lunch-2800-m-helped",
+  "text": "午餐M幫忙付的，他付了2800元",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "2800",
+   "currency": "TWD",
+   "payer": "帥哥馬克",
+   "description_contains": "午餐"
+  },
+  "note": "線上記成 #10。「幫忙付」不是還款；分攤者沒寫，不檢查"
+ },
+ {
+  "id": "fill-form-short",
+  "text": "填單",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": [
+    "liff_open",
+    "menu"
+   ]
+  },
+  "note": "線上回 unclear；想開記帳表單，應給表單卡（或選單）"
+ },
+ {
+  "id": "fill-form-long",
+  "text": "填寫表單記帳",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": [
+    "liff_open",
+    "menu"
+   ]
+  },
+  "note": "線上回 chat；想開記帳表單，應給表單卡（或選單）"
+ },
+ {
+  "id": "split-evenly-followup",
+  "text": "大家平分",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "skip": "接續前一筆被擋下的「宵夜398」或圖片（線上記成 #1）；單句重現不了當時的上下文",
+  "expect": {
+   "kind": "clarify"
+  },
+  "note": "排除"
+ },
+ {
+  "id": "setup",
+  "text": "設定",
+  "sender": "Remus",
+  "quoted": null,
+  "skip": "群組設定精靈（未啟用群組的啟用卡），不屬於文字理解",
+  "expect": {
+   "kind": "command"
+  },
+  "note": "排除"
+ },
+ {
+  "id": "intro-what-can-you-do",
+  "text": "你可以感麻？",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "intro"
+  },
+  "note": "2026-12-10 線上回 chat 純文字（太陽春）；「感麻」是「幹嘛」打錯字，應回自我介紹卡"
+ },
+ {
+  "id": "intro-self",
+  "text": "自我介紹",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "intro"
+  },
+  "note": "固定字；自我介紹卡"
+ },
+ {
+  "id": "stinky-tofu-custom-split",
+  "text": "臭豆腐 280元 M付的, R 只需要給我 100 就可",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "280",
+   "currency": "TWD",
+   "payer": "帥哥馬克",
+   "participants": [
+    "Remus",
+    "帥哥馬克"
+   ],
+   "shares": {
+    "Remus": "100",
+    "帥哥馬克": "180"
+   },
+   "description_contains": "臭豆腐"
+  },
+  "note": "2026-12-10 線上問了沒按鈕的「目前只支援平分…請改成平分記帳嗎？」，Mark 回「全部分」→ 記成 140/140。正確：指定金額分攤，R 100、M 180（§8.4a）"
+ },
+ {
+  "id": "wine-item-owned",
+  "text": "晚餐 1500 我付的，酒 600 是 M 喝的，其他平分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "1500",
+   "currency": "TWD",
+   "payer": "Remus",
+   "participants": [
+    "Remus",
+    "帥哥馬克"
+   ],
+   "shares": {
+    "Remus": "450",
+    "帥哥馬克": "1050"
+   },
+   "description_contains": "晚餐"
+  },
+  "note": "自擬（個人品項，§8.4a）：酒 600 歸 M，剩下 900 兩人平分 → M 600+450、Remus 450。不是「M 總共出 600」"
+ },
+ {
+  "id": "dinner-wine-inside-total",
+  "text": "晚餐2000, 酒500 M 喝的，其他平分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "count": 1,
+   "amount": "2000",
+   "currency": "TWD",
+   "payer": "Remus",
+   "participants": [
+    "Remus",
+    "帥哥馬克"
+   ],
+   "shares": {
+    "Remus": "750",
+    "帥哥馬克": "1250"
+   },
+   "description_contains": "晚餐"
+  },
+  "note": "2026-12-10 群組實際句：被拆成兩筆共 2500。正確：一筆 2000，酒 500 在 2000 裡面歸 M，剩 1500 兩人平分 → M 1250、R 750（§8.4a portions）"
+ },
+ {
+  "id": "dinner-wine-pair-rest-all",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "晚餐一共8000, 酒錢2000 阿明,小王平分，剩下大家均分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "count": 1,
+   "amount": "8000",
+   "currency": "TWD",
+   "payer": "Remus",
+   "shares": {
+    "Remus": "1500",
+    "帥哥馬克": "1500",
+    "阿明": "2500",
+    "小王": "2500"
+   },
+   "description_contains": "晚餐"
+  },
+  "note": "2026-12-10 sonnet／opus 都看懂但舊格式（total／item）裝不下只能反問。正確：酒 2000 阿明、小王平分，剩 6000 四人平分 → 阿明 2500、小王 2500、其他各 1500"
+ },
+ {
+  "id": "wine-split-unequal",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "晚餐一共8000, 酒錢3000 阿明出2000,小王出1000，剩下大家均分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "8000",
+   "payer": "Remus",
+   "shares": {
+    "Remus": "1250",
+    "帥哥馬克": "1250",
+    "阿明": "3250",
+    "小王": "2250"
+   }
+  },
+  "note": "使用者 2026-12-10 出題"
+ },
+ {
+  "id": "wine-split-rm",
+  "text": "晚餐一共8000, 酒錢3000 R出2000,M出1000，剩下大家均分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "8000",
+   "payer": "Remus",
+   "shares": {
+    "Remus": "4500",
+    "帥哥馬克": "3500"
+   }
+  },
+  "note": "使用者 2026-12-10 出題（2 人）"
+ },
+ {
+  "id": "open-admin",
+  "text": "開啟後台",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "admin"
+  },
+  "note": "2026-12-16 線上回「我不太確定你想看哪個？」（帳本／設定二選一）；應開擁有者後台卡"
+ }
+]

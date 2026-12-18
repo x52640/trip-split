@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>旅程帳本</title>
+<style>
+  :root { --green: #06C755; --text: #111; --grey: #8c8c8c; --line: #e5e5e5; --bg: #f5f6f7; --red: #e5383b;
+          --blue: #2F6FED; --amber: #b26a00; --chip: #f0f2f4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; color: var(--text); background: var(--bg); }
+  header { position: sticky; top: 0; z-index: 5; background: #fff; border-bottom: 1px solid var(--line); }
+  .top { display: flex; align-items: center; gap: 8px; padding: 10px 14px 6px; max-width: 720px; margin: 0 auto; }
+  .top h1 { font-size: 18px; margin: 0; flex: 1; }
+  .meta { font-size: 12px; color: var(--grey); padding: 0 14px 6px; max-width: 720px; margin: 0 auto; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 8px 12px; cursor: pointer; background: var(--chip); color: var(--text); }
+  button.primary { background: var(--green); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .5; }
+  nav { display: flex; max-width: 720px; margin: 0 auto; }
+  nav button { flex: 1; background: none; border-radius: 0; padding: 10px 4px; color: var(--grey); border-bottom: 3px solid transparent; }
+  nav button[aria-selected=true] { color: var(--text); font-weight: 600; border-bottom-color: var(--green); }
+  main { max-width: 720px; margin: 0 auto; padding: 12px 12px calc(32px + env(safe-area-inset-bottom)); }
+  .card { background: #fff; border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  .card h2 { font-size: 15px; margin: 0 0 8px; }
+  .big { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .sub { font-size: 12px; color: var(--grey); }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .pos { color: var(--green); } .neg { color: var(--red); }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 6px 4px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  th { font-weight: 500; color: var(--grey); font-size: 12px; text-align: left; }
+  th.num { text-align: right; }
+  .transfer { padding: 6px 0; font-size: 15px; }
+  .banner { background: #fff4e5; color: var(--amber); border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px; white-space: pre-line; }
+  .banner.err { background: #fdecec; color: var(--red); }
+  h2.section { font-size: 14px; color: #666; margin: 18px 4px 8px; }
+  #status { text-align: center; color: var(--grey); padding: 48px 16px; white-space: pre-line; }
+  .filters { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 8px; }
+  input[type=search], select { width: 100%; font: inherit; font-size: 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--text); }
+  .item { display: block; width: 100%; text-align: left; background: #fff; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+  .item .l1 { display: flex; gap: 8px; align-items: baseline; }
+  .item .l1 .d { flex: 1; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .item .l2, .item .l3 { font-size: 12px; color: var(--grey); overflow-wrap: anywhere; }
+  .tag { display: inline-block; font-size: 11px; border-radius: 6px; padding: 0 6px; background: var(--chip); color: var(--grey); margin-left: 4px; vertical-align: middle; font-weight: 400; }
+  .tag.pending { background: #fff4e5; color: var(--amber); }
+  .bar { height: 8px; background: #EDEFF2; border-radius: 4px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--green); }
+  .scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 0 -14px; padding: 0 14px; }
+  table.matrix { width: auto; min-width: 100%; }
+  table.matrix th, table.matrix td { font-size: 12px; padding: 5px 6px; white-space: nowrap; }
+  table.matrix th:first-child, table.matrix td:first-child { position: sticky; left: 0; background: #fff; z-index: 1;
+    max-width: 120px; white-space: normal; overflow-wrap: anywhere; box-shadow: 1px 0 0 var(--line); }
+  table.matrix td.payer { color: var(--blue); font-weight: 600; }
+  table.matrix tr.foot td { font-weight: 600; background: #fafafa; }
+  table.matrix tr.foot td:first-child { background: #fafafa; }
+  .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 10; display: flex; align-items: flex-end; justify-content: center; }
+  .sheet .panel { background: #fff; width: 100%; max-width: 720px; max-height: 88vh; overflow-y: auto; border-radius: 16px 16px 0 0; padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
+  .sheet .close { float: right; }
+  .kv { display: flex; gap: 8px; padding: 4px 0; font-size: 14px; } .kv .k { color: var(--grey); width: 64px; flex: none; }
+  .receipt img { display: block; max-width: 100%; border-radius: 8px; margin-top: 8px; background: var(--chip); }
+  .hist { font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--line); } .hist .t { color: var(--grey); font-size: 12px; }
+  .empty { color: var(--grey); text-align: center; padding: 24px 0; }
+  .note { font-size: 12px; color: var(--grey); margin-top: 6px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body data-liff-id="{{LIFF_ID}}" data-dev="{{DEV}}">
+<header>
+  <div class="top">
+    <h1>📒 旅程帳本</h1>
+    <button type="button" id="refresh" class="primary" disabled>↻ 重新整理</button>
+  </div>
+  <div class="meta" id="meta">讀取中…</div>
+  <nav role="tablist" id="tabs" hidden>
+    <button type="button" role="tab" data-tab="overview" aria-selected="true">總覽</button>
+    <button type="button" role="tab" data-tab="list" aria-selected="false">明細</button>
+    <button type="button" role="tab" data-tab="daily" aria-selected="false">每日</button>
+    <button type="button" role="tab" data-tab="matrix" aria-selected="false">推演表</button>
+  </nav>
+</header>
+<main>
+  <div id="banner" class="banner" hidden></div>
+  <div id="status">載入中…</div>
+  <section id="overview" hidden></section>
+  <section id="list" hidden>
+    <div class="card">
+      <input type="search" id="q" placeholder="搜尋描述、人、#編號" autocomplete="off">
+      <div class="filters">
+        <select id="fDate"><option value="">全部日期</option></select>
+        <select id="fCat"><option value="">全部分類</option></select>
+        <select id="fWho"><option value="">全部的人</option></select>
+      </div>
+      <div class="note" id="listCount"></div>
+    </div>
+    <div id="items"></div>
+  </section>
+  <section id="daily" hidden></section>
+  <section id="matrix" hidden></section>
+</main>
+<div id="sheet" class="sheet" hidden><div class="panel" id="panel"></div></div>
+{{SDK}}
+<script src="/liff/ledger.js"></script>
+</body>
+</html>

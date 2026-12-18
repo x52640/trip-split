@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>擁有者後台</title>
+<style>
+  :root { --green: #06C755; --text: #111; --grey: #8c8c8c; --line: #e5e5e5; --bg: #f5f6f7; --red: #e5383b;
+          --amber: #b26a00; --chip: #f0f2f4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; color: var(--text); background: var(--bg); }
+  header { position: sticky; top: 0; z-index: 5; background: #fff; border-bottom: 1px solid var(--line); }
+  .top { display: flex; align-items: center; gap: 8px; padding: 10px 14px; max-width: 720px; margin: 0 auto; }
+  .top h1 { font-size: 18px; margin: 0; flex: 1; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 8px 12px; cursor: pointer; background: var(--chip); color: var(--text); }
+  button.primary { background: var(--green); color: #fff; font-weight: 600; }
+  button.danger { background: #fdecec; color: var(--red); font-weight: 600; }
+  button.danger.armed { background: var(--red); color: #fff; }
+  button:disabled { opacity: .5; }
+  main { max-width: 720px; margin: 0 auto; padding: 12px 12px calc(32px + env(safe-area-inset-bottom)); }
+  .card { background: #fff; border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  .card h2 { font-size: 15px; margin: 0 0 8px; }
+  .row { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .row .name { font-weight: 600; overflow-wrap: anywhere; }
+  .sub { font-size: 12px; color: var(--grey); overflow-wrap: anywhere; }
+  .actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .tag { display: inline-block; font-size: 11px; border-radius: 6px; padding: 0 6px; background: var(--chip); color: var(--grey); margin-left: 4px; font-weight: 400; }
+  .tag.off { background: #fdecec; color: var(--red); }
+  .banner { background: #e8f8ee; color: #0a7a3a; border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px; white-space: pre-line; }
+  .banner.err { background: #fdecec; color: var(--red); }
+  .warn { font-size: 12px; color: var(--amber); margin-top: 6px; }
+  #status { text-align: center; color: var(--grey); padding: 48px 16px; white-space: pre-line; }
+  input[type=text] { width: 100%; font: inherit; font-size: 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .url { font-size: 12px; word-break: break-all; background: var(--chip); border-radius: 8px; padding: 8px; margin-top: 6px; user-select: all; }
+  .empty { color: var(--grey); font-size: 13px; padding: 6px 0; }
+  select { font: inherit; font-size: 14px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--text); }
+  .limit { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 13px; }
+  a.btn { display: inline-block; text-decoration: none; border-radius: 8px; padding: 8px 12px; background: var(--green); color: #fff; font-weight: 600; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body data-liff-id="{{LIFF_ID}}" data-dev="{{DEV}}">
+<header>
+  <div class="top">
+    <h1>🛠 擁有者後台</h1>
+    <button type="button" id="refresh" disabled>↻ 重新整理</button>
+  </div>
+</header>
+<main>
+  <div id="banner" class="banner" hidden></div>
+  <div id="status">載入中…</div>
+  <div id="content" hidden>
+    <section class="card">
+      <h2>🔗 邀請朋友當群組管理者</h2>
+      <div class="sub">產生一條連結用 LINE 傳給朋友；他點開就成為群組管理者，之後在他自己的群組按〔✅ 啟用記帳〕就能用。連結 7 天內有效、用一次就失效。</div>
+      <div style="margin-top:8px"><input type="text" id="note" maxlength="20" placeholder="備註（選填，只有你看得到，例：給媽媽）"></div>
+      <div class="limit"><label for="maxGroups">他最多可以同時啟用</label><select id="maxGroups"></select><span>個群組</span></div>
+      <div class="actions"><button type="button" id="newInvite" class="primary">產生邀請連結</button></div>
+      <div id="newLink"></div>
+      <div id="invites"></div>
+    </section>
+    <section class="card">
+      <h2>📨 待核准申請</h2>
+      <div class="sub">有人在群組按了〔✅ 啟用記帳〕但還沒被核准。核准後請他回群組再按一次。</div>
+      <div id="requests"></div>
+    </section>
+    <section class="card">
+      <h2>👥 群組管理者</h2>
+      <div class="sub">只能管理自己啟用的群組；LLM 用量算你的。「群組 2／3」＝啟用中 2 個、上限 3 個；停用一個就空出名額。調低上限不會停用他現有的群組，只是不能再啟用新的。</div>
+      <div id="hosts"></div>
+    </section>
+  </div>
+</main>
+{{SDK}}
+<script src="/liff/admin.js"></script>
+</body>
+</html>

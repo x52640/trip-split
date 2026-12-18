@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  範本：每日 04:30 帳本一致性備份（SPEC §9.2）。部署前把 __APP_DIR__ 換成專案絕對路徑，
+  並先建立 __APP_DIR__/logs。備份輸出 __APP_DIR__/data/backups/daily/，保留 14 天。
+  Mac 睡眠錯過 04:30 時，launchd 會在醒來後補跑一次。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.line-bot.backup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__APP_DIR__/.venv/bin/python</string>
+    <string>__APP_DIR__/scripts/backup.py</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__APP_DIR__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>4</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>__APP_DIR__/logs/backup.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__APP_DIR__/logs/backup.err.log</string>
+</dict>
+</plist>

@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>izakaya</title>
+<!-- Synthetic demo receipt. Store, address, phone and numbers are fictional. -->
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%}
+body{display:flex;justify-content:center;align-items:flex-start;padding:40px 0;
+  font-family:"Menlo","Hiragino Kaku Gothic ProN","Hiragino Sans","PingFang TC",monospace;color:#1d1d1d}
+.paper{position:relative;padding:34px 34px 46px;font-size:19px;line-height:1.5;
+  background:
+    repeating-linear-gradient(0deg,rgba(0,0,0,.018) 0 1px,transparent 1px 3px),
+    radial-gradient(ellipse at 30% 20%,rgba(255,255,255,.9),rgba(246,244,238,1) 70%),
+    #f6f4ee;
+  box-shadow:0 18px 30px rgba(0,0,0,.35),0 2px 4px rgba(0,0,0,.25)}
+.paper:after{content:"";position:absolute;left:0;right:0;bottom:-10px;height:10px;
+  background:linear-gradient(-45deg,transparent 7px,#f6f4ee 0) 0 0/14px 10px,
+             linear-gradient(45deg,transparent 7px,#f6f4ee 0) 0 0/14px 10px}
+.c{text-align:center}.r{text-align:right}
+.row{display:flex;justify-content:space-between;gap:12px}
+.row .l{flex:1;white-space:nowrap;overflow:hidden}
+.ind{padding-left:1.6em;color:#333}
+.hr{border-top:2px dashed #555;margin:10px 0}
+.hr2{border-top:3px double #444;margin:10px 0}
+.big{font-size:30px;font-weight:700;letter-spacing:2px}
+.huge{font-size:34px;font-weight:700}
+.b{font-weight:700}.sm{font-size:15px;color:#333}
+.logo{font-weight:900;letter-spacing:4px}
+.barcode{display:flex;justify-content:center;align-items:stretch;margin:14px auto 4px}
+.barcode i{display:block}
+.qr{display:grid;margin:6px}
+.inv{display:inline-block;border:2px solid #111;padding:2px 8px;font-weight:700}
+
+body{background:linear-gradient(160deg,#3d2b1f,#5b4130);}
+</style></head><body>
+
+<div class="paper" style="width:720px;transform:rotate(0.4deg)">
+  <div class="c" style="font-size:16px;letter-spacing:8px">炉端と地酒</div>
+  <div class="c logo" style="font-size:40px;font-family:'Hiragino Mincho ProN',serif">炉端酒場 いさりび</div>
+  <div class="c b">星見町駅前店</div>
+  <div class="c sm">架空府ほしみ市星見町1-2-3 ほしみビル2F</div>
+  <div class="c sm">TEL 000-000-0000　営業 17:00〜24:00</div>
+  <div class="c sm">登録番号 T0000000000001</div>
+  <div class="hr2"></div>
+  <div class="c b" style="font-size:24px;letter-spacing:8px">御会計伝票</div>
+  <div class="row"><span>2026/11/21(土) 20:15</span><span>卓番 12</span></div>
+  <div class="row"><span>伝票No. 000873</span><span>人数 4名</span></div>
+  <div class="row"><span>担当: 0021 ヤマセ</span><span>POS 01</span></div>
+  <div class="hr"></div>
+  <div class="row sm b"><span class="l">品名</span><span style="width:5.5em" class="r">単価</span><span style="width:2.5em" class="r">数</span><span style="width:6em" class="r">金額</span></div>
+  <div class="hr"></div>
+  <div class="row"><span class="l">お通し</span><span style="width:5.5em" class="r">¥400</span><span style="width:2.5em" class="r">4</span><span style="width:6em" class="r">¥1,600</span></div><div class="row"><span class="l">生ビール(中)</span><span style="width:5.5em" class="r">¥590</span><span style="width:2.5em" class="r">5</span><span style="width:6em" class="r">¥2,950</span></div><div class="row"><span class="l">レモンサワー</span><span style="width:5.5em" class="r">¥490</span><span style="width:2.5em" class="r">3</span><span style="width:6em" class="r">¥1,470</span></div><div class="row"><span class="l">地酒 本醸造 一合</span><span style="width:5.5em" class="r">¥880</span><span style="width:2.5em" class="r">2</span><span style="width:6em" class="r">¥1,760</span></div><div class="row"><span class="l">ウーロン茶</span><span style="width:5.5em" class="r">¥350</span><span style="width:2.5em" class="r">1</span><span style="width:6em" class="r">¥350</span></div><div class="row"><span class="l">刺身五点盛り合わせ</span><span style="width:5.5em" class="r">¥1,980</span><span style="width:2.5em" class="r">1</span><span style="width:6em" class="r">¥1,980</span></div><div class="row"><span class="l">焼鳥五種盛(塩/タレ)</span><span style="width:5.5em" class="r">¥1,280</span><span style="width:2.5em" class="r">1</span><span style="width:6em" class="r">¥1,280</span></div><div class="row"><span class="l">だし巻き玉子</span><span style="width:5.5em" class="r">¥680</span><span style="width:2.5em" class="r">1</span><span style="width:6em" class="r">¥680</span></div><div class="row"><span class="l">真ほっけ開き</span><span style="width:5.5em" class="r">¥890</span><span style="width:2.5em" class="r">1</span><span style="width:6em" class="r">¥890</span></div><div class="row"><span class="l">塩茹で枝豆</span><span style="width:5.5em" class="r">¥380</span><span style="width:2.5em" class="r">1</span><span style="width:6em" class="r">¥380</span></div><div class="row"><span class="l">若鶏の唐揚げ</span><span style="width:5.5em" class="r">¥720</span><span style="width:2.5em" class="r">2</span><span style="width:6em" class="r">¥1,440</span></div><div class="row"><span class="l">自家製ポテトサラダ</span><span style="width:5.5em" class="r">¥470</span><span style="width:2.5em" class="r">1</span><span style="width:6em" class="r">¥470</span></div><div class="row"><span class="l">揚げ出し豆腐</span><span style="width:5.5em" class="r">¥560</span><span style="width:2.5em" class="r">1</span><span style="width:6em" class="r">¥560</span></div><div class="row"><span class="l">〆の焼きおにぎり</span><span style="width:5.5em" class="r">¥320</span><span style="width:2.5em" class="r">4</span><span style="width:6em" class="r">¥1,280</span></div>
+  <div class="hr"></div>
+  <div class="row"><span>小計</span><span>¥17,090</span></div>
+  <div class="row"><span>サービス料 (10%)</span><span>¥1,709</span></div>
+  <div class="row"><span>消費税 (10% 外税)</span><span>¥1,879</span></div>
+  <div class="row ind sm"><span>(10%対象 ¥18,799)</span><span></span></div>
+  <div class="hr2"></div>
+  <div class="row huge"><span>合計</span><span>¥20,678</span></div>
+  <div class="hr"></div>
+  <div class="row"><span>クレジット (VISA)</span><span>¥20,678</span></div>
+  <div class="row sm"><span>カード番号 ************4402</span><span>一括</span></div>
+  <div class="hr"></div>
+  <div class="sm">※サービス料・消費税は1円未満切り捨て</div>
+  <div class="sm">※お通しはお一人様¥400を頂戴しております</div>
+  <div class="c" style="margin-top:12px">またのお越しをお待ちしております</div>
+  <div class="barcode" style="height:44px"><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:6px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:6px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:4px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:4px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i><i style="width:2px;background:#111"></i><i style="width:2px;background:transparent"></i></div>
+</div>
+</body></html>

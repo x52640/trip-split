@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>加入記帳</title>
+<style>
+  :root { --green: #06C755; --text: #111; --grey: #8c8c8c; --line: #e5e5e5; --bg: #f5f6f7; --red: #e5383b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; color: var(--text); background: var(--bg); }
+  main { max-width: 480px; margin: 0 auto; padding: 16px 16px calc(96px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 20px; margin: 4px 0 16px; }
+  .card { background: #fff; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+  label.field { display: block; font-size: 13px; color: var(--grey); margin-bottom: 6px; }
+  input[type=text] { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--text); }
+  input.bad { border-color: var(--red); }
+  #name { font-size: 20px; font-weight: 600; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 10px 14px; cursor: pointer; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: #fff; border-top: 1px solid var(--line); }
+  .bar button { display: block; width: 100%; max-width: 448px; margin: 0 auto; background: var(--green); color: #fff; font-size: 17px; font-weight: 600; padding: 14px; }
+  .bar button:disabled { opacity: .5; }
+  .hint { font-size: 13px; color: var(--grey); margin: 6px 0 0; }
+  .error { color: var(--red); font-size: 14px; margin: 6px 0 0; white-space: pre-line; }
+  .preview { font-size: 14px; background: var(--bg); border-radius: 8px; padding: 8px 10px; margin: 6px 0 0; word-break: break-all; }
+  #status { text-align: center; color: var(--grey); padding: 48px 16px; white-space: pre-line; }
+  #done h2 { font-size: 18px; margin: 0 0 6px; }
+  #fallback textarea { width: 100%; font: inherit; font-size: 14px; min-height: 72px; resize: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+  #fallback .copy { background: var(--green); color: #fff; margin-top: 8px; width: 100%; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body data-liff-id="{{LIFF_ID}}">
+<main>
+  <h1>🙋 加入記帳</h1>
+  <div id="status">載入中…</div>
+
+  <section id="done" class="card" hidden>
+    <h2 id="doneTitle"></h2>
+    <p class="hint" id="doneHint" style="margin:0"></p>
+  </section>
+
+  <form id="form" hidden novalidate>
+    <div class="card">
+      <label class="field" for="name">你的名字（大家記帳時用這個叫你）</label>
+      <input id="name" type="text" autocomplete="off" enterkeyhint="next" placeholder="例：阿明">
+      <p class="hint" id="nameHint"></p>
+      <p class="error" id="nameErr" role="alert"></p>
+    </div>
+    <div class="card">
+      <label class="field" for="aliases">別名（選填，最多 <span id="maxAliases">5</span> 個）</label>
+      <input id="aliases" type="text" autocomplete="off" enterkeyhint="done" placeholder="例：R、林林、小林">
+      <p class="hint">別人記帳打這些名字也會算到你，例如「晚餐 300 R付」。多個用「、」或空白隔開。</p>
+      <p class="error" id="aliasErr" role="alert"></p>
+    </div>
+    <div class="card" id="takenCard" hidden>
+      <label class="field">群組裡已經有人用的名字</label>
+      <p id="taken" style="margin:0;font-size:14px"></p>
+    </div>
+    <div class="card">
+      <label class="field">按送出後，會用你的名義在群組送出這句：</label>
+      <p class="preview" id="preview"></p>
+    </div>
+  </form>
+
+  <div id="fallback" class="card" hidden>
+    <p id="fallbackReason" class="hint" style="margin-top:0"></p>
+    <p><b>請複製下面這行，貼到群組送出：</b></p>
+    <textarea id="fallbackText" readonly></textarea>
+    <button type="button" class="copy" id="copy">複製</button>
+    <p class="hint">貼到群組送出就會加入（不用 @ 機器人）。</p>
+  </div>
+</main>
+<div class="bar" id="bar" hidden><button type="button" id="submit">送出，加入記帳</button></div>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="/liff/join.js"></script>
+</body>
+</html>
