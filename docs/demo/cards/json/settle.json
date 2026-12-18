@@ -1,0 +1,378 @@
+[
+  {
+    "type": "flex",
+    "altText": "結算（匯率 1 JPY = 0.21 TWD（管理員設定））：小王 → Remy TWD 4,831.68；阿明 → Mark TWD 3,078.18；小王 → Mark TWD 1,695.12",
+    "contents": {
+      "type": "bubble",
+      "size": "giga",
+      "header": {
+        "type": "box",
+        "layout": "vertical",
+        "contents": [
+          {
+            "type": "text",
+            "text": "💰 結算（TWD，6 筆）",
+            "size": "md",
+            "weight": "bold",
+            "color": "#111111"
+          },
+          {
+            "type": "text",
+            "text": "匯率 1 JPY = 0.21 TWD（管理員設定）",
+            "size": "xxs",
+            "color": "#8C8C8C",
+            "wrap": true
+          }
+        ],
+        "paddingAll": "10px"
+      },
+      "body": {
+        "type": "box",
+        "layout": "vertical",
+        "spacing": "none",
+        "contents": [
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "xs",
+            "margin": "none",
+            "contents": [
+              {
+                "type": "text",
+                "text": "—",
+                "size": "xs",
+                "flex": 2
+              },
+              {
+                "type": "text",
+                "text": "應負擔",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit",
+                "color": "#8C8C8C"
+              },
+              {
+                "type": "text",
+                "text": "實付",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit",
+                "color": "#8C8C8C"
+              },
+              {
+                "type": "text",
+                "text": "淨額",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit",
+                "color": "#8C8C8C"
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "xs",
+            "margin": "xs",
+            "contents": [
+              {
+                "type": "text",
+                "text": "Remy",
+                "size": "xs",
+                "flex": 2,
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "5,054.70",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit"
+              },
+              {
+                "type": "text",
+                "text": "9,886.38",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit"
+              },
+              {
+                "type": "text",
+                "text": "+4,831.68",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit",
+                "color": "#1DB446"
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "xs",
+            "margin": "xs",
+            "contents": [
+              {
+                "type": "text",
+                "text": "Mark",
+                "size": "xs",
+                "flex": 2,
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "5,054.70",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit"
+              },
+              {
+                "type": "text",
+                "text": "9,828.00",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit"
+              },
+              {
+                "type": "text",
+                "text": "+4,773.30",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit",
+                "color": "#1DB446"
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "xs",
+            "margin": "xs",
+            "contents": [
+              {
+                "type": "text",
+                "text": "阿明",
+                "size": "xs",
+                "flex": 2,
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "7,030.80",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit"
+              },
+              {
+                "type": "text",
+                "text": "3,952.62",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit"
+              },
+              {
+                "type": "text",
+                "text": "−3,078.18",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit",
+                "color": "#E5383B"
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "xs",
+            "margin": "xs",
+            "contents": [
+              {
+                "type": "text",
+                "text": "小王",
+                "size": "xs",
+                "flex": 2,
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "7,030.80",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit"
+              },
+              {
+                "type": "text",
+                "text": "504.00",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit"
+              },
+              {
+                "type": "text",
+                "text": "−6,526.80",
+                "size": "xs",
+                "flex": 4,
+                "align": "end",
+                "adjustMode": "shrink-to-fit",
+                "color": "#E5383B"
+              }
+            ]
+          },
+          {
+            "type": "separator",
+            "margin": "md"
+          },
+          {
+            "type": "text",
+            "text": "👉 小王 → Remy 4,831.68",
+            "size": "sm",
+            "margin": "sm",
+            "wrap": true
+          },
+          {
+            "type": "text",
+            "text": "👉 阿明 → Mark 3,078.18",
+            "size": "sm",
+            "margin": "sm",
+            "wrap": true
+          },
+          {
+            "type": "text",
+            "text": "👉 小王 → Mark 1,695.12",
+            "size": "sm",
+            "margin": "sm",
+            "wrap": true
+          }
+        ],
+        "paddingAll": "10px"
+      },
+      "footer": {
+        "type": "box",
+        "layout": "vertical",
+        "contents": [
+          {
+            "type": "text",
+            "text": "結算只是報表，不代表已付款",
+            "size": "xxs",
+            "color": "#8C8C8C"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "結算明細",
+                  "data": "cmd=settle_detail",
+                  "displayText": "（查看結算明細）"
+                }
+              },
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "今天明細",
+                  "data": "cmd=today",
+                  "displayText": "（查看今天明細）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "button",
+            "style": "primary",
+            "height": "sm",
+            "flex": 1,
+            "action": {
+              "type": "uri",
+              "label": "📒 網頁帳本（完整表格）",
+              "uri": "https://liff.line.me/demo-ledger?t=Q2dyb3VwLWFsbG93ZWR8MTgwMDE1MzQwNXwR3N_8wNwuikblp2qvEEsfkG6w5463HkhaQBU0qqCuaw"
+            },
+            "margin": "sm"
+          }
+        ],
+        "paddingAll": "10px"
+      }
+    }
+  },
+  {
+    "type": "textV2",
+    "text": "{m4} 要轉 TWD 4,831.68 給 {m1}\n{m3} 要轉 TWD 3,078.18 給 {m2}\n{m4} 要轉 TWD 1,695.12 給 {m2}",
+    "substitution": {
+      "m4": {
+        "type": "mention",
+        "mentionee": {
+          "type": "user",
+          "userId": "Uwang"
+        }
+      },
+      "m1": {
+        "type": "mention",
+        "mentionee": {
+          "type": "user",
+          "userId": "Uremy"
+        }
+      },
+      "m3": {
+        "type": "mention",
+        "mentionee": {
+          "type": "user",
+          "userId": "Uming"
+        }
+      },
+      "m2": {
+        "type": "mention",
+        "mentionee": {
+          "type": "user",
+          "userId": "Umark"
+        }
+      }
+    },
+    "quickReply": {
+      "items": [
+        {
+          "type": "action",
+          "action": {
+            "type": "postback",
+            "label": "💰 原幣結算",
+            "data": "cmd=settle_orig",
+            "displayText": "（查看原幣結算）"
+          }
+        },
+        {
+          "type": "action",
+          "action": {
+            "type": "postback",
+            "label": "📋 今天明細",
+            "data": "cmd=today",
+            "displayText": "（查看今天明細）"
+          }
+        }
+      ]
+    }
+  }
+]

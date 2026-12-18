@@ -1,0 +1,360 @@
+[
+  {
+    "type": "flex",
+    "altText": "⚙️ 群組設定\n國家：🇯🇵 日本\n幣別：JPY（新記帳預設）\n時區：Asia/Tokyo\n旅程：2026-11-20 ～ 2026-11-24\n保存到：2026-12-15\n人數：4 人（每筆最多 4 人分）\n結算幣別：台幣合併（TWD）\n結算後 @：開\n共同管理員：無",
+    "contents": {
+      "type": "bubble",
+      "size": "mega",
+      "header": {
+        "type": "box",
+        "layout": "vertical",
+        "contents": [
+          {
+            "type": "text",
+            "text": "⚙️ 群組設定",
+            "size": "md",
+            "weight": "bold",
+            "color": "#111111",
+            "wrap": true
+          }
+        ]
+      },
+      "body": {
+        "type": "box",
+        "layout": "vertical",
+        "spacing": "none",
+        "contents": [
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "國家",
+                "size": "xs",
+                "flex": 3,
+                "color": "#8C8C8C",
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "🇯🇵 日本",
+                "size": "xs",
+                "flex": 7,
+                "wrap": true
+              }
+            ],
+            "margin": "sm"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "幣別",
+                "size": "xs",
+                "flex": 3,
+                "color": "#8C8C8C",
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "JPY（新記帳預設）",
+                "size": "xs",
+                "flex": 7,
+                "wrap": true
+              }
+            ],
+            "margin": "sm"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "時區",
+                "size": "xs",
+                "flex": 3,
+                "color": "#8C8C8C",
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "Asia/Tokyo",
+                "size": "xs",
+                "flex": 7,
+                "wrap": true
+              }
+            ],
+            "margin": "sm"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "旅程",
+                "size": "xs",
+                "flex": 3,
+                "color": "#8C8C8C",
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "2026-11-20 ～ 2026-11-24",
+                "size": "xs",
+                "flex": 7,
+                "wrap": true
+              }
+            ],
+            "margin": "sm"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "保存到",
+                "size": "xs",
+                "flex": 3,
+                "color": "#8C8C8C",
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "2026-12-15",
+                "size": "xs",
+                "flex": 7,
+                "wrap": true
+              }
+            ],
+            "margin": "sm"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "人數",
+                "size": "xs",
+                "flex": 3,
+                "color": "#8C8C8C",
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "4 人（每筆最多 4 人分）",
+                "size": "xs",
+                "flex": 7,
+                "wrap": true
+              }
+            ],
+            "margin": "sm"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "結算幣別",
+                "size": "xs",
+                "flex": 3,
+                "color": "#8C8C8C",
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "台幣合併（TWD）",
+                "size": "xs",
+                "flex": 7,
+                "wrap": true
+              }
+            ],
+            "margin": "sm"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "結算後 @",
+                "size": "xs",
+                "flex": 3,
+                "color": "#8C8C8C",
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "開",
+                "size": "xs",
+                "flex": 7,
+                "wrap": true
+              }
+            ],
+            "margin": "sm"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "共同管理員",
+                "size": "xs",
+                "flex": 3,
+                "color": "#8C8C8C",
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "無",
+                "size": "xs",
+                "flex": 7,
+                "wrap": true
+              }
+            ],
+            "margin": "sm"
+          },
+          {
+            "type": "text",
+            "text": "（保存到＝回程日＋21 天；到期刪收據照片與訊息原文，帳目保留）",
+            "size": "xxs",
+            "color": "#8C8C8C",
+            "wrap": true,
+            "margin": "md"
+          }
+        ]
+      },
+      "footer": {
+        "type": "box",
+        "layout": "vertical",
+        "spacing": "sm",
+        "contents": [
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🌏 改國家",
+                  "data": "cmd=setup&step=edit&v=country",
+                  "displayText": "（🌏 改國家）"
+                }
+              },
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "📅 改日期",
+                  "data": "cmd=setup&step=edit&v=dates",
+                  "displayText": "（📅 改日期）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "👥 改人數",
+                  "data": "cmd=setup&step=edit&v=members",
+                  "displayText": "（👥 改人數）"
+                }
+              },
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🔔 結算後@ 關掉",
+                  "data": "cmd=setup&step=mentions&v=0",
+                  "displayText": "（🔔 結算後@ 關掉）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "💱 結算幣別",
+                  "data": "cmd=setup&step=settle_pick",
+                  "displayText": "（💱 結算幣別）"
+                }
+              },
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🛡 共同管理員",
+                  "data": "cmd=setup&step=coadmin",
+                  "displayText": "（🛡 共同管理員）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "⏸ 停用記帳",
+                  "data": "cmd=setup&step=disable",
+                  "displayText": "（⏸ 停用記帳）"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+]

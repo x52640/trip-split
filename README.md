@@ -37,6 +37,26 @@
 
 細節見 [ARCHITECTURE.md §3 收據辨識](ARCHITECTURE.md)。
 
+## 畫面
+
+一趟 4 人日本行程的範例：丟收據 → 記帳卡 → 用台幣結算 → 網頁帳本看完整表格。
+
+<table>
+<tr>
+<td width="50%" valign="top"><b>收據 → 記帳卡</b><br><img src="docs/demo/cards/receipt_to_card.jpg" alt="收據記帳卡"></td>
+<td width="50%" valign="top"><b>結算（日圓合併成台幣）</b><br><img src="docs/demo/cards/settlement.png" alt="結算卡"></td>
+</tr>
+<tr>
+<td colspan="2"><b>群組設定（按鈕帶路）</b><br><img src="docs/demo/cards/setup.png" alt="設定卡"></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>網頁帳本：總覽</b><br><img src="docs/demo/web/ledger.png" alt="網頁帳本總覽"></td>
+<td width="50%" valign="top"><b>網頁帳本：結算推演表</b><br><img src="docs/demo/web/ledger_settle.png" alt="結算推演表"></td>
+</tr>
+</table>
+
+> 聊天卡片由 bot 實際輸出的 Flex JSON 重繪（[`docs/demo/cards/`](docs/demo/cards/)，含 JSON 與產生腳本），非手機截圖；網頁帳本是本機預覽、範例資料。人名皆為虛構。
+
 > ⚠️ **模型憑證注意**：訂閱權杖（CLAUDE_CODE_OAUTH_TOKEN）只適合個人、小範圍自用測試；使用前請自行確認 Anthropic 的使用條款是否允許。多人、公開或商業營運務必改用 Anthropic API 金鑰，否則可能違反使用條款並有法律風險。
 
 ## 主要功能

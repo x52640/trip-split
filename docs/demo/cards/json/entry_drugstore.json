@@ -1,0 +1,106 @@
+[
+  {
+    "type": "flex",
+    "altText": "記帳：#3 JPY 18,822",
+    "contents": {
+      "type": "bubble",
+      "size": "kilo",
+      "header": {
+        "type": "box",
+        "layout": "vertical",
+        "contents": [
+          {
+            "type": "text",
+            "text": "✅ 已記帳",
+            "size": "xxs",
+            "color": "#1DB446",
+            "weight": "bold"
+          },
+          {
+            "type": "text",
+            "text": "#3 くすりのミナトヤ",
+            "size": "md",
+            "weight": "bold",
+            "color": "#111111",
+            "wrap": true
+          }
+        ]
+      },
+      "body": {
+        "type": "box",
+        "layout": "vertical",
+        "spacing": "none",
+        "contents": [
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "JPY 18,822",
+                "size": "lg",
+                "weight": "bold",
+                "flex": 0
+              },
+              {
+                "type": "text",
+                "text": "阿明 付",
+                "size": "sm",
+                "flex": 1,
+                "align": "end",
+                "color": "#8C8C8C",
+                "gravity": "center",
+                "wrap": true,
+                "margin": "md"
+              }
+            ]
+          },
+          {
+            "type": "separator",
+            "margin": "md"
+          },
+          {
+            "type": "text",
+            "text": "分攤：阿明、小王（每人 9,411）",
+            "size": "xs",
+            "wrap": true,
+            "margin": "sm"
+          }
+        ]
+      },
+      "footer": {
+        "type": "box",
+        "layout": "vertical",
+        "spacing": "sm",
+        "contents": [
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🗑 刪除",
+                  "data": "cmd=delete&seq=3",
+                  "displayText": "（刪除 #3？）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "要改：長按這則訊息回覆，打 金額 350／分 阿明 小王／付款人 阿明（不用 # 和 @）",
+            "size": "xxs",
+            "color": "#8C8C8C",
+            "wrap": true
+          }
+        ]
+      }
+    }
+  }
+]

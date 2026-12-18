@@ -1,0 +1,208 @@
+[
+  {
+    "type": "flex",
+    "altText": "① 要去哪個國家？\n設定共 3 步、約 1 分鐘，都用按鈕：① 國家 ② 旅程日期 ③ 人數；之後大家按一下就加入記帳。\n預設幣別、時區跟著國家走（例：日本＝JPY、東京時間）；其他幣別的帳照樣可以記。",
+    "contents": {
+      "type": "bubble",
+      "size": "mega",
+      "header": {
+        "type": "box",
+        "layout": "vertical",
+        "contents": [
+          {
+            "type": "text",
+            "text": "① 要去哪個國家？",
+            "size": "md",
+            "weight": "bold",
+            "color": "#111111",
+            "wrap": true
+          }
+        ]
+      },
+      "body": {
+        "type": "box",
+        "layout": "vertical",
+        "spacing": "none",
+        "contents": [
+          {
+            "type": "text",
+            "text": "設定共 3 步、約 1 分鐘，都用按鈕：① 國家 ② 旅程日期 ③ 人數；之後大家按一下就加入記帳。",
+            "size": "sm",
+            "wrap": true,
+            "margin": "sm"
+          },
+          {
+            "type": "text",
+            "text": "預設幣別、時區跟著國家走（例：日本＝JPY、東京時間）；其他幣別的帳照樣可以記。",
+            "size": "sm",
+            "wrap": true,
+            "margin": "sm"
+          },
+          {
+            "type": "text",
+            "text": "沒有的國家：選幣別相同的國家，之後可再改",
+            "size": "xxs",
+            "color": "#8C8C8C",
+            "wrap": true,
+            "margin": "md"
+          }
+        ]
+      },
+      "footer": {
+        "type": "box",
+        "layout": "vertical",
+        "spacing": "sm",
+        "contents": [
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🇹🇼 台灣",
+                  "data": "cmd=setup&step=country&v=TW&w=1",
+                  "displayText": "（🇹🇼 台灣）"
+                }
+              },
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🇲🇾 馬來西亞",
+                  "data": "cmd=setup&step=country&v=MY&w=1",
+                  "displayText": "（🇲🇾 馬來西亞）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🇯🇵 日本",
+                  "data": "cmd=setup&step=country&v=JP&w=1",
+                  "displayText": "（🇯🇵 日本）"
+                }
+              },
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🇰🇷 韓國",
+                  "data": "cmd=setup&step=country&v=KR&w=1",
+                  "displayText": "（🇰🇷 韓國）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🇹🇭 泰國",
+                  "data": "cmd=setup&step=country&v=TH&w=1",
+                  "displayText": "（🇹🇭 泰國）"
+                }
+              },
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🇸🇬 新加坡",
+                  "data": "cmd=setup&step=country&v=SG&w=1",
+                  "displayText": "（🇸🇬 新加坡）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🇭🇰 香港",
+                  "data": "cmd=setup&step=country&v=HK&w=1",
+                  "displayText": "（🇭🇰 香港）"
+                }
+              },
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🇲🇴 澳門",
+                  "data": "cmd=setup&step=country&v=MO&w=1",
+                  "displayText": "（🇲🇴 澳門）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🌏 更多國家",
+                  "data": "cmd=setup&step=country_page&v=1&w=1",
+                  "displayText": "（更多國家）"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+]

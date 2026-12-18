@@ -1,0 +1,187 @@
+[
+  {
+    "type": "flex",
+    "altText": "記帳：#1 JPY 20,678",
+    "contents": {
+      "type": "bubble",
+      "size": "kilo",
+      "header": {
+        "type": "box",
+        "layout": "vertical",
+        "contents": [
+          {
+            "type": "text",
+            "text": "✅ 已記帳",
+            "size": "xxs",
+            "color": "#1DB446",
+            "weight": "bold"
+          },
+          {
+            "type": "text",
+            "text": "#1 炉端酒場 いさりび",
+            "size": "md",
+            "weight": "bold",
+            "color": "#111111",
+            "wrap": true
+          }
+        ]
+      },
+      "body": {
+        "type": "box",
+        "layout": "vertical",
+        "spacing": "none",
+        "contents": [
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "JPY 20,678",
+                "size": "lg",
+                "weight": "bold",
+                "flex": 0
+              },
+              {
+                "type": "text",
+                "text": "Remy 付",
+                "size": "sm",
+                "flex": 1,
+                "align": "end",
+                "color": "#8C8C8C",
+                "gravity": "center",
+                "wrap": true,
+                "margin": "md"
+              }
+            ]
+          },
+          {
+            "type": "separator",
+            "margin": "md"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "Remy",
+                "size": "xs",
+                "flex": 1,
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "5,170",
+                "size": "xs",
+                "flex": 0,
+                "align": "end",
+                "margin": "md"
+              }
+            ],
+            "margin": "xs"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "Mark",
+                "size": "xs",
+                "flex": 1,
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "5,170",
+                "size": "xs",
+                "flex": 0,
+                "align": "end",
+                "margin": "md"
+              }
+            ],
+            "margin": "xs"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "阿明",
+                "size": "xs",
+                "flex": 1,
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "5,169",
+                "size": "xs",
+                "flex": 0,
+                "align": "end",
+                "margin": "md"
+              }
+            ],
+            "margin": "xs"
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "contents": [
+              {
+                "type": "text",
+                "text": "小王",
+                "size": "xs",
+                "flex": 1,
+                "wrap": true
+              },
+              {
+                "type": "text",
+                "text": "5,169",
+                "size": "xs",
+                "flex": 0,
+                "align": "end",
+                "margin": "md"
+              }
+            ],
+            "margin": "xs"
+          }
+        ]
+      },
+      "footer": {
+        "type": "box",
+        "layout": "vertical",
+        "spacing": "sm",
+        "contents": [
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🗑 刪除",
+                  "data": "cmd=delete&seq=1",
+                  "displayText": "（刪除 #1？）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "text",
+            "text": "要改：長按這則訊息回覆，打 金額 350／分 阿明 小王／付款人 阿明（不用 # 和 @）",
+            "size": "xxs",
+            "color": "#8C8C8C",
+            "wrap": true
+          }
+        ]
+      }
+    }
+  }
+]
