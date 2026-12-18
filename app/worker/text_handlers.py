@@ -30,24 +30,17 @@ class TextHandlersMixin:
 
     def _members_left(self, group_id: str, user_ids: list[str]) -> None:
         with self.db.write() as conn:
-            changed = 0
-            for uid in user_ids:
-                changed += conn.execute(
-                    "UPDATE members SET active=0 WHERE group_id=? AND line_user_id=? AND active=1",
-                    (group_id, uid),
-                ).rowcount
-            if changed:
-                # 預設名單變動：撤銷名單確認（SPEC §6.2、§7.1）
-                conn.execute(
-                    "UPDATE groups SET roster_ready=0, ledger_version=ledger_version+1 WHERE group_id=?",
-                    (group_id,),
-                )
+            ledger.mark_members_left(conn, group_id, user_ids)
 
     async def _handle_setup_only(self, job, payload: dict) -> None:
         """未啟用群組（webhook 只收 join、@我 的文字、cmd=setup 按鈕，且不存訊息內容）：
         bot 被邀進群組 → 啟用卡；任何人 @我 → 同一張卡；按鈕 → 啟用（沒核准＝申請）／退出／設定精靈。"""
         eid, gid = job["webhook_event_id"], job["group_id"]
         user_id = payload.get("source", {}).get("userId")
+        if job["event_type"] == "memberLeft":
+            # 啟用時排進佇列、處理前群組被停用（暫停、撤銷、自己停用）：離開照樣生效（擁有者後台規格 §5.4）
+            ids = [m["userId"] for m in payload.get("left", {}).get("members", []) if m.get("userId")]
+            await asyncio.to_thread(self._members_left, gid, ids)
         ctx = Ctx(group_id=gid, event_id=eid, user_id=user_id, text="設定", event_at=job["event_at"],
                   deadline_at=job["deadline_at"])
         if job["event_type"] == "join" and payload.get("replyToken"):

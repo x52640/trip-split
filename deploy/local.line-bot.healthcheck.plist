@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  範本：獨立健康檢查（SPEC §14.1），每 5 分鐘一次、載入時先跑一次。部署前把 __APP_DIR__ 換成專案絕對路徑，
+  並先建立 __APP_DIR__/logs。讀跟 app 同一個 .env（ENV_FILE）、唯讀開資料庫；異常與每日彙總發 Telegram。
+  部署或維護前要暫停通知：touch __APP_DIR__/data/healthcheck.pause（30 分鐘；內容寫 ISO 時間＝到那時，最多 24 小時）。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.line-bot.healthcheck</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__APP_DIR__/.venv/bin/python</string>
+    <string>__APP_DIR__/scripts/healthcheck.py</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__APP_DIR__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ENV_FILE</key>
+    <string>__APP_DIR__/.env</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>__APP_DIR__/logs/healthcheck.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__APP_DIR__/logs/healthcheck.err.log</string>
+</dict>
+</plist>

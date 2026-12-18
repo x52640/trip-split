@@ -91,6 +91,30 @@ def _fraction(value: str, name: str, default: float) -> float:
     return v
 
 
+def _positive_int(value: str, name: str, default: int) -> int:
+    """正整數（空白＝預設）。"""
+    raw = value.strip()
+    try:
+        v = int(raw) if raw else default
+    except ValueError:
+        raise ValueError(f"{name} 必須是正整數（例 {default}）") from None
+    if v < 1:
+        raise ValueError(f"{name} 必須是正整數（例 {default}）")
+    return v
+
+
+def _positive_float(value: str, name: str, default: float) -> float:
+    """正數（空白＝預設）。"""
+    raw = value.strip()
+    try:
+        v = float(raw) if raw else default
+    except ValueError:
+        raise ValueError(f"{name} 必須是正數（例 {default:g}）") from None
+    if not (0 < v < float("inf")):     # NaN 也擋掉
+        raise ValueError(f"{name} 必須是正數（例 {default:g}）")
+    return v
+
+
 def _path_or_empty(env: dict[str, str], name: str) -> str:
     return _abs_path(str(Path(v).expanduser()) if (v := env.get(name, "").strip()) else "", name)
 
@@ -132,6 +156,12 @@ class Settings:
     quota_switch_seven_day: float = 0.95
     telegram_bot_token_file: str = ""    # 兩個都設才發 Telegram 通知；沒設只寫 log
     telegram_chat_id: str = ""
+    # 模型用量（擁有者後台規格 §5.2、§5.3）：暴增通知只看呼叫次數；金額估算的台幣匯率
+    usage_alert_group_daily_calls: int = 100     # 單一群組一天（TZ_DISPLAY）的模型呼叫次數門檻
+    usage_alert_total_daily_calls: int = 300     # 全部群組一天的門檻
+    usage_alert_skip_owner: bool = False         # 1＝擁有者自己的群組不發單群組通知（全站照算）
+    usage_usd_twd: float = 32.0                  # 估算金額的台幣匯率（台幣＝美金 × 這個）
+    app_version: str = ""                        # 部署時寫進 .env 的版本字串（後台系統狀態顯示；空白＝不顯示）
     # M4c：LIFF 記帳表單（兩個都設才啟用；連結簽章金鑰由 LINE_CHANNEL_SECRET 衍生）
     liff_id: str = ""
     line_login_channel_id: str = ""
@@ -235,6 +265,14 @@ class Settings:
             quota_switch_seven_day=_fraction(env.get("QUOTA_SWITCH_SEVEN_DAY", ""), "QUOTA_SWITCH_SEVEN_DAY", 0.95),
             telegram_bot_token_file=_path_or_empty(env, "TELEGRAM_BOT_TOKEN_FILE"),
             telegram_chat_id=(env.get("TELEGRAM_CHAT_ID") or "").strip(),
+            usage_alert_group_daily_calls=_positive_int(env.get("USAGE_ALERT_GROUP_DAILY_CALLS", ""),
+                                                        "USAGE_ALERT_GROUP_DAILY_CALLS", 100),
+            usage_alert_total_daily_calls=_positive_int(env.get("USAGE_ALERT_TOTAL_DAILY_CALLS", ""),
+                                                        "USAGE_ALERT_TOTAL_DAILY_CALLS", 300),
+            usage_alert_skip_owner=(env.get("USAGE_ALERT_SKIP_OWNER") or "0").strip().lower()
+            in ("1", "true", "yes", "on"),
+            usage_usd_twd=_positive_float(env.get("USAGE_USD_TWD", ""), "USAGE_USD_TWD", 32.0),
+            app_version=(env.get("APP_VERSION") or "").strip()[:64],
             liff_id=(env.get("LIFF_ID") or "").strip(),
             line_login_channel_id=(env.get("LINE_LOGIN_CHANNEL_ID") or "").strip(),
             liff_ledger_id=(env.get("LIFF_LEDGER_ID") or "").strip(),

@@ -13,12 +13,20 @@
   從群組申請核准的用預設、後台可個別調整）。計數＝他是管理者（owner_user_id＝他）且啟用中的群組；停用一個就空出名額。
   調低到比目前少 → 既有群組不停用，只是不能再啟用（含重新啟用自己停用過的群組）。擁有者不受限。
 
+擁有者暫停（擁有者後台規格 §5.4）：後台〔⏸ 暫停〕某一個群組（不撤銷那個人）→ group_settings.suspended_at、
+suspend_prev_enabled（暫停當下的 enabled）、enabled=0。暫停中只有擁有者能在群組裡重新啟用（enable_check → suspended）；
+後台〔▶️ 恢復〕回到暫停前的狀態（resume_group）。撤銷／恢復管理者不動暫停欄位。
+
 所有變更寫 host_audit。這裡的函式都在呼叫端的交易裡跑（不連網）。
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
+import re
 import secrets
 import sqlite3
 import time
@@ -94,10 +102,14 @@ def limit_message(conn: sqlite3.Connection, user_id: str) -> str:
     return LIMIT_REACHED.format(n=active_groups(conn, user_id), limit=limit)
 
 
+SUSPENDED = "這個群組的記帳已被擁有者暫停，帳本都還在。需要的話請聯絡擁有者。"
+
+
 def enable_check(conn: sqlite3.Connection, settings: Settings, conf, user_id: str | None) -> str:
     """未啟用群組裡按〔✅ 啟用記帳〕：ok＝可以直接啟用；other＝這個群組是別的群組管理者的；apply＝要送申請；
-    limit＝他啟用中的群組已達上限（limit_message 說明）。
-    - 擁有者：任何群組都可以（群組原本的管理者不變），不受上限限制。
+    limit＝他啟用中的群組已達上限（limit_message 說明）；suspended＝擁有者暫停中（SUSPENDED 說明）。
+    - 擁有者：任何群組都可以（群組原本的管理者不變），不受上限限制；暫停中也可以（＝清掉暫停）。
+    - 擁有者暫停中的群組：其他人一律 suspended。
     - 已核准的群組管理者：自己的群組（owner＝他），或從來沒啟用過、也沒有管理者的新群組。
       舊群組（owner 是空的但啟用過＝擁有者的）、別人的群組 → other。
       啟用中的群組數（不含這個未啟用的群組）≥ 上限 → limit（重新啟用自己停用過的群組也算）。"""
@@ -105,6 +117,8 @@ def enable_check(conn: sqlite3.Connection, settings: Settings, conf, user_id: st
         return "apply"
     if settings.is_global_owner(user_id):
         return "ok"
+    if getattr(conf, "suspended_at", None):
+        return "suspended"
     if not is_approved(conn, settings, user_id):
         return "apply"
     owner = conf.owner_user_id
@@ -124,6 +138,15 @@ def claim(conn: sqlite3.Connection, settings: Settings, conf, user_id: str, grou
         conn.execute("UPDATE groups SET name=? WHERE group_id=?", (_clean(group_name, MAX_GROUP_NAME), conf.group_id))
     row = host_row(conn, user_id)
     log(conn, user_id, "enable", row["host_id"] if row else None, group=conf.group_id)
+
+
+def refresh_group_name(conn: sqlite3.Connection, group_id: str, name: str | None) -> bool:
+    """worker 背景向 LINE 查到的群組名稱 → groups.name（清洗規則同 claim；空的不寫、沒變不寫）。回傳有沒有寫。"""
+    name = _clean(name, MAX_GROUP_NAME)
+    if not name:
+        return False
+    return conn.execute("UPDATE groups SET name=? WHERE group_id=? AND name IS NOT ?",
+                        (name, group_id, name)).rowcount > 0
 
 
 def touch_name(conn: sqlite3.Connection, user_id: str, name: str | None) -> None:
@@ -200,8 +223,9 @@ def admin_data(conn: sqlite3.Connection, settings: Settings, now: float | None =
                                       "request_id DESC LIMIT 50")]
     hosts = []
     for h in conn.execute("SELECT * FROM hosts ORDER BY status='revoked', updated_at DESC, host_id DESC LIMIT 100"):
-        groups = [{"name": g["name"] or "（群組名稱不明）", "enabled": bool(g["enabled"])} for g in conn.execute(
-            "SELECT gs.enabled, g.name FROM group_settings gs JOIN groups g ON g.group_id=gs.group_id "
+        groups = [{"name": g["name"] or "（群組名稱不明）", "enabled": bool(g["enabled"]),
+                   "suspended": g["suspended_at"] is not None} for g in conn.execute(
+            "SELECT gs.enabled, gs.suspended_at, g.name FROM group_settings gs JOIN groups g ON g.group_id=gs.group_id "
             "WHERE gs.owner_user_id=? ORDER BY gs.enabled DESC, gs.enabled_at", (h["line_user_id"],))]
         hosts.append({"id": h["host_id"], "name": h["display_name"] or NO_NAME, "note": h["note"],
                       "status": h["status"], "since": h["updated_at"], "groups": groups,
@@ -305,6 +329,89 @@ def set_max_groups(conn: sqlite3.Connection, host_id: int, max_groups: int, acto
         msg += (f"\n他目前有 {active} 個群組啟用中，比上限多：這些群組照常使用、不會被停用，"
                 f"但要等啟用中的少於 {max_groups} 個才能再啟用新群組。")
     return True, msg
+
+
+# ---- 擁有者暫停／恢復單一群組（擁有者後台規格 §5.4）----
+
+GROUP_REF_LEN = 12
+GROUP_REF_RE = re.compile(r"[A-Z2-7]{%d}" % GROUP_REF_LEN)
+GROUP_NOT_FOUND = "找不到這個群組，請重新整理"
+NO_GROUP_NAME = "（群組名稱不明）"
+
+
+def group_ref(settings: Settings, group_id: str) -> str:
+    """後台的群組代號（gid）：群組 id 的 HMAC（專用 purpose key）→ base32 前 12 碼。
+    不回 LINE groupId，也不用 rowid（VACUUM 之類可能改號）。"""
+    sig = hmac.new(liff._key(settings, "admin_group"), group_id.encode(), hashlib.sha256).digest()
+    return base64.b32encode(sig).decode()[:GROUP_REF_LEN]
+
+
+def find_group(conn: sqlite3.Connection, settings: Settings, ref: str) -> str | None:
+    """gid → group_id：對 group_settings 每一列算一次比對；找不到 → None。"""
+    if not isinstance(ref, str) or not GROUP_REF_RE.fullmatch(ref):
+        return None
+    for row in conn.execute("SELECT group_id FROM group_settings"):
+        if hmac.compare_digest(group_ref(settings, row["group_id"]), ref):
+            return row["group_id"]
+    return None
+
+
+def _group_name(conn: sqlite3.Connection, group_id: str) -> str:
+    row = conn.execute("SELECT name FROM groups WHERE group_id=?", (group_id,)).fetchone()
+    return (row["name"] if row is not None else None) or NO_GROUP_NAME
+
+
+def suspend_group(conn: sqlite3.Connection, settings: Settings, ref: str, actor: str) -> tuple[bool, str]:
+    """暫停：記下暫停前的 enabled、暫停時間，enabled=0（同一個交易）。帳本、管理者、成員全部保留。
+    未啟用的群組也能暫停（擋住朋友自己再開）。已經暫停 → 不動。"""
+    gid = find_group(conn, settings, ref)
+    if gid is None:
+        return False, GROUP_NOT_FOUND
+    row = conn.execute("SELECT enabled, suspended_at FROM group_settings WHERE group_id=?", (gid,)).fetchone()
+    name = _group_name(conn, gid)
+    if row["suspended_at"] is not None:
+        log(conn, actor, "group_suspend", None, group=gid, result="already")
+        return True, f"「{name}」已經暫停了"
+    now = utc_iso()
+    conn.execute("UPDATE group_settings SET suspend_prev_enabled=?, suspended_at=?, enabled=0, updated_at=? "
+                 "WHERE group_id=?", (1 if row["enabled"] else 0, now, now, gid))
+    log(conn, actor, "group_suspend", None, group=gid, result="suspended", prev_enabled=bool(row["enabled"]))
+    return True, f"⏸ 已暫停「{name}」：群組裡不能記帳、朋友不能自己重新啟用；帳本保留"
+
+
+RESUME_PREV_OFF = "暫停前就是停用的，所以只解除暫停、沒有啟用；要用請群組管理者在群組按〔✅ 啟用記帳〕"
+RESUME_LEFT = "機器人已經離開這個群組，所以只解除暫停；要用請朋友重新邀請"
+RESUME_REVOKED = "管理者已撤銷，所以只解除暫停；恢復他之後由他按〔✅ 啟用記帳〕"
+
+
+def resume_group(conn: sqlite3.Connection, settings: Settings, ref: str, actor: str) -> tuple[bool, str]:
+    """恢復（Q2=(a)）：沒有暫停 → 什麼都不改（延遲或重送的恢復不會把朋友之後自己停掉的群組又打開）。
+    否則清掉暫停欄位，回到暫停前的狀態：暫停前是啟用的、bot 沒離開、管理者是擁有者／NULL 或仍 approved → 啟用；
+    其他只解除暫停。不重設 enabled_at、setup_step、retention_until（不重跑精靈），不受群組數上限限制。"""
+    gid = find_group(conn, settings, ref)
+    if gid is None:
+        return False, GROUP_NOT_FOUND
+    row = conn.execute("SELECT * FROM group_settings WHERE group_id=?", (gid,)).fetchone()
+    name = _group_name(conn, gid)
+    if row["suspended_at"] is None:
+        log(conn, actor, "group_resume", None, group=gid, result="not_suspended")
+        return True, f"「{name}」沒有暫停"
+    owner = row["owner_user_id"]
+    if row["setup_step"] == "left":
+        enable, why, result = False, RESUME_LEFT, "left"
+    elif row["suspend_prev_enabled"] != 1:
+        enable, why, result = False, RESUME_PREV_OFF, "prev_disabled"
+    elif owner and not settings.is_global_owner(owner) and not is_approved(conn, settings, owner):
+        enable, why, result = False, RESUME_REVOKED, "host_revoked"
+    else:
+        enable, why, result = True, "", "enabled"
+    conn.execute("UPDATE group_settings SET suspended_at=NULL, suspend_prev_enabled=NULL, "
+                 "enabled=CASE WHEN ? THEN 1 ELSE enabled END, updated_at=? WHERE group_id=?",
+                 (1 if enable else 0, utc_iso(), gid))
+    log(conn, actor, "group_resume", None, group=gid, result=result)
+    if enable:
+        return True, f"▶️ 已恢復「{name}」，可以照常記帳了"
+    return True, f"已解除「{name}」的暫停。{why}"
 
 
 # ---- 邀請連結 ----

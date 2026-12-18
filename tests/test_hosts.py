@@ -112,7 +112,7 @@ def test_migration_v15_to_v16_keeps_groups(tmp_path):
     conn.execute("INSERT INTO group_settings (group_id, enabled, co_admin_user_ids, updated_at) "
                  "VALUES ('Cold', 1, '[\"Uco\"]', 'x')")
     conn.close()
-    assert migrate(path) == 19
+    assert migrate(path) == 20
     with connect(path) as c:
         row = c.execute("SELECT enabled, owner_user_id, co_admin_user_ids FROM group_settings").fetchone()
         assert tuple(row) == (1, None, '["Uco"]')
@@ -123,7 +123,7 @@ def test_migration_v15_to_v16_keeps_groups(tmp_path):
         assert conf.owner_user_id is None and not conf.owner_active
         gs = group_conf.apply(s, conf)
         assert gs.group_owner_user_id == ""                                   # 舊群組＝擁有者的
-    assert migrate(path) == 19
+    assert migrate(path) == 20
 
 
 # ---- 權限矩陣 ----
@@ -266,7 +266,7 @@ def test_apply_then_approve_then_enable(bot, tap, fake_line):
     assert "已啟用記帳" in out and gconf(bot, NG)["owner_user_id"] == STRANGER
     assert bot.rows("SELECT name FROM groups WHERE group_id=?", (NG,))[0][0] == "家族旅遊群"
     d = admin(bot).json()
-    assert d["hosts"][0]["groups"] == [{"name": "家族旅遊群", "enabled": True}]
+    assert d["hosts"][0]["groups"] == [{"name": "家族旅遊群", "enabled": True, "suspended": False}]
     actions = [r["action"] for r in bot.rows("SELECT action FROM host_audit ORDER BY id")]
     assert actions == ["request", "approve", "enable"]
 
@@ -502,14 +502,14 @@ def test_migration_v16_to_v17_defaults_limit_3(tmp_path):
     conn.execute("INSERT INTO hosts (line_user_id, status, created_at, updated_at) VALUES ('Ub','revoked','x','x')")
     conn.execute("INSERT INTO host_invites (nonce, created_at, expires_at) VALUES ('n1','x',9999999999)")
     conn.close()
-    assert migrate(path) == 19
+    assert migrate(path) == 20
     with connect(path) as c:
         assert [r[0] for r in c.execute("SELECT max_groups FROM hosts")] == [3, 3]
         assert c.execute("SELECT max_groups FROM host_invites").fetchone()[0] == 3
         for bad in (0, 11):
             with pytest.raises(Exception):
                 c.execute("UPDATE hosts SET max_groups=? WHERE line_user_id='Ua'", (bad,))
-    assert migrate(path) == 19
+    assert migrate(path) == 20
 
 
 def enable(tap, group, user=FRIEND):
@@ -660,3 +660,107 @@ def test_admin_js_pure_functions():
     assert out["l"] == "群組 2／3（啟用中／上限）" and out["n0"] == "" and "已達上限" in out["n1"]
     assert "不會停用" in out["n2"] and "少於 2 個" in out["n2"]
     assert (out["t1"], out["t2"], out["t3"]) == ("abc", "xyz", None)
+
+
+def _admin_js(expr: str, data=None):
+    """在 node 裡載入 admin.js（匯出的純函式放在 a、測試資料放在 D），回傳 expr 的 JSON 結果。"""
+    script = ("const a = require(process.argv[1]); const D = JSON.parse(process.argv[2]); "
+              "console.log(JSON.stringify(" + expr + "));")
+    out = subprocess.run(["node", "-e", script, str(STATIC / "admin.js"), json.dumps(data)], capture_output=True,
+                         text=True, check=True)
+    return json.loads(out.stdout)
+
+
+def _n(calls=0, image=0, text=0, fx=0, tokens=0, cache_read=0, tokens_missing=0, cost_usd=0.0, cost_missing=0):
+    return dict(calls=calls, image=image, text=text, fx=fx, tokens=tokens, cache_read=cache_read,
+                tokens_missing=tokens_missing, cost_usd=cost_usd, cost_missing=cost_missing)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="沒有 node")
+def test_admin_js_usage_formatting():
+    week = _n(calls=1234, image=1000, text=200, fx=34, tokens=56789, cache_read=1000, cost_usd=1.005,
+              cost_missing=2, tokens_missing=1)
+    g = {"name": "家族群", "today": _n(calls=3, cost_usd=0.1), "week": week,
+         "total": _n(calls=5000, cost_usd=12.345), "opener": {"name": "小美", "note": "給媽媽", "status": "approved"}}
+    out = _admin_js("""{
+      usd: [a.fmtUsd(0), a.fmtUsd(1.005), a.fmtUsd(0.004), a.fmtUsd(null)],
+      twd: [a.fmtTwd(12.345, 32), a.fmtTwd(0.01, 32), a.fmtTwd(100, 32)], money: a.money(2.5, 32),
+      line: a.usageLine(D, 32), head: a.periodHead("今天", D.week, 32), sub: a.periodSub(D.week),
+      miss: a.missingNote(D.week), miss0: a.missingNote(D.today), miss1: a.missingNote({cost_missing: 0, tokens_missing: 3}),
+      op: a.openerText(D.opener), op0: a.openerText({name: "我", note: "", status: "owner"}),
+      pg: a.personGroups({gids: ["b", "x"]}, [{gid: "a"}, {gid: "b"}, {gid: "c"}]).map((x) => x.gid),
+      pk: [a.personKey({host_id: 3, status: "approved"}), a.personKey({host_id: null, status: "owner"})],
+      un: [a.showUnassigned(null), a.showUnassigned({total: {calls: 0}}), a.showUnassigned({total: {calls: 1}})],
+      sw: a.suspendWarning(D), swo: a.suspendWarning({name: "我的群", opener: {status: "owner"}}),
+      swr: a.suspendWarning({name: "阿凱群", opener: {status: "revoked"}}),
+    }""", g)
+    assert out["usd"][0] == out["usd"][2] == out["usd"][3] == "$0.00" and out["usd"][1] in ("$1.00", "$1.01")
+    assert out["twd"] == ["NT$395", "NT$0", "NT$3,200"] and out["money"] == "$2.50／NT$80"
+    assert out["line"] == "今天 3 次・7 天 1,234 次・累計 5,000 次（約 $12.35／NT$395）"
+    assert out["head"].startswith("今天 1,234 次・約 $1.0") and out["head"].endswith("／NT$32")
+    assert out["sub"] == "讀圖 1,000・文字 200・換匯 34・token 56,789・cache 讀取 1,000"
+    assert out["miss"] == "另有 2 次沒有金額；另有 1 次沒有 token 數" and out["miss0"] == ""
+    assert out["miss1"] == "另有 3 次沒有 token 數"
+    assert out["op"] == "小美（給媽媽）" and out["op0"] == "我"
+    assert out["pg"] == ["b"] and out["pk"] == ["h3", "owner"] and out["un"] == [False, False, True]
+    sw, swo, swr = out["sw"], out["swo"], out["swr"]
+    assert "「家族群」" in sw and "帳本、成員都保留" in sw
+    assert "上限內另開新群組" in sw and "要整個人停用請用撤銷" in sw          # 核准中的朋友：可另開、提醒撤銷
+    assert "另開" not in swr and "另開" not in swo                                 # 被撤銷的人不能另開；自己的群組不提
+    for w in (sw, swo, swr):                                                       # 不承諾恢復＝原狀：寫條件與例外
+        assert "直接開回來" in w and "只解除暫停" in w and "機器人還在群組" in w and "回到暫停前" not in w
+    assert "管理者沒被撤銷" in sw and "重新核准" in swr and "撤銷" not in swo
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="沒有 node")
+def test_admin_js_system_status():
+    base = {"started_at": "2026-12-18T01:00:00.000Z", "uptime_sec": 93784, "version": "abc123",
+            "worker_heartbeat_at": "2026-12-18T02:00:00.000Z",
+            "last_backup": {"readable": True, "attempt_at": "2026-12-18T01:00:00.000Z",
+                            "local_ok_at": "2026-12-18T01:00:00.000Z", "result": "mirror_warn", "mirror": "warn",
+                            "error": "mirror_timeout"},
+            "stuck_events": {"count": 2, "oldest_at": "2026-12-18T01:00:00.000Z", "oldest_type": "message"},
+            "failed_24h": {"count": 3, "by_code": [{"code": "llm_timeout", "count": 2}, {"code": "unknown", "count": 1}]},
+            "llm_mode": {"mode": "routed", "route": {"mode": "api", "retry_at": "2026-12-18T05:00:00.000Z"}},
+            "db_size": 5 * 1024 * 1024, "disk_free": 73 * 1024 ** 3, "health_check_at": None,
+            "level": "red", "issues": ["stuck_events", "health_check_stale", "failed_events"]}
+    out = _admin_js("""{
+      up: [a.fmtUptime(93784), a.fmtUptime(3720), a.fmtUptime(300), a.fmtUptime(10), a.fmtUptime(null)],
+      bytes: [a.fmtBytes(500), a.fmtBytes(1536), a.fmtBytes(5 * 1024 * 1024), a.fmtBytes(73 * 1024 ** 3), a.fmtBytes(null)],
+      line: a.statusLine(D), none: a.statusLine(null), green: a.statusLine(Object.assign({}, D, {level: "green", issues: []})),
+      issues: ["worker_stale", "backup_unreadable", "backup_stale", "backup_mirror", "backup_failed", "weird"].map((c) => a.issueText(c, D)),
+      hc: a.issueText("health_check_stale", Object.assign({}, D, {health_check_at: "2026-12-18T01:00:00.000Z"})),
+      rows: a.systemRows(D),
+      backup0: a.backupText({readable: false}),
+      llm: [a.llmText({mode: "off"}), a.llmText({mode: "subscription"}), a.llmText({mode: "api"}),
+            a.llmText({mode: "routed", route: {mode: "subscription", retry_at: null}}), a.llmText({mode: "routed", route: null}),
+            a.llmText({mode: "routed", route: {mode: "api", retry_at: null}})],
+      view: [a.wantsSystemView("?view=system"), a.wantsSystemView(""), a.wantsSystemView("?view=other"),
+             a.wantsSystemView("?liff.state=%2Fadmin%3Fview%3Dsystem"), a.wantsSystemView("?liff.state=%2Fadmin")],
+    }""", base)
+    assert out["up"] == ["1 天 2 小時", "1 小時 2 分", "5 分鐘", "不到 1 分鐘", "不明"]
+    assert out["bytes"] == ["500 B", "1.5 KB", "5.0 MB", "73 GB", "不明"]
+    assert out["line"] == "有 2 件訊息卡住超過 10 分鐘；健康檢查程式還沒跑過；近 24 小時有 3 件訊息處理失敗"
+    assert out["none"] == "讀不到系統狀態" and out["green"] == "系統正常"
+    assert out["issues"] == ["背景處理（worker）超過 2 分鐘沒動靜", "讀不到備份狀態", "超過 26 小時沒有成功備份",
+                             "上次備份的鏡像（第二份）失敗或有警告", "上次備份失敗", "weird"]
+    assert out["hc"] == "健康檢查程式超過 15 分鐘沒跑"
+    rows = dict(out["rows"])
+    assert list(rows) == ["啟動", "版本", "worker 最後心跳", "最後備份", "卡住的訊息", "近 24 小時失敗", "模型路由",
+                          "資料庫大小", "磁碟剩餘", "健康檢查最後執行"]
+    assert "已運作 1 天 2 小時" in rows["啟動"] and rows["版本"] == "abc123"
+    assert "本機成功" in rows["最後備份"] and "鏡像有警告" in rows["最後備份"] and "mirror_timeout" in rows["最後備份"]
+    assert rows["卡住的訊息"].startswith("2 件（最舊 ") and "message" in rows["卡住的訊息"]
+    assert rows["近 24 小時失敗"] == "3 件：llm_timeout ×2、unknown ×1"
+    assert rows["模型路由"].startswith("自動切換中：目前改用 API，") and rows["模型路由"].endswith("試著換回訂閱")
+    assert rows["資料庫大小"] == "5.0 MB" and rows["磁碟剩餘"] == "73 GB" and rows["健康檢查最後執行"] == "還沒跑過"
+    assert out["backup0"] == "讀不到備份狀態"
+    assert out["llm"] == ["讀圖停用", "只用訂閱", "只用 API", "訂閱＋API 自動切換（目前用訂閱）",
+                          "訂閱＋API 自動切換（目前用訂閱）", "自動切換中：目前改用 API"]
+    assert out["view"] == [True, False, False, True, False]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="沒有 node")
+def test_admin_js_group_summary_marks_suspended():
+    out = _admin_js('a.groupSummary([{name: "A", enabled: true}, {name: "B", enabled: false, suspended: true}])')
+    assert out == "啟用中：A；已停用：B（⏸ 擁有者暫停）"

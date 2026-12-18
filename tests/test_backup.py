@@ -364,3 +364,201 @@ def test_restore_drill_from_mirror(img_db, tmp_path, capsys):
     assert "缺 b.png" in capsys.readouterr().out
     # 鏡像沒設定
     assert restore_drill.main(["--db", str(db), "--from-mirror"]) == 1
+
+
+# ---- 狀態檔 backup-status.json（擁有者後台規格 §5.6） ----
+
+def _status(db: Path) -> dict:
+    import json
+    return json.loads((db.parent / backup.STATUS_FILE).read_text(encoding="utf-8"))
+
+
+def _no_paths(status: dict) -> None:
+    for value in status.values():
+        assert not (isinstance(value, str) and ("/" in value or "\\" in value)), value
+
+
+def _readable_by_admin(status: dict) -> dict:
+    """後台讀狀態檔的函式（app/system_status.py）看得懂這份檔。"""
+    from app.system_status import backup_status
+    out = backup_status(status)
+    assert out["readable"] is True
+    return out
+
+
+def test_status_success_fields(live_db, tmp_path):
+    db, _conn = live_db
+    assert backup.main(["--db", str(db), "--backup-dir", str(tmp_path / "daily")]) == 0
+    st = _status(db)
+    local = next((tmp_path / "daily").glob("ledger-*.db"))
+    assert st["exit"] == 0 and st["error"] is None and st["mirror"] == "off"
+    assert st["local_file"] == local.name and st["local_size"] == local.stat().st_size
+    assert datetime.fromisoformat(st["attempt_at"].replace("Z", "+00:00")).tzinfo is not None
+    assert datetime.fromisoformat(st["local_ok_at"].replace("Z", "+00:00")).tzinfo is not None
+    _no_paths(st)
+    import hashlib
+    assert st["source_id"] == hashlib.sha256(str(db.resolve()).encode()).hexdigest()[:16]
+    assert st["source_id"] == backup.source_id(db) and len(st["source_id"]) == 16
+    out = _readable_by_admin(st)
+    assert out["result"] == "ok" and out["mirror"] == "off" and out["local_ok_at"] is not None
+    # 原子寫入：不留暫存檔
+    assert sorted(p.name for p in db.parent.iterdir() if p.name.endswith(".tmp")) == []
+
+
+def test_status_local_failure_keeps_last_ok(live_db, tmp_path, capsys):
+    db, _conn = live_db
+    assert backup.main(["--db", str(db), "--backup-dir", str(tmp_path / "daily")]) == 0
+    first = _status(db)
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    assert backup.main(["--db", str(db), "--backup-dir", str(blocker / "daily")]) == 1
+    st = _status(db)
+    assert st["exit"] == 1 and st["error"] == "os_error" and st["mirror"] == "off"
+    assert st["attempt_at"] >= first["attempt_at"]
+    # 本機失敗：沿用上一次成功的時間、檔名、大小
+    assert (st["local_ok_at"], st["local_file"], st["local_size"]) == (
+        first["local_ok_at"], first["local_file"], first["local_size"])
+    _no_paths(st)
+    assert _readable_by_admin(st)["result"] == "local_failed"
+    assert str(tmp_path) not in st["error"]
+
+
+def test_status_first_run_failure_and_codes(tmp_path, capsys):
+    bad = tmp_path / "ledger.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    assert backup.main(["--db", str(bad), "--backup-dir", str(tmp_path / "daily")]) == 1
+    st = _status(bad)
+    assert st["exit"] == 1 and st["local_ok_at"] is None and st["local_file"] is None
+    assert st["error"] in backup.ERROR_CODES and st["error"] == "sqlite_error"
+    # 資料庫不在：分類是 db_not_found（狀態檔寫在資料庫所在目錄）
+    gone = tmp_path / "sub"
+    gone.mkdir()
+    assert backup.main(["--db", str(gone / "ledger.db"), "--backup-dir", str(tmp_path / "d2")]) == 1
+    assert _status(gone / "ledger.db")["error"] == "db_not_found"
+
+
+def test_status_mirror_failed_and_warn(img_db, tmp_path, capsys):
+    db, _conn, images = img_db
+    assert _run(db, tmp_path, tmp_path / "Volumes" / "Backup") == 2
+    st = _status(db)
+    assert (st["exit"], st["mirror"], st["error"]) == (2, "failed", "mirror_dir_missing")
+    assert st["local_ok_at"] is not None          # 本機成功
+    _no_paths(st)
+    assert _readable_by_admin(st)["result"] == "mirror_warn"
+    # 鏡像有警告（已入帳的收據不見）
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    (images / "a.jpg").unlink()
+    assert _run(db, tmp_path, mirror) == 2
+    st = _status(db)
+    assert (st["exit"], st["mirror"], st["error"]) == (2, "warn", "mirror_warning")
+    _no_paths(st)
+    # 鏡像成功
+    (images / "a.jpg").write_bytes(b"a" * 100)
+    assert _run(db, tmp_path, mirror) == 0
+    st = _status(db)
+    assert (st["exit"], st["mirror"], st["error"]) == (0, "ok", None)
+    for code in backup.ERROR_CODES:
+        import re
+        assert re.fullmatch(r"[a-z0-9_]{1,40}", code)
+
+
+def test_status_write_failure_keeps_exit_code(live_db, tmp_path, monkeypatch, capsys):
+    db, _conn = live_db
+    assert backup.main(["--db", str(db), "--backup-dir", str(tmp_path / "daily")]) == 0
+    before = (db.parent / backup.STATUS_FILE).read_text(encoding="utf-8")
+    real = os.replace
+
+    def boom(src, dst):
+        if str(dst).endswith(backup.STATUS_FILE):
+            raise PermissionError("denied")
+        return real(src, dst)
+
+    monkeypatch.setattr(backup.os, "replace", boom)
+    assert backup.main(["--db", str(db), "--backup-dir", str(tmp_path / "daily")]) == 0
+    assert "寫狀態檔失敗" in capsys.readouterr().err
+    # 舊的狀態檔完整保留（原子寫入：不會只寫一半）、不留暫存檔
+    assert (db.parent / backup.STATUS_FILE).read_text(encoding="utf-8") == before
+    assert not [p for p in db.parent.iterdir() if p.name.endswith(".tmp")]
+    # 本機失敗時寫不了狀態檔，結束碼仍是 1
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    assert backup.main(["--db", str(db), "--backup-dir", str(blocker / "d")]) == 1
+
+
+def test_setting_empty_env_overrides_dotenv(tmp_path, monkeypatch):
+    """擁有者裁決 Q7=b：環境變數只要存在（空字串也算）就蓋掉 .env，同 app/config.py。"""
+    env = tmp_path / "x.env"
+    env.write_text("BACKUP_MIRROR_DIR=/mnt/m\nBACKUP_KEEP_DAYS=9\n", encoding="utf-8")
+    monkeypatch.setenv("ENV_FILE", str(env))
+    assert backup.setting("BACKUP_MIRROR_DIR") == "/mnt/m"
+    monkeypatch.setenv("BACKUP_MIRROR_DIR", "")
+    assert backup.setting("BACKUP_MIRROR_DIR") == ""
+    assert backup.default_mirror_dir() is None
+    monkeypatch.setenv("BACKUP_KEEP_DAYS", " 3 ")
+    assert backup.setting("BACKUP_KEEP_DAYS") == "3"
+
+
+# ---- 第二次 codex review ----
+
+def test_status_carry_over_only_same_source(live_db, tmp_path, capsys):
+    """本機失敗時只沿用同一個 DB（source_id 相同）的上次成功；不同或舊檔沒有 source_id → 三欄 null。"""
+    db, _conn = live_db
+    assert backup.main(["--db", str(db), "--backup-dir", str(tmp_path / "daily")]) == 0
+    path = db.parent / backup.STATUS_FILE
+    import json
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    for prev_source in ("0123456789abcdef", None):
+        if prev_source is None:
+            raw.pop("source_id", None)
+        else:
+            raw["source_id"] = prev_source
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        assert backup.main(["--db", str(db), "--backup-dir", str(blocker / "d")]) == 1
+        st = _status(db)
+        assert (st["local_ok_at"], st["local_file"], st["local_size"]) == (None, None, None)
+        assert st["source_id"] == backup.source_id(db)
+
+
+def test_status_written_next_to_resolved_db(live_db, tmp_path):
+    """LEDGER_DB 是符號連結：狀態檔寫在連結指向的 DB 所在目錄（跟 source_id 同一個基準）。"""
+    db, _conn = live_db
+    links = tmp_path / "links"
+    links.mkdir()
+    link = links / "ledger.db"
+    link.symlink_to(db)
+    assert backup.main(["--db", str(link), "--backup-dir", str(tmp_path / "daily")]) == 0
+    assert not (links / backup.STATUS_FILE).exists()
+    st = _status(db)
+    assert st["exit"] == 0 and st["source_id"] == backup.source_id(db) == backup.source_id(link)
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, RuntimeError])
+def test_status_mirror_interrupted_not_recorded_as_ok(img_db, tmp_path, monkeypatch, exc):
+    db, _conn, _images = img_db
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+
+    def boom(*a, **k):
+        raise exc("stop")
+
+    monkeypatch.setattr(backup, "mirror", boom)
+    with pytest.raises(exc):
+        _run(db, tmp_path, mirror)
+    st = _status(db)
+    assert (st["exit"], st["mirror"], st["error"]) == (2, "failed", "mirror_interrupted")
+    assert st["local_ok_at"] is not None and st["local_file"]      # 本機備份成功照記
+    assert _readable_by_admin(st)["mirror"] == "failed"
+
+
+def test_setting_empty_env_file_reads_no_dotenv(tmp_path, monkeypatch):
+    """ENV_FILE 設成空字串 → 不讀 .env（同 app 的 Settings.load），不會退回專案的 .env。"""
+    dotenv = tmp_path / "x.env"
+    dotenv.write_text("BACKUP_TEST_KEY=from-file\n", encoding="utf-8")
+    monkeypatch.delenv("BACKUP_TEST_KEY", raising=False)
+    monkeypatch.setenv("ENV_FILE", str(dotenv))
+    assert backup.setting("BACKUP_TEST_KEY") == "from-file"
+    monkeypatch.setenv("ENV_FILE", "")
+    assert backup.setting("BACKUP_TEST_KEY") == ""

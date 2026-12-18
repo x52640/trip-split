@@ -79,12 +79,12 @@ def test_migration_from_v10_keeps_data(tmp_path: Path):
     conn.execute("INSERT INTO members (group_id, line_user_id, display_name, nickname, registered, active) "
                  "VALUES ('Cold', 'U1', 'd', 'Remus', 1, 1)")
     conn.close()
-    assert migrate(path) == 19
+    assert migrate(path) == 20
     with connect(path) as c:
         assert tuple(c.execute("SELECT fx_rate, roster_ready FROM groups").fetchone()) == ("7.5", 1)
         assert c.execute("SELECT nickname FROM members").fetchone()[0] == "Remus"
         assert c.execute("SELECT COUNT(*) FROM group_settings").fetchone()[0] == 0
-    assert migrate(path) == 19                                         # 重跑不動
+    assert migrate(path) == 20                                         # 重跑不動
 
 
 def test_bootstrap_seeds_from_env_and_is_idempotent(tmp_path: Path):

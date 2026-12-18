@@ -5,6 +5,7 @@
 以及同一個 LIFF app 子路徑的擁有者後台與群組管理者邀請頁：GET /liff/ledger/admin、/liff/ledger/invite、
 /liff/admin.js、/liff/invite.js，POST /liff/api/admin、/liff/api/invite（hosts.py；2026-12-16）。
 說明網頁一律開：GET /help、/help.js（公開靜態手冊，不含帳務或個人資料；help_page.py；2026-12-16）。
+健康檢查 GET /healthz：固定回 {"ok":true}（no-store，不查 DB；擁有者後台規格 §5.6）。
 其他路徑與方法一律 404。
 
 啟動：uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8790
@@ -28,17 +29,19 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import group_conf, hosts, ledger_web, liff
+from . import admin_usage, group_conf, hosts, ledger, ledger_web, liff, system_status
 from .config import Settings
-from .db import Database, migrate, utc_iso
+from .db import Database, finish_job, migrate, utc_iso
 from .extractor import Extractor
 from .extractor.claude_cli import ClaudeCliExtractor
 from .line_client import LineClient
 from .notify import Notifier
+from .usage import AlertConfig, UsageRecorder
 from .fx_rates import FxClient
 from .worker import Worker, deadline_for, event_type_of
 
 log = logging.getLogger(__name__)
+NOTIFY_WAIT_SEC = 3          # 關機時等 Telegram 通知最多幾秒
 
 
 def verify_signature(secret: str, body: bytes, signature: str | None) -> bool:
@@ -85,8 +88,9 @@ def setup_payload(ev: dict) -> dict:
 
 
 def persist_events(db: Database, settings: Settings, events: list[dict]) -> int:
-    """已啟用群組的事件以 webhookEventId 寫入 event_jobs（一個短交易）。回傳新增筆數。
-    未啟用群組只收 setup_event()，而且只存 setup_payload()（不存訊息內容）；其他丟棄，只記 groupId、不記內容。"""
+    """已啟用群組的事件以 webhookEventId 寫入 event_jobs（一個短交易）。回傳新增（排隊）筆數。
+    未啟用群組只收 setup_event()，而且只存 setup_payload()（不存訊息內容）；啟用過的群組的 memberLeft
+    在這個交易裡直接生效（_left_while_disabled）；其他丟棄，只記 groupId、不記內容。"""
     received = datetime.now(UTC)
     now = utc_iso(received)
     deadline = deadline_for(received, settings.command_budget_sec)
@@ -107,16 +111,18 @@ def persist_events(db: Database, settings: Settings, events: list[dict]) -> int:
         event_at = utc_iso(datetime.fromtimestamp(ts / 1000, UTC)) if isinstance(ts, int) else now
         setup = setup_event(settings, ev)
         rows.append((eid, gid, event_type_of(ev), json.dumps(ev, ensure_ascii=False), event_at,
-                     json.dumps(setup_payload(ev), ensure_ascii=False) if setup else None))
+                     json.dumps(setup_payload(ev), ensure_ascii=False) if setup else None, ev))
     if not rows:
         return 0
     inserted = 0
     with db.write() as conn:
         enabled: dict[str, bool] = {}
-        for eid, gid, etype, payload, event_at, setup in rows:
+        for eid, gid, etype, payload, event_at, setup, ev in rows:
             if gid not in enabled:
                 enabled[gid] = group_conf.is_enabled(conn, gid)
             if not enabled[gid]:
+                if etype == "memberLeft" and _left_while_disabled(conn, ev, eid, gid, event_at, now):
+                    continue
                 if setup is None:
                     # 只記 groupId 供管理員設定，不記訊息內容
                     log.warning("未啟用群組 groupId=%s", gid)
@@ -135,33 +141,73 @@ def persist_events(db: Database, settings: Settings, events: list[dict]) -> int:
     return inserted
 
 
+def left_payload(ev: dict) -> dict:
+    """停用期間的 memberLeft 只存：類型、事件 id、時間、群組、離開者 userId（不存其他內容）。"""
+    source = ev.get("source") or {}
+    ids = [m["userId"] for m in (ev.get("left") or {}).get("members") or []
+           if isinstance(m, dict) and isinstance(m.get("userId"), str) and m["userId"]]
+    return {"type": "memberLeft", "webhookEventId": ev.get("webhookEventId"), "timestamp": ev.get("timestamp"),
+            "source": {"type": "group", "groupId": source.get("groupId")},
+            "left": {"members": [{"type": "user", "userId": u} for u in ids]}}
+
+
+def _left_while_disabled(conn, ev: dict, eid: str, gid: str, event_at: str, now: str) -> bool:
+    """未啟用但啟用過（enabled_at 不是 NULL）的群組收到 memberLeft（擁有者後台規格 §5.4）：
+    直接寫一列已結束的 event_jobs（completed／skipped、沒有時限，不用等 worker、不會過期），
+    只有這列真的插進去（webhookEventId 去重）才在同一個交易裡把離開的人標 inactive——LINE 重送同一個事件
+    （例如恢復後管理員已把人重新啟用）不會再停用一次。回傳 True＝已處理；從沒啟用過的群組 → False（照舊丟掉）。"""
+    row = conn.execute("SELECT enabled_at FROM group_settings WHERE group_id=?", (gid,)).fetchone()
+    if row is None or row["enabled_at"] is None:
+        return False
+    payload = left_payload(ev)
+    conn.execute("INSERT OR IGNORE INTO groups (group_id, created_at) VALUES (?, ?)", (gid, now))
+    took = conn.execute(
+        "INSERT OR IGNORE INTO event_jobs (webhook_event_id, group_id, event_type, payload_json, event_at, "
+        "first_received_at, deadline_at, state, reply_status, updated_at) "
+        "VALUES (?,?,'memberLeft',?,?,?,NULL,'completed','skipped',?)",
+        (eid, gid, json.dumps(payload, ensure_ascii=False), event_at, now, now)).rowcount
+    if took == 1:
+        left = [m["userId"] for m in payload["left"]["members"]]
+        ledger.mark_members_left(conn, gid, left)
+        # 停用前排進佇列、還沒處理的同一人事件（例如登記）作廢：恢復後才被處理會把已離開的人又標回 active
+        # 處理中的照跑完（擁有者裁決 Q6），只作廢還在排隊的；走 finish_job 清掉 reply token、不留訊息原文
+        for uid in left:
+            for (queued,) in conn.execute(
+                    "SELECT webhook_event_id FROM event_jobs WHERE group_id=? AND state='queued' "
+                    "AND json_extract(payload_json, '$.source.userId')=?", (gid, uid)).fetchall():
+                finish_job(conn, queued, "expired", "skipped", "member_left", ignored=True)
+    return True
+
+
 def build_extractor(settings: Settings, db: Database | None = None) -> Extractor | None:
     """CLAUDE_BIN 加上權杖檔或 API 金鑰檔才啟用讀圖；否則圖片／智慧解析指令回覆「尚未設定」。
     - 權杖檔有設：走訂閱；ANTHROPIC_API_KEY_FILE 也有設 ⇒ 額度快用完時改用 API
       （狀態存 db 的 llm_route，切換時 Telegram 通知）。
-    - 只有 API 金鑰檔（沒權杖檔）：只用 API 模式，每次都走 API、不選路、不碰 llm_route。"""
+    - 只有 API 金鑰檔（沒權杖檔）：只用 API 模式，每次都走 API、不選路、不碰 llm_route。
+    三種模式都接同一個用量記錄（llm_usage＋暴增通知）；Telegram 有設就建 Notifier（不再只在設 API 金鑰檔時）。"""
     if not settings.claude_bin or not (settings.claude_token_file or settings.anthropic_api_key_file):
         log.warning("未設定 CLAUDE_BIN，或 CLAUDE_CODE_OAUTH_TOKEN_FILE 與 ANTHROPIC_API_KEY_FILE 都沒設：讀圖功能停用")
         return None
-    notifier = None
-    if settings.anthropic_api_key_file:
-        notifier = Notifier(settings.telegram_bot_token_file, settings.telegram_chat_id, settings.tz_display)
-        if not (settings.telegram_bot_token_file and settings.telegram_chat_id):
-            log.warning("未設定 TELEGRAM_BOT_TOKEN_FILE／TELEGRAM_CHAT_ID：額度切換／API 失敗通知只寫 log")
+    db = db or Database(settings.db_path)
+    notifier = Notifier(settings.telegram_bot_token_file, settings.telegram_chat_id, settings.tz_display)
+    if not notifier.enabled:
+        log.warning("未設定 TELEGRAM_BOT_TOKEN_FILE／TELEGRAM_CHAT_ID：額度切換、API 失敗、用量偏高通知只寫 log")
+    recorder = UsageRecorder(db, AlertConfig.from_settings(settings), notifier)
     if not settings.claude_token_file:
         log.info("沒設 CLAUDE_CODE_OAUTH_TOKEN_FILE：只用 API 模式（ANTHROPIC_API_KEY_FILE）")
         return ClaudeCliExtractor.api_only(settings.claude_bin, settings.anthropic_api_key_file,
                                            settings.claude_model, settings.sandbox_root,
                                            text_model=settings.claude_text_model or settings.claude_model,
-                                           notifier=notifier)
+                                           notifier=notifier, usage=recorder)
     fallback = {}
     if settings.anthropic_api_key_file:
         fallback = dict(
-            api_key_file=settings.anthropic_api_key_file, db=db or Database(settings.db_path), notifier=notifier,
+            api_key_file=settings.anthropic_api_key_file, db=db,
             thresholds={"five_hour": settings.quota_switch_five_hour, "seven_day": settings.quota_switch_seven_day})
     return ClaudeCliExtractor(settings.claude_bin, settings.claude_token_file,
                               settings.claude_model, settings.sandbox_root,
-                              text_model=settings.claude_text_model or settings.claude_model, **fallback)
+                              text_model=settings.claude_text_model or settings.claude_model,
+                              notifier=notifier, usage=recorder, **fallback)
 
 
 def create_app(
@@ -189,14 +235,23 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        system_status.record_start(db, settings)     # 啟動時間、版本；清掉上一個程序的 worker 心跳
         worker.recover()
         task = asyncio.create_task(worker.run_forever()) if start_worker else None
         try:
             yield
         finally:
+            # 關機順序（擁有者後台規格 §5.1）：取消主迴圈 → 取消並等進行中的背景工作（被取消的模型呼叫
+            # 這時送出 cancelled 用量）→ 等用量寫入最多 3 秒
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+            await worker.shutdown()
+            recorder = getattr(worker.extractor, "usage", None)
+            if isinstance(recorder, UsageRecorder):
+                await recorder.drain()
+                # 用量偏高通知已記成「發過」（usage_alerts），關機前給它送出的時間，否則當天就不會再通知
+                await recorder.notifier.wait_sent(NOTIFY_WAIT_SEC)
             await line.aclose()
             await fx.aclose()
             if hasattr(liff_verifier, "aclose"):
@@ -232,6 +287,11 @@ def create_app(
         if inserted:
             worker.notify()
         return Response(status_code=200)
+
+    @app.get("/healthz")
+    async def healthz() -> Response:
+        # 健康檢查程式用（擁有者後台規格 §5.6）：外網也打得到，只回「服務活著」；不查 DB、不帶任何內部資料
+        return JSONResponse({"ok": True}, headers=NO_STORE)
 
     _liff_routes(app, settings, db, liff_verifier, line)
     _ledger_routes(app, settings, db, liff_verifier, ledger_dev)
@@ -513,7 +573,8 @@ def _ledger_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev
         return Response(data, media_type=mime, headers={**RECEIPT_HEADERS, "Content-Disposition": "inline"})
 
 
-ADMIN_ACTIONS = {"list", "approve", "reject", "revoke", "restore", "invite", "invite_cancel", "set_limit"}
+ADMIN_ACTIONS = {"list", "approve", "reject", "revoke", "restore", "invite", "invite_cancel", "set_limit",
+                 "group_suspend", "group_resume"}
 _REQ_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 
 
@@ -543,6 +604,14 @@ def _pos_int(value) -> int | None:
         return None
     n = int(value)
     return n if 0 < n < 10**9 else None
+
+
+def _safe(what: str, fn):
+    try:
+        return fn()
+    except Exception:   # noqa: BLE001 — 後台的用量／狀態區壞掉不影響管理者區
+        log.warning("後台%s讀取失敗", what, exc_info=True)
+        return None
 
 
 def _host_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev: bool, line) -> None:
@@ -588,31 +657,57 @@ def _host_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev: 
         return script("invite.js")
 
     def run_admin(action: str, data: dict, uid: str) -> dict:
-        with db.write() as conn:
-            msg, ok, invite = None, True, None
-            if action in ("approve", "reject", "revoke", "restore", "invite_cancel"):
-                target = _pos_int(data.get("id"))
-                if target is None:
-                    return {"_status": 400, "error": "格式不對"}
-                fn = {"approve": hosts.approve_request, "reject": hosts.reject_request, "revoke": hosts.revoke_host,
-                      "restore": hosts.restore_host, "invite_cancel": hosts.cancel_invite}[action]
-                msg = fn(conn, target, uid)
-            elif action == "invite":
-                note, req = data.get("note") or "", data.get("req")
-                if not isinstance(note, str) or len(note) > 100 or not (isinstance(req, str) and _REQ_RE.fullmatch(req)):
-                    return {"_status": 400, "error": "格式不對"}
-                limit = hosts.valid_max_groups(data.get("max_groups", hosts.DEFAULT_MAX_GROUPS))
-                if limit is None:
-                    return {"_status": 400, "error": "群組數上限要是 1–10 的整數"}
-                invite, msg = hosts.create_invite(conn, settings, uid, note, req, max_groups=limit)
-                ok = invite is not None
-            elif action == "set_limit":
-                target, limit = _pos_int(data.get("id")), hosts.valid_max_groups(data.get("max_groups"))
-                if target is None or limit is None:
-                    return {"_status": 400, "error": "群組數上限要是 1–10 的整數"}
-                ok, msg = hosts.set_max_groups(conn, target, limit, uid)
+        """變更在 db.write()（list 不開寫入交易）；提交後用唯讀 snapshot 讀整份資料（擁有者後台規格 §5.5）。"""
+        msg, ok, invite = None, True, None
+        if action != "list":
+            with db.write() as conn:
+                out = _admin_change(conn, action, data, uid)
+            if "_status" in out:
+                return out
+            msg, ok, invite = out["message"], out["ok"], out["invite"]
+        return {**admin_view(), "ok": ok, "message": msg, "invite": invite}
+
+    def _admin_change(conn, action: str, data: dict, uid: str) -> dict:
+        msg, ok, invite = None, True, None
+        if action in ("approve", "reject", "revoke", "restore", "invite_cancel"):
+            target = _pos_int(data.get("id"))
+            if target is None:
+                return {"_status": 400, "error": "格式不對"}
+            fn = {"approve": hosts.approve_request, "reject": hosts.reject_request, "revoke": hosts.revoke_host,
+                  "restore": hosts.restore_host, "invite_cancel": hosts.cancel_invite}[action]
+            msg = fn(conn, target, uid)
+        elif action == "invite":
+            note, req = data.get("note") or "", data.get("req")
+            if not isinstance(note, str) or len(note) > 100 or not (isinstance(req, str) and _REQ_RE.fullmatch(req)):
+                return {"_status": 400, "error": "格式不對"}
+            limit = hosts.valid_max_groups(data.get("max_groups", hosts.DEFAULT_MAX_GROUPS))
+            if limit is None:
+                return {"_status": 400, "error": "群組數上限要是 1–10 的整數"}
+            invite, msg = hosts.create_invite(conn, settings, uid, note, req, max_groups=limit)
+            ok = invite is not None
+        elif action == "set_limit":
+            target, limit = _pos_int(data.get("id")), hosts.valid_max_groups(data.get("max_groups"))
+            if target is None or limit is None:
+                return {"_status": 400, "error": "群組數上限要是 1–10 的整數"}
+            ok, msg = hosts.set_max_groups(conn, target, limit, uid)
+        elif action in ("group_suspend", "group_resume"):
+            ref = data.get("gid")
+            if not (isinstance(ref, str) and hosts.GROUP_REF_RE.fullmatch(ref)):
+                return {"_status": 400, "error": "格式不對"}
+            fn = hosts.suspend_group if action == "group_suspend" else hosts.resume_group
+            ok, msg = fn(conn, settings, ref, uid)
+        return {"ok": ok, "message": msg, "invite": invite}
+
+    def admin_view() -> dict:
+        """整份後台資料：hosts.admin_data、用量、系統狀態（DB 部分）在同一個唯讀交易；檔案類在交易外讀。
+        用量、系統狀態算不出來 → 該欄 null（只寫 log，管理者區照常）。"""
+        now = datetime.now(UTC)
+        with db.snapshot() as conn:
             out = hosts.admin_data(conn, settings)
-        return {**out, "ok": ok, "message": msg, "invite": invite}
+            out["usage"] = _safe("用量", lambda: admin_usage.build(conn, settings, now))
+            system = _safe("系統狀態", lambda: system_status.db_part(conn, settings, now))
+        out["system"] = _safe("系統狀態", lambda: system_status.finish(system, settings, now)) if system else None
+        return out
 
     @app.post("/liff/api/admin")
     async def admin_api(request: Request) -> Response:

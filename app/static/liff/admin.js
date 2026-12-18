@@ -2,9 +2,12 @@
  * - 每個 API 呼叫都帶 LIFF ID token；後端驗身分＋必須是擁有者（ADMIN_USER_IDS），否則 401／403。
  * - 只在打開與按「重新整理」或按鈕時打 API；不輪詢、不寫瀏覽器儲存。
  * - 資料一律用 textContent 放進畫面（不用 innerHTML）：名字、群組名稱都是別人取的。
- * - 會改變東西的按鈕：撤銷、拒絕、作廢要按兩次（第一次變紅、寫後果），核准按一次（重送也不會重複）。
+ * - 會改變東西的按鈕：撤銷、拒絕、作廢、暫停群組要按兩次（第一次變紅、寫後果），核准、恢復按一次（重送也不會重複）。
  * - 群組數上限（1–10）：產生邀請時選、每位群組管理者可個別改；調低不停用既有群組。
- * 純函式（fmtTime、groupSummary、revokeWarning、limitLine、overLimitNote）匯出給 tests 用 node 測。 */
+ * - 最上方系統狀態列（綠／黃／紅＋一句話，點開看明細）、〔📊 用量〕區（彙總、依群組／依人、暫停／恢復群組）；
+ *   網址帶 ?view=system（擁有者私人選單〔📊 狀態〕）→ 第一次載入後捲到系統狀態並展開。
+ *   擁有者後台規格 §5.2、§5.4、§5.5、§5.7。
+ * 純函式（fmtTime、groupSummary、revokeWarning、limitLine、overLimitNote、用量／系統狀態的格式化）匯出給 tests 用 node 測。 */
 "use strict";
 
 function pad(n) { return (n < 10 ? "0" : "") + n; }
@@ -17,8 +20,9 @@ function fmtTime(iso) {
 
 function groupSummary(groups) {
   if (!groups || !groups.length) return "還沒啟用任何群組";
-  const on = groups.filter((g) => g.enabled).map((g) => g.name);
-  const off = groups.filter((g) => !g.enabled).map((g) => g.name);
+  const label = (g) => g.name + (g.suspended ? "（⏸ 擁有者暫停）" : "");
+  const on = groups.filter((g) => g.enabled).map(label);
+  const off = groups.filter((g) => !g.enabled).map(label);
   return [on.length ? "啟用中：" + on.join("、") : "", off.length ? "已停用：" + off.join("、") : ""]
     .filter(Boolean).join("；");
 }
@@ -41,13 +45,161 @@ function overLimitNote(host) {
     " 個才能再啟用新群組。";
 }
 
-if (typeof module !== "undefined") module.exports = { fmtTime, groupSummary, revokeWarning, limitLine, overLimitNote };
+// ---- 用量（§5.2）----
+
+function num(n) { return Number(n || 0).toLocaleString("en-US"); }
+
+// 金額：美金兩位小數、台幣整數（台幣＝美金 × usd_twd）；都是估算
+function fmtUsd(usd) { return "$" + Number(usd || 0).toFixed(2); }
+function fmtTwd(usd, rate) { return "NT$" + Math.round(Number(usd || 0) * Number(rate || 0)).toLocaleString("en-US"); }
+function money(usd, rate) { return fmtUsd(usd) + "／" + fmtTwd(usd, rate); }
+
+function breakdown(n) {
+  return "讀圖 " + num(n.image) + "・文字 " + num(n.text) + "・換匯 " + num(n.fx);
+}
+
+// 某期間有沒算到金額／token 的呼叫 → 「另有 N 次沒有金額；另有 M 次沒有 token 數」
+function missingNote(n) {
+  if (!n) return "";
+  return [n.cost_missing > 0 ? "另有 " + num(n.cost_missing) + " 次沒有金額" : "",
+          n.tokens_missing > 0 ? "另有 " + num(n.tokens_missing) + " 次沒有 token 數" : ""].filter(Boolean).join("；");
+}
+
+// 群組列／依人列的一行數字：今天 N 次・7 天 N 次・累計 N 次（約 $x／NT$y）
+function usageLine(u, rate) {
+  return "今天 " + num(u.today.calls) + " 次・7 天 " + num(u.week.calls) + " 次・累計 " + num(u.total.calls) +
+    " 次（約 " + money(u.total.cost_usd, rate) + "）";
+}
+
+// 點開後每個期間兩行：「今天 12 次・約 $0.12／NT$4」＋「讀圖…・token…・cache 讀取…」
+function periodHead(label, n, rate) { return label + " " + num(n.calls) + " 次・約 " + money(n.cost_usd, rate); }
+function periodSub(n) { return breakdown(n) + "・token " + num(n.tokens) + "・cache 讀取 " + num(n.cache_read); }
+
+function openerText(o) {
+  if (!o) return "";
+  return o.name + (o.note ? "（" + o.note + "）" : "");
+}
+
+// 依人：用 gids 對回群組列（保留 groups 的排序）
+function personGroups(person, groups) {
+  const want = new Set(person.gids || []);
+  return (groups || []).filter((g) => want.has(g.gid));
+}
+
+function personKey(p) { return p.host_id != null ? "h" + p.host_id : p.status; }
+
+function showUnassigned(u) { return !!(u && u.total && u.total.calls > 0); }
+
+// 暫停的後果（照 hosts.suspend_group／resume_group 的實際規則）
+function suspendWarning(g) {
+  const st = g.opener ? g.opener.status : "unknown";
+  const owner = st === "owner";
+  return "暫停後「" + g.name + "」的記帳全部停（含網頁帳本），帳本、成員都保留。" +
+    (st === "approved" ? "暫停期間他還能在上限內另開新群組；要整個人停用請用撤銷。" : "") +
+    "之後按〔▶️ 恢復〕：暫停前有在記帳" + (owner ? "" : "、管理者沒被撤銷") + "、機器人還在群組 → 直接開回來；" +
+    "否則只解除暫停、不開" + (owner ? "（機器人被踢要重新邀請）" : "（被撤銷的要先重新核准他，機器人被踢要朋友重新邀請）") + "。";
+}
+
+// ---- 系統狀態（§5.5）----
+
+function fmtUptime(sec) {
+  if (sec == null || !(sec >= 0)) return "不明";
+  const m = Math.floor(sec / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  if (d) return d + " 天 " + (h % 24) + " 小時";
+  if (h) return h + " 小時 " + (m % 60) + " 分";
+  return m ? m + " 分鐘" : "不到 1 分鐘";
+}
+
+function fmtBytes(n) {
+  if (n == null || !(n >= 0)) return "不明";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let x = n, i = 0;
+  while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; }
+  return (i ? x.toFixed(x < 10 ? 1 : 0) : String(x)) + " " + units[i];
+}
+
+function issueText(code, s) {
+  switch (code) {
+    case "stuck_events": return "有 " + s.stuck_events.count + " 件訊息卡住超過 10 分鐘";
+    case "worker_stale": return "背景處理（worker）超過 2 分鐘沒動靜";
+    case "health_check_stale": return s.health_check_at ? "健康檢查程式超過 15 分鐘沒跑" : "健康檢查程式還沒跑過";
+    case "backup_unreadable": return "讀不到備份狀態";
+    case "backup_stale": return "超過 26 小時沒有成功備份";
+    case "backup_mirror": return "上次備份的鏡像（第二份）失敗或有警告";
+    case "backup_failed": return "上次備份失敗";
+    case "failed_events": return "近 24 小時有 " + s.failed_24h.count + " 件訊息處理失敗";
+    default: return code;
+  }
+}
+
+function statusLine(s) {
+  if (!s) return "讀不到系統狀態";
+  if (s.level === "green" || !(s.issues || []).length) return "系統正常";
+  return s.issues.map((c) => issueText(c, s)).join("；");
+}
+
+const BACKUP_RESULT = { ok: "成功", local_failed: "本機備份失敗", mirror_warn: "本機成功" };
+const MIRROR = { off: "沒設定", ok: "正常", failed: "失敗", warn: "有警告" };
+
+function backupText(b) {
+  if (!b || !b.readable) return "讀不到備份狀態";
+  const parts = ["最後本機成功 " + (b.local_ok_at ? fmtTime(b.local_ok_at) : "（沒有紀錄）"),
+                 "最後一次 " + fmtTime(b.attempt_at) + "：" + (BACKUP_RESULT[b.result] || "不明")];
+  if (b.mirror) parts.push("鏡像" + (MIRROR[b.mirror] || b.mirror));
+  if (b.error) parts.push("原因 " + b.error);
+  return parts.join("；");
+}
+
+function llmText(m) {
+  if (!m) return "不明";
+  if (m.mode === "off") return "讀圖停用";
+  if (m.mode === "subscription") return "只用訂閱";
+  if (m.mode === "api") return "只用 API";
+  const r = m.route;
+  if (!r || r.mode !== "api") return "訂閱＋API 自動切換（目前用訂閱）";
+  return "自動切換中：目前改用 API" + (r.retry_at ? "，" + fmtTime(r.retry_at) + " 試著換回訂閱" : "");
+}
+
+function systemRows(s) {
+  const st = s.stuck_events, f = s.failed_24h;
+  return [
+    ["啟動", s.started_at ? fmtTime(s.started_at) + "（已運作 " + fmtUptime(s.uptime_sec) + "）" : "不明"],
+    ["版本", s.version || "（沒設定）"],
+    ["worker 最後心跳", s.worker_heartbeat_at ? fmtTime(s.worker_heartbeat_at) : "還沒有"],
+    ["最後備份", backupText(s.last_backup)],
+    ["卡住的訊息", st.count ? st.count + " 件（最舊 " + fmtTime(st.oldest_at) + "，" + (st.oldest_type || "不明") + "）" : "沒有"],
+    ["近 24 小時失敗", f.count ? f.count + " 件：" + f.by_code.map((c) => c.code + " ×" + c.count).join("、") : "沒有"],
+    ["模型路由", llmText(s.llm_mode)],
+    ["資料庫大小", fmtBytes(s.db_size)],
+    ["磁碟剩餘", fmtBytes(s.disk_free)],
+    ["健康檢查最後執行", s.health_check_at ? fmtTime(s.health_check_at) : "還沒跑過"],
+  ];
+}
+
+// 網址帶 view=system：直接在 query，或 LIFF 轉頁前的 liff.state=/admin?view=system
+function wantsSystemView(search) {
+  const q = new URLSearchParams(search || "");
+  if (q.get("view") === "system") return true;
+  const st = q.get("liff.state") || "";
+  const i = st.indexOf("?");
+  return i >= 0 && new URLSearchParams(st.slice(i + 1)).get("view") === "system";
+}
+
+if (typeof module !== "undefined") module.exports = {
+  fmtTime, groupSummary, revokeWarning, limitLine, overLimitNote,
+  fmtUsd, fmtTwd, money, breakdown, missingNote, usageLine, periodHead, periodSub, openerText, personGroups,
+  personKey, showUnassigned, suspendWarning, fmtUptime, fmtBytes, issueText, statusLine, backupText, llmText,
+  systemRows, wantsSystemView };
 
 if (typeof document !== "undefined") (function () {
   const $ = (id) => document.getElementById(id);
   const DEV = document.body.dataset.dev === "1";
   let idToken = null;
   let busy = false;
+  let usageMode = "group";          // 〔依群組｜依人〕
+  let lastUsage = null;
+  const openKeys = new Set();       // 點開中的明細（重新整理、按鈕操作後保持展開；只在記憶體）
+  let rowMsg = null;                // 群組列上一次暫停／恢復的結果 {gid, text, err}：顯示在那一列（手機看不到最上面的 banner）
 
   function el(tag, props, ...kids) {
     const n = document.createElement(tag);
@@ -118,9 +270,115 @@ if (typeof document !== "undefined") (function () {
     return s;
   }
 
+  // 可點開的列：<details>；記住開關狀態，重畫後照舊
+  function fold(key, head, body, cls) {
+    const d = el("details", { cls: cls || null }, el("summary", {}, head), body);
+    if (openKeys.has(key)) d.open = true;
+    d.addEventListener("toggle", () => { if (d.open) openKeys.add(key); else openKeys.delete(key); });
+    return d;
+  }
+
+  // ---- 系統狀態列 ----
+  function renderSystem(s) {
+    const box = $("system");
+    box.replaceChildren();
+    const head = el("div", { cls: "sysline" }, el("span", { cls: "dot " + (s ? s.level : "unknown") }),
+                    el("span", { text: statusLine(s) }));
+    if (!s) { box.append(head); return; }
+    const rows = systemRows(s).map(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]).flat();
+    box.append(fold("sys", head, el("dl", { cls: "kv" }, rows)));
+  }
+
+  // ---- 用量 ----
+  function periodBlock(label, n, rate) {
+    const miss = missingNote(n);
+    return el("div", { cls: "period" }, el("div", { text: periodHead(label, n, rate) }),
+              el("div", { cls: "sub", text: periodSub(n) }), miss ? el("div", { cls: "warn", text: miss }) : null);
+  }
+
+  function periods(u, rate) {
+    return [periodBlock("今天", u.today, rate), periodBlock("近 7 天", u.week, rate), periodBlock("累計", u.total, rate),
+            el("div", { cls: "sub", text: "最後使用：" + (u.last_used_at ? fmtTime(u.last_used_at) : "還沒用過") })];
+  }
+
+  function openerTag(o) {
+    return o && o.status === "revoked" ? el("span", { cls: "tag off", text: "已撤銷" }) : null;
+  }
+
+  function groupRow(g, rate) {
+    const head = [
+      el("div", { cls: "name" }, g.name,
+        g.suspended ? el("span", { cls: "tag off", text: "⏸ 擁有者暫停" }) :
+          !g.enabled ? el("span", { cls: "tag", text: "未啟用" }) : null),
+      el("div", { cls: "sub" }, "開的人：" + openerText(g.opener), openerTag(g.opener)),
+      el("div", { cls: "nums", text: usageLine(g, rate) })];
+    let actions;
+    if (g.suspended) {
+      actions = [el("div", { cls: "actions" }, el("button", { type: "button", text: "▶️ 恢復",
+        onclick: () => act("group_resume", { gid: g.gid }, g.gid) }))];
+    } else {
+      const [b, w] = twoStep("⏸ 暫停", "確定暫停？", suspendWarning(g), () => act("group_suspend", { gid: g.gid }, g.gid));
+      actions = [el("div", { cls: "actions" }, b), w];
+    }
+    if (rowMsg && rowMsg.gid === g.gid && rowMsg.text) {
+      actions.push(el("div", { cls: "rowmsg" + (rowMsg.err ? " err" : ""), text: rowMsg.text }));
+    }
+    return fold("g:" + g.gid, head, el("div", { cls: "more" }, periods(g, rate), actions), "row");
+  }
+
+  function personRow(p, groups, rate) {
+    const head = [
+      el("div", { cls: "name" }, openerText(p), openerTag(p)),
+      el("div", { cls: "sub", text: p.group_count + " 個群組" }),
+      el("div", { cls: "nums", text: usageLine(p, rate) })];
+    const mine = personGroups(p, groups);
+    return fold("p:" + personKey(p), head,
+                el("div", { cls: "more nested" }, mine.length ? mine.map((g) => groupRow(g, rate)) :
+                  el("div", { cls: "empty", text: "沒有群組" })), "row");
+  }
+
+  function unassignedRow(u, rate) {
+    return fold("unassigned", [el("div", { cls: "name", text: "其他（腳本等）" }),
+                               el("div", { cls: "nums", text: usageLine(u, rate) })],
+                el("div", { cls: "more" }, periods(u, rate)), "row");
+  }
+
+  function renderUsage(u) {
+    lastUsage = u;
+    const box = $("usage");
+    box.replaceChildren();
+    if (!u) { box.append(el("div", { cls: "empty", text: "讀不到用量" })); return; }
+    const rate = u.usd_twd, S = u.summary;
+    const tiles = [["今天", S.today], ["昨天", S.yesterday], ["近 7 天", S.week], ["累計", S.total]].map(([label, n]) => {
+      const miss = missingNote(n);
+      return el("div", { cls: "tile" }, el("div", { cls: "sub", text: label }),
+        el("div", { cls: "big", text: num(n.calls) + " 次" }), el("div", { cls: "sub", text: breakdown(n) }),
+        el("div", { cls: "money", text: "約 " + money(n.cost_usd, rate) }), miss ? el("div", { cls: "warn", text: miss }) : null);
+    });
+    const seg = el("div", { cls: "seg" }, [["group", "依群組"], ["person", "依人"]].map(([m, label]) =>
+      el("button", { type: "button", cls: usageMode === m ? "on" : null, text: label,
+                     onclick: () => { usageMode = m; renderUsage(lastUsage); } })));
+    const list = el("div", {});
+    if (usageMode === "group") {
+      if (!u.groups.length) list.append(el("div", { cls: "empty", text: "還沒有任何群組" }));
+      u.groups.forEach((g) => list.append(groupRow(g, rate)));
+    } else {
+      if (!u.by_person.length) list.append(el("div", { cls: "empty", text: "還沒有任何群組" }));
+      u.by_person.forEach((p) => list.append(personRow(p, u.groups, rate)));
+    }
+    if (showUnassigned(u.unassigned)) list.append(unassignedRow(u.unassigned, rate));
+    box.append(el("div", { cls: "tiles" }, tiles),
+      el("div", { cls: "sub", style: "margin-top:8px",
+                  text: "啟用中群組 " + S.active_groups + " 個・近 7 天有用量的群組 " + S.used_groups_week + " 個" }),
+      el("div", { cls: "sub", text: "金額是估算；台幣用 1 USD = " + rate + " TWD 換算・資料時間 " + fmtTime(u.as_of) }),
+      seg, list);
+  }
+
   function render(d) {
     $("content").hidden = false;
     status("");
+    renderSystem(d.system);
+    renderUsage(d.usage);
     const lim = d.limits;
     const mg = $("maxGroups");
     if (!mg.options.length) {             // 第一次載入：放 1–10、預設 3；之後保留擁有者選的值
@@ -205,10 +463,13 @@ if (typeof document !== "undefined") (function () {
     return null;
   }
 
-  async function act(action, extra) {
+  // gid：從群組列按的（暫停／恢復）→ 結果也顯示在那一列；失敗（連不上等）就捲到最上面的訊息
+  async function act(action, extra, gid) {
+    rowMsg = null;
     const d = await call(action, extra);
-    if (!d) return;
+    if (!d) { if (gid) $("banner").scrollIntoView({ block: "center" }); return; }
     banner(d.message || "", d.ok === false);
+    if (gid) rowMsg = { gid, text: d.message || "", err: d.ok === false };
     render(d);
     return d;
   }
@@ -238,7 +499,9 @@ if (typeof document !== "undefined") (function () {
     }
     $("refresh").addEventListener("click", () => act("list"));
     $("newInvite").addEventListener("click", newInvite);
-    await act("list");
+    const sys = wantsSystemView(location.search);      // 私人選單〔📊 狀態〕：載入後捲到系統狀態並展開
+    if (sys) openKeys.add("sys");
+    if (await act("list") && sys) $("systemCard").scrollIntoView({ block: "start" });
   }
   main();
 })();

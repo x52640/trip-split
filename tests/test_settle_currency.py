@@ -69,7 +69,7 @@ def test_migration_v15_sets_existing_groups_to_twd(tmp_path: Path):
     conn.execute("INSERT INTO groups (group_id, created_at) VALUES ('Cold', 'x')")
     conn.execute("INSERT INTO group_settings (group_id, enabled, settle_mentions, updated_at) VALUES ('Cold', 1, 0, 'x')")
     conn.close()
-    assert migrate(path) == len(MIGRATIONS) == 19
+    assert migrate(path) == len(MIGRATIONS) == 20
     with connect(path) as c:
         assert c.execute("SELECT settle_currency, settle_mentions FROM group_settings").fetchone()[:] == ("TWD", 0)
         assert c.execute("SELECT COUNT(*) FROM fx_live_quotes").fetchone()[0] == 0

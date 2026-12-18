@@ -11,7 +11,7 @@ import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from .. import group_conf
+from .. import group_conf, hosts, system_status, usage
 from ..config import Settings
 from ..context import Ctx, JobClosed, Reply
 from ..db import Database, finish_job, parse_iso, utc_iso
@@ -23,6 +23,9 @@ from .events import (_GROUP_SETTINGS, CLEANUP_INTERVAL_SEC, RETENTION_INTERVAL_S
 
 log = logging.getLogger(__package__)       # 與拆檔前同名（app.worker）
 BOT_NAME_RETRY_SEC = 60                    # 查機器人名字失敗後，隔這麼久的下一個事件再試
+SHUTDOWN_WAIT_SEC = 5                      # 關機時等被取消的背景工作最多幾秒
+GROUP_NAME_REFRESH_SEC = 24 * 3600         # 群組名稱查成功後，隔這麼久的下一個事件再向 LINE 更新（改名）
+GROUP_NAME_RETRY_SEC = 600                 # 查失敗（或群組沒啟用）後，隔這麼久才再試
 
 
 class CoreMixin:
@@ -43,6 +46,9 @@ class CoreMixin:
         self._last_retention: float | None = None
         self._bot_name_task: asyncio.Task | None = None
         self._bot_name_tried = float("-inf")
+        self._heartbeat_at = float("-inf")         # 上次寫 worker 心跳（monotonic；30 秒節流）
+        self._group_name_tried: dict[str, tuple[float, bool]] = {}   # group_id → (上次嘗試 monotonic, 成功?)
+        self._group_name_busy: set[str] = set()                      # 正在背景查名稱的群組
 
     @property
     def settings(self) -> Settings:
@@ -80,6 +86,40 @@ class CoreMixin:
                 self._settings = dataclasses.replace(self._settings, bot_name=name)
         self._bot_name_task = self._spawn(fetch())
 
+    def _kick_group_name(self, group_id: str | None) -> None:
+        """背景向 LINE 查群組名稱、更新 groups.name（擁有者後台顯示用；功能上線前啟用的群組沒有名稱、群組會改名）。
+        節流在記憶體：這個程序沒查過 → 查；上次成功 GROUP_NAME_REFRESH_SEC、失敗 GROUP_NAME_RETRY_SEC 內不再查。
+        只查已啟用群組；不擋事件處理、例外只記 log、網路呼叫不在 DB 交易裡；查不到不覆蓋既有名稱。"""
+        if not group_id or group_id in self._group_name_busy:
+            return
+        now = time.monotonic()
+        last = self._group_name_tried.get(group_id)
+        if last is not None and now - last[0] < (GROUP_NAME_REFRESH_SEC if last[1] else GROUP_NAME_RETRY_SEC):
+            return
+        self._group_name_busy.add(group_id)
+
+        async def refresh() -> None:
+            ok, asked = False, True
+            try:
+                if not await asyncio.to_thread(group_conf.enabled_in, self.db, group_id):
+                    asked = False           # 沒打 LINE 不算一次嘗試：剛啟用的群組下一個事件就能查
+                    return
+                name = await self.line.group_name(group_id)
+                if name:
+                    await asyncio.to_thread(self._save_group_name, group_id, name)
+                    ok = True
+            except Exception:
+                log.exception("更新群組名稱失敗")
+            finally:
+                if asked:
+                    self._group_name_tried[group_id] = (now, ok)
+                self._group_name_busy.discard(group_id)
+        self._spawn(refresh())
+
+    def _save_group_name(self, group_id: str, name: str) -> None:
+        with self.db.write() as conn:
+            hosts.refresh_group_name(conn, group_id, name)
+
     async def run_forever(self, poll_sec: float = 5.0) -> None:
         loop = asyncio.get_running_loop()
         self._kick_bot_name()
@@ -87,6 +127,8 @@ class CoreMixin:
             self._wake.clear()
             try:
                 await self.process_available()
+                if self._heartbeat_due():               # 一輪沒有例外地結束＝有進度（擁有者後台規格 §5.5）
+                    await asyncio.to_thread(self._write_heartbeat)
                 if loop.time() - self._last_cleanup >= CLEANUP_INTERVAL_SEC:
                     self._last_cleanup = loop.time()
                     await asyncio.to_thread(self.cleanup_unlinked_images)
@@ -107,6 +149,17 @@ class CoreMixin:
             await asyncio.gather(*list(self._image_tasks | self._tasks), return_exceptions=True)
             await self.process_available()
 
+    async def shutdown(self, timeout: float = SHUTDOWN_WAIT_SEC) -> None:
+        """關機：取消 LLM 背景工作（_tasks）與圖片 task（_image_tasks）並等它們結束（最多 timeout 秒）。
+        被取消的模型呼叫在這一步經 _run 的 finally 送出 cancelled 用量；事件由下次啟動的 recover() 處理。"""
+        tasks = [t for t in self._tasks | self._image_tasks if not t.done()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            _, left = await asyncio.wait(tasks, timeout=timeout)
+            if left:
+                log.warning("關機：%d 個背景工作 %s 秒內沒結束", len(left), timeout)
+
     async def process_available(self) -> None:
         while (job := await asyncio.to_thread(self._claim_next)) is not None:
             payload = json.loads(job["payload_json"])
@@ -118,16 +171,23 @@ class CoreMixin:
                 await self._run_job(job, payload, self._handle_non_image)
 
     async def _run_job(self, job, payload, handler) -> None:
-        token = None
+        token = group_token = None
         self._kick_bot_name()
+        try:
+            self._kick_group_name(job["group_id"])
+        except Exception:
+            log.exception("排群組名稱更新失敗")
         try:
             gs = await asyncio.to_thread(group_conf.for_group, self.db, self._settings, job["group_id"])
             token = _GROUP_SETTINGS.set(gs)
+            group_token = usage.CURRENT_GROUP.set(job["group_id"])   # 模型用量記在這個群組
             await handler(job, payload)
         except Exception:
             log.exception("事件處理失敗 event=%s", job["webhook_event_id"])
             await self._fail_open(job, payload, "internal_error", "處理失敗，請稍後再試")
         finally:
+            if group_token is not None:
+                usage.CURRENT_GROUP.reset(group_token)
             if token is not None:
                 _GROUP_SETTINGS.reset(token)
 
@@ -148,6 +208,20 @@ class CoreMixin:
             strip_self_mentions(msg.get("text", ""), msg.get("mention"))[0]
         if await asyncio.to_thread(fail) and text and is_command:
             await self._deliver(job, payload, Reply([text]))
+
+    # ---- worker 心跳（app_heartbeat.worker_at；擁有者後台規格 §5.5）----
+
+    def _heartbeat_due(self) -> bool:
+        return time.monotonic() - self._heartbeat_at >= system_status.HEARTBEAT_THROTTLE_SEC
+
+    def _write_heartbeat(self) -> None:
+        """失敗只寫 log（不影響主迴圈）。"""
+        try:
+            with self.db.write() as conn:
+                system_status.touch_worker(conn)
+            self._heartbeat_at = time.monotonic()
+        except Exception:   # noqa: BLE001
+            log.warning("寫入 worker 心跳失敗", exc_info=True)
 
     # ---- 啟動恢復 ----
 
@@ -202,7 +276,12 @@ class CoreMixin:
                     "UPDATE event_jobs SET state='processing', updated_at=? WHERE webhook_event_id=?",
                     (now, row["webhook_event_id"]),
                 )
-                return row
+                beat = self._heartbeat_due()
+                if beat:                                # claim 到事件＝有進度：同一個交易順便更新心跳
+                    system_status.touch_worker(conn, now)
+            if beat:
+                self._heartbeat_at = time.monotonic()
+            return row
 
     _finish_in = staticmethod(finish_job)
 

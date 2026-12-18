@@ -366,6 +366,19 @@ def active_roster(conn: sqlite3.Connection, group_id: str) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def mark_members_left(conn: sqlite3.Connection, group_id: str, user_ids: list[str]) -> int:
+    """成員離開群組（memberLeft）：標 active=0；有變動就撤銷名單確認（SPEC §6.2、§7.1）、ledger_version+1。
+    呼叫端持有交易。worker（啟用中）與 webhook（停用期間；擁有者後台規格 §5.4）共用。回傳變動人數。"""
+    changed = 0
+    for uid in user_ids:
+        changed += conn.execute("UPDATE members SET active=0 WHERE group_id=? AND line_user_id=? AND active=1",
+                                (group_id, uid)).rowcount
+    if changed:
+        conn.execute("UPDATE groups SET roster_ready=0, ledger_version=ledger_version+1 WHERE group_id=?",
+                     (group_id,))
+    return changed
+
+
 def active_ids(conn: sqlite3.Connection, group_id: str) -> set[int]:
     """已登記且啟用的成員 id。len()＝群組人數（卡片要不要精簡用，flex.COMPACT_FROM）；不用設定的預期人數
     （名單還沒到齊時預期人數可能比實際多，卡片長度看的是實際有幾個人）。"""
