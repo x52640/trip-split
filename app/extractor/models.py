@@ -113,7 +113,10 @@ class TextIntent:
     rest_weights: dict[str, int] = field(default_factory=dict)      # rest 的份數 {key: 份數}
     amount_text: str | None = None       # amount 的原文寫法（「1千2」「兩百五」「1.2k」「90*3」）；程式換算後要等於 amount
     understanding: str | None = None     # 模型先寫的理解（只記 log／回歸測試看）
-    raw: dict | None = field(default=None, repr=False, compare=False)   # 模型原始輸出（log／回歸測試用）
+    raw: dict | None = field(default=None, repr=False, compare=False)
+    # 使用者按了程式出的〔✅ 是，記 N〕（存在伺服器端的按鈕題目裡）才是 True；parse_text_intent 永遠不設，
+    # 模型輸出寫什麼都改不了它（intent._amount 數量確認）
+    amount_confirmed: bool = field(default=False, compare=False)   # 模型原始輸出（log／回歸測試用）
 
 
 class Extractor(Protocol):

@@ -688,13 +688,42 @@ def test_without_api_key_file_no_routing(tmp_path, monkeypatch):
 
 
 def test_api_key_only_mode(tmp_path):
-    """公開版：只設 API 金鑰檔（沒有訂閱權杖檔）⇒ 只走 API，不讀權杖、不碰 llm_route。"""
+    """CLAUDE_BIN＋API 金鑰檔、沒權杖檔 ⇒ 只用 API；兩者都沒有 ⇒ 停用；有權杖檔 ⇒ 照舊選路。"""
     from app.main import build_extractor
     base = dict(line_channel_secret="s", line_channel_access_token="t", allowed_group_ids=frozenset(),
-                data_dir=tmp_path / "data", claude_bin="/x/claude")
-    assert build_extractor(Settings(**base)) is None
+                data_dir=tmp_path / "data", claude_bin="/x/claude", claude_model="opus",
+                claude_text_model="sonnet")
     ex = build_extractor(Settings(**base, anthropic_api_key_file=str(tmp_path / "k")))
-    assert ex._api_only and ex.route is None and ex.api_key_file == str(tmp_path / "k")
+    assert ex._api_only and ex.route is None and ex.token_file == ""
+    assert (ex.api_key_file, ex.model, ex.text_model) == (str(tmp_path / "k"), "opus", "sonnet")
+    assert build_extractor(Settings(**base)) is None
+    assert build_extractor(Settings(**{**base, "claude_bin": ""},
+                                    anthropic_api_key_file=str(tmp_path / "k"))) is None
+    db_path = tmp_path / "data" / "ledger.db"
+    migrate(db_path)
+    ex2 = build_extractor(Settings(**base, claude_token_file=str(tmp_path / "tok"),
+                                   anthropic_api_key_file=str(tmp_path / "k")), Database(db_path))
+    assert not ex2._api_only and ex2.route is not None
+
+
+def test_api_key_only_mode_notifies_api_failure(tmp_path, monkeypatch):
+    """只用 API 模式：有設 Telegram ⇒ API 失敗（金鑰檔讀不到）通知擁有者；沒設 ⇒ 只寫 log、照樣丟錯。"""
+    from app.main import build_extractor
+    base = dict(line_channel_secret="s", line_channel_access_token="t", allowed_group_ids=frozenset(),
+                data_dir=tmp_path / "data", claude_bin="/x/claude",
+                anthropic_api_key_file=str(tmp_path / "missing-key"))
+    sent = []
+    monkeypatch.setattr(Notifier, "send", lambda self, text: sent.append((self.token_file, self.chat_id, text)))
+    ex = build_extractor(Settings(**base, telegram_bot_token_file=str(tmp_path / "tg"), telegram_chat_id="42"))
+    assert ex._api_only and (ex.notifier.token_file, ex.notifier.chat_id) == (str(tmp_path / "tg"), "42")
+    with pytest.raises(ExtractorError):
+        asyncio.run(ex.extract_text("x", [], "m1", "2027-01-15", 20))
+    assert sent == [(str(tmp_path / "tg"), "42", msg_api_failed("key"))]
+    monkeypatch.undo()
+    ex = build_extractor(Settings(**base))                          # 沒設 Telegram：真的 Notifier，只寫 log
+    assert ex._api_only and not ex.notifier.token_file
+    with pytest.raises(ExtractorError):
+        asyncio.run(ex.extract_text("x", [], "m1", "2027-01-15", 20))
 
 
 def test_settings_thresholds(tmp_path, monkeypatch):

@@ -553,7 +553,7 @@ def test_quantity_from_model_never_auto_recorded(ready, fake_extractor):
     for text in ("2包車用濕紙巾 大家分", "我吃了 2 碗飯 大家分", "12 月租金 大家分"):
         amount = "12" if text.startswith("12") else "2"
         fake_extractor.text_results = [intent(amount=amount, participants=["m1", "m2", "m3", "m4"])]
-        assert intent_mod.ASK_AMOUNT in ready.send(text)
+        assert intent_mod.ASK_AMOUNT_QTY.format(amount=amount) in ready.send(text)   # 按鈕確認，不直接記
         assert expenses(ready) == []
     fake_extractor.text_results = [intent(amount="300", participants=["m1", "m2", "m3", "m4"])]
     assert "#1" in ready.send("2包車用濕紙巾 300 全部分")
@@ -573,6 +573,95 @@ def test_answer_button_keeps_text_reading_after_new_image(ready, fake_extractor,
     post_events(ready.client, [image_at("I9", "900", ts=1_700_000_000_000 - 1000)])
     ready.drain()
     out = tap(ready, btns["一共 3 元"])
-    # 文字記帳路徑照常驗證（3 是數量 → 改問金額），不是「看不懂」，也沒有拿新圖去讀
-    assert intent_mod.ASK_AMOUNT in out and intent_mod.UNCLEAR not in out
+    # 文字記帳路徑照常驗證（3 是數量 → 先確認「金額是 3 嗎？」），不是「看不懂」，也沒有拿新圖去讀
+    assert intent_mod.ASK_AMOUNT_QTY.format(amount="3") in out and intent_mod.UNCLEAR not in out
     assert expenses(ready) == [] and fake_extractor.calls == []
+
+
+# ---- 模型說的金額，原文寫在數量單位前（「4800 包廂費」的包）→ 〔✅ 是〕〔✏️ 不是〕確認 ----
+
+KTV = "KTV 4800 包廂費 3600 大家分，剩下的飲料是阿明小王兩個喝的"
+
+
+def test_quantity_amount_confirm_yes_records(ready, fake_extractor, fake_line):
+    """4800 被規則當數量（包＝量詞）：模型說金額 4800 → 不問開放式「金額是多少」，改按鈕確認；
+    按〔✅ 是〕→ 照模型的理解記 4800（3600 全部分、剩下 1200 阿明小王分），不被同一個護欄再擋。"""
+    fake_extractor.text_results = [custom("4800", [("3600", ["m1", "m2", "m3", "m4"])], ["m2", "m3"],
+                                          description="KTV")]
+    out = ready.send(KTV)
+    assert intent_mod.ASK_AMOUNT_QTY.format(amount="4800") in out and intent_mod.ASK_AMOUNT not in out
+    btns = choice_buttons(fake_line)
+    assert set(btns) == {"✅ 是，記 4800", "✏️ 不是", "取消"}
+    assert "阿明 1,500" in texts_of(fake_line)                    # 卡上看得到〔是〕的每人金額
+    assert expenses(ready) == []
+    assert "#1" in tap(ready, btns["✅ 是，記 4800"])
+    assert expenses(ready)[0]["amount_minor"] == 480000
+    assert shares(ready) == {"Remus": 90000, "阿明": 150000, "小王": 150000, "阿傑": 90000}
+    assert len(fake_extractor.text_calls) == 1                     # 按鈕不再問 LLM
+
+
+def test_quantity_amount_confirm_no_asks_amount(ready, fake_extractor, fake_line):
+    """「買了3瓶水 大家分」模型說 3 → 確認卡；按〔✏️ 不是〕→ 回到原本的「這筆的金額是多少？」，沒記帳。"""
+    fake_extractor.text_results = [intent(amount="3", participants=["m1", "m2", "m3", "m4"], description="水")]
+    assert intent_mod.ASK_AMOUNT_QTY.format(amount="3") in ready.send("買了3瓶水 大家分")
+    btns = choice_buttons(fake_line)
+    assert intent_mod.ASK_AMOUNT in tap(ready, btns["✏️ 不是"])
+    assert expenses(ready) == []
+    fake_extractor.text_results = [intent(amount="90", participants=["m1", "m2", "m3", "m4"], description="水")]
+    assert "#1" in answer(ready, "90")                             # 長按回覆那則問題回答 → 入帳
+    assert expenses(ready)[0]["amount_minor"] == 9000
+
+
+def test_quantity_confirm_only_for_unit_numbers(ready, fake_extractor):
+    """原文完全沒有的數字照舊問「金額是多少」（不出確認卡）。"""
+    fake_extractor.text_results = [intent(amount="500", participants=["m1", "m2"])]
+    out = ready.send("買了3瓶水 我跟阿明分")
+    assert intent_mod.ASK_AMOUNT in out and "嗎？" not in out
+    assert expenses(ready) == []
+
+
+@pytest.mark.parametrize("key", ["amount_confirmed", intent_mod.CONFIRM_MARK])
+def test_model_cannot_self_confirm_quantity_amount(ready, fake_extractor, fake_line, key):
+    """確認只能來自使用者按程式出的按鈕（伺服器端題目）：模型輸出自己帶確認欄位 → 照樣出確認卡、不記；
+    按〔✏️ 不是〕也不會因為模型帶的欄位變成已確認。"""
+    r = intent(amount="3", participants=["m1", "m2", "m3", "m4"], description="水")
+    r[key] = True
+    fake_extractor.text_results = [r]
+    assert intent_mod.ASK_AMOUNT_QTY.format(amount="3") in ready.send("買了3瓶水 大家分")
+    assert expenses(ready) == []
+    assert intent_mod.ASK_AMOUNT in tap(ready, choice_buttons(fake_line)["✏️ 不是"])
+    assert expenses(ready) == []
+
+
+def test_confirmed_amount_carried_to_payer_question(ready, fake_extractor, fake_line):
+    """按〔✅ 是〕後還缺付款人 → 付款人按鈕；按了直接入帳，不再問一次金額。"""
+    fake_extractor.text_results = [intent(amount="3", payer="m9", participants=["m1", "m2", "m3", "m4"])]
+    ready.send("買了3瓶水 大家分")
+    assert intent_mod.ASK_PAYER in tap(ready, choice_buttons(fake_line)["✅ 是，記 3"])
+    assert "#1" in tap(ready, choice_buttons(fake_line)["阿明 付"])
+    e = expenses(ready)[0]
+    assert (e["amount_minor"], e["payer_member_id"]) == (300, 2)
+
+
+def test_confirmed_amount_carried_to_long_press_answer(ready, fake_extractor, fake_line):
+    """按〔✅ 是〕後還缺付款人：長按回覆那則問題打字回答（文字追問路徑）→ 金額沒變就沿用確認、直接入帳；
+    回答後模型改了金額 → 不沿用（照常驗證）。"""
+    from .test_clarify import answer
+    fake_extractor.text_results = [intent(amount="3", payer="m9", participants=["m1", "m2", "m3", "m4"])]
+    ready.send("買了3瓶水 大家分")
+    assert intent_mod.ASK_PAYER in tap(ready, choice_buttons(fake_line)["✅ 是，記 3"])
+    assert clarify_rows(ready)[0]["payload"].count('"confirmed_amount": "3"') == 1
+    fake_extractor.text_results = [intent(amount="3", payer="m2", participants=["m1", "m2", "m3", "m4"])]
+    assert "#1" in answer(ready, "阿明付的")
+    e = expenses(ready)[0]
+    assert (e["amount_minor"], e["payer_member_id"]) == (300, 2)
+
+
+def test_long_press_answer_with_changed_amount_not_confirmed(ready, fake_extractor, fake_line):
+    from .test_clarify import answer
+    fake_extractor.text_results = [intent(amount="3", payer="m9", participants=["m1", "m2", "m3", "m4"])]
+    ready.send("買了3瓶 2包 水 大家分")
+    tap(ready, choice_buttons(fake_line)["✅ 是，記 3"])
+    fake_extractor.text_results = [intent(amount="2", payer="m2", participants=["m1", "m2", "m3", "m4"])]
+    assert intent_mod.ASK_AMOUNT_QTY.format(amount="2") in answer(ready, "阿明付的")
+    assert expenses(ready) == []

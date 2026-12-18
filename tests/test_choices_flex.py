@@ -354,6 +354,43 @@ def test_retention_before_and_after(ready, fake_line, fake_extractor):
     assert len(fake_line.replies) == n
 
 
+def test_retention_unlink_failure_retried_next_day(ready, fake_extractor, monkeypatch):
+    """刪檔失敗（權限）不能先標 purged_at：留空、不中斷其他清除，隔天再跑才刪掉並標記。"""
+    worker = ready.client.app_state.worker
+    settings = ready.client.app_state.settings
+    send_image(ready, fake_extractor, result(receipt()))
+    path = Path(ready.rows("SELECT path FROM images WHERE message_id='500'")[0][0])
+    backups = settings.data_dir / "backups" / "img"
+    backups.mkdir(parents=True)
+    (backups / "500.jpg").write_bytes(b"x")
+    real_unlink = Path.unlink
+
+    def flaky(self, missing_ok=False):
+        if self.name in (path.name, "500.jpg"):
+            raise PermissionError("denied")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky)
+    out = worker.run_retention(date(2027, 1, 31))
+    assert (out["images"], out["backup_files"]) == (0, 0) and out["payloads"] > 0     # 其他清除照做
+    assert path.exists() and (backups / "500.jpg").exists()
+    assert ready.rows("SELECT purged_at FROM images WHERE message_id='500'")[0][0] is None
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    again = worker.run_retention(date(2027, 2, 1))
+    assert (again["images"], again["backup_files"]) == (1, 1)
+    assert not path.exists() and not (backups / "500.jpg").exists()
+    assert ready.rows("SELECT purged_at IS NOT NULL FROM images WHERE message_id='500'")[0][0] == 1
+
+
+def test_retention_missing_file_still_marked(ready, fake_extractor):
+    """檔案本來就不在＝當作已刪，照樣標 purged_at（不會每天卡著重試）。"""
+    worker = ready.client.app_state.worker
+    send_image(ready, fake_extractor, result(receipt()))
+    Path(ready.rows("SELECT path FROM images WHERE message_id='500'")[0][0]).unlink()
+    assert worker.run_retention(date(2027, 1, 31))["images"] == 1
+    assert ready.rows("SELECT purged_at IS NOT NULL FROM images WHERE message_id='500'")[0][0] == 1
+
+
 # ---- 版面：數字不截斷 ----
 
 def _walk(node):

@@ -68,7 +68,7 @@
 - **Flex 卡片＋按鈕**：記帳卡、結算卡、明細、確認與修改都用按鈕操作。
 - **LIFF 網頁**：在 LINE 裡開的記帳表單、加入頁、群組設定精靈、網頁帳本（含收據、修改紀錄、結算推演）。
 - **群組自助設定**：國家／幣別、日期、人數（最多 12 人）、管理員；可借給朋友的群組使用。
-- **保存期限**：到期自動刪收據圖片與原始訊息，帳目文字保留；每日備份腳本。
+- **保存期限**：到期自動刪收據圖片與原始訊息（刪不掉隔天重試），帳目文字保留；機器人沒理的訊息一開始就不存原文；每日備份腳本。
 
 ## 架構
 
@@ -127,7 +127,7 @@ LINE 需要 https 的 webhook，可用 Cloudflare Tunnel、ngrok 等把 `https:/
 
 測試全部用假的 LINE 與假的 `claude` 腳本，不連網、不花模型費用。`scripts/regress_real.py` 才會呼叫真模型。
 
-**收據測試圖片未收錄**：`tests/fixtures/receipts/` 不在這個 repo；要跑 `scripts/bench_extract.py` 請自備收據圖片與 `manifest.json`（例如 ICDAR 2019 SROIE 資料集）。
+**收據測試圖片未收錄**：`tests/fixtures/receipts/` 不在這個 repo；要跑 `scripts/bench_extract.py`（用專案 venv：`.venv/bin/python scripts/bench_extract.py --fixtures 你的資料夾 ...`，走跟機器人相同的讀圖程式）請自備收據圖片與 `manifest.json`（例如 ICDAR 2019 SROIE 資料集）。
 
 ## 授權
 

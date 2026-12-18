@@ -31,6 +31,32 @@ def test_unmentioned_text_no_reply(client, fake_line):
     assert "replyToken" not in json.loads(row["payload_json"])
 
 
+def test_unmentioned_text_payload_has_no_text(client, fake_line):
+    """隱私（SPEC §9.3）：機器人沒理的一般聊天，處理完 payload 只留 id、類型、時間、發話者、message id、引用 id；
+    訊息原文、mention 都不留。重送照樣去重（webhook_event_id 還在）。"""
+    ev = text_event(text="@別人 今天好累喔 晚餐 120")
+    ev["message"]["mention"] = {"mentionees": [{"index": 0, "length": 3, "type": "user", "userId": "Uother"}]}
+    ev["message"]["quotedMessageId"] = "q-1"
+    post_events(client, [ev])
+    drain(client)
+    row = job(client, "E1")
+    payload = json.loads(row["payload_json"])
+    assert "今天好累" not in row["payload_json"] and "text" not in payload["message"] \
+        and "mention" not in payload["message"]
+    assert payload["message"] == {"id": "m-E1", "type": "text", "quotedMessageId": "q-1"}
+    assert payload["source"]["userId"] == "Uuser1" and payload["timestamp"] and payload["webhookEventId"] == "E1"
+    post_events(client, [ev])                      # 重送：仍去重
+    drain(client)
+    assert fake_line.replies == [] and job(client, "E1")["state"] == "completed"
+
+
+def test_mentioned_text_payload_kept(client, fake_line):
+    """有 @ 機器人的訊息不受影響：原文照舊保留到保存期限（由 retention 清）。"""
+    post_events(client, [text_event(text="晚餐 120", mention_self=True)])
+    drain(client)
+    assert json.loads(job(client, "E1")["payload_json"])["message"]["text"] == "@記帳 晚餐 120"
+
+
 def test_mentioned_text_replied_once(client, fake_line):
     # M3：回聲改為指令分派；未登記者記帳 → 提示登記
     post_events(client, [text_event(text="晚餐 120", mention_self=True)])

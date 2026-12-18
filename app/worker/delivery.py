@@ -16,12 +16,12 @@ log = logging.getLogger(__package__)       # 與拆檔前同名（app.worker）
 
 
 class DeliveryMixin:
-    def _skip_open(self, event_id: str) -> None:
-        """不回覆地結束事件（只在事件還在處理中時）。"""
+    def _skip_open(self, event_id: str, ignored: bool = False) -> None:
+        """不回覆地結束事件（只在事件還在處理中時）。ignored：機器人沒理的訊息 → 不留訊息文字（db.ignored_stub）。"""
         with self.db.write() as conn:
             row = conn.execute("SELECT state FROM event_jobs WHERE webhook_event_id=?", (event_id,)).fetchone()
             if row is not None and row["state"] == "processing":
-                self._finish_in(conn, event_id, "completed", "skipped")
+                self._finish_in(conn, event_id, "completed", "skipped", ignored=ignored)
 
     async def _deliver(self, job, payload: dict, reply: Reply) -> None:
         """事件已在交易內結束後才回覆；reply_status 另記。"""
