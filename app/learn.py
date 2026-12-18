@@ -43,6 +43,7 @@ class Resolved:
     obj: dict                      # 完整意圖物件（已驗證）
     note: str | None = None        # 回覆最後加的小字
     learned_id: int | None = None  # 依學到的說法直接回答時
+    amount_confirmed: bool = False  # 按的是程式出的〔✅ 是，記 N〕（ask 題目 payload 的 confirmed 清單）
 
 
 # ---- 正規化與相似度 ----

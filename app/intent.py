@@ -35,7 +35,7 @@ from .entries import EntryError, IntentPlan, Pick, Roster, pick_currency
 from .extractor import MemberRef, TextIntent
 from .ledger import AmountError, NewExpense
 from .text_parser import (AMOUNT_RE, PLACEHOLDER, find_written, norm_name, normalize, parse_entry,
-                          written_value)
+                          quantity_numbers, written_value)
 
 UNCLEAR = "看不太懂。要記帳請寫：晚餐 120 全部分；查帳請寫：明細"
 BUSY_POLITE = "我剛剛有點忙，晚點再問我一次 🙏"
@@ -46,6 +46,12 @@ DATE_PAST_DAYS = 60
 
 # ---- 問發話者（§7.5）：LLM 沒寫問題時，程式用這幾句 ----
 ASK_AMOUNT = "這筆的金額是多少？"
+ASK_AMOUNT_QTY = "金額是 {amount} 嗎？"      # 模型說的金額，原文寫在數量單位前（「4800 包廂費」）→ 按鈕確認
+QTY_YES = "✅ 是，記 {amount}"
+QTY_NO = "✏️ 不是"
+# 程式組選項時用的內部標記：ask_card 存題目前把它從選項物件拿掉、改記在題目 payload 的 confirmed 清單
+# （伺服器端）。模型輸出裡同名的欄位一律不算（_qty_options 先刪掉；_amount 只看 ti.amount_confirmed）。
+CONFIRM_MARK = "_amount_confirmed"
 ASK_PAYER = "這筆是誰付的錢？"
 ASK_SPLIT = "這筆要哪些人一起分？"
 ASK_MENTION = "你有提到 {names}，他是付錢的人還是要一起分？"
@@ -127,12 +133,17 @@ class FollowUp:
     """發話者回答了機器人的問題：給 LLM 的原句＋每一輪問答（含這次）。"""
     llm_text: str
     history: list[dict]      # [{"q": 問題, "a": 回答}]
+    confirmed_amount: str | None = None   # 之前按〔✅ 是〕確認過的金額（伺服器端的提問紀錄裡存的，不是模型給的）
 
 
 def commit(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent,
            followup: FollowUp | None = None) -> Reply:
     """fx_quote、合併結算由 worker 處理（需要網路）；其餘意圖在這裡結束事件。followup：這是回答提問後的再理解。"""
     registered = plan.sender_id is not None
+    if followup and followup.confirmed_amount and ti.amount is not None \
+            and Decimal(ti.amount) == Decimal(followup.confirmed_amount):
+        ti = dataclasses.replace(ti, amount_confirmed=True)   # 金額沒變 → 沿用之前按〔✅ 是〕的確認
+    confirmed = ti.amount if ti.amount_confirmed else None
     if ti.intent == "unclear" and registered and (rep := _repay_option(ti)) is not None:
         return _repay(db, settings, ctx, plan, *rep)   # 還款還是記帳（代墊）：程式自己組字的二選一卡
     if ti.intent == "unclear" and len(ti.options) >= 2:   # 兩種以上理解都說得通：給選項，不猜
@@ -190,12 +201,15 @@ def commit(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
     pick = _pick(settings, plan, ti)
     if ti.needs_clarification:                  # LLM 自己不確定：用它寫的問題問（它給了每種解讀的完整意圖 → 按鈕）
         return _clarify(db, settings, ctx, plan, ti.clarification_reason or ASK_DEFAULT,
-                        _keep_top(ti.options, ti), followup, pick.code)
+                        _keep_top(ti.options, ti), followup, pick.code, confirmed)
     try:
         item = _expense(settings, ctx, plan, ti, roster, pick)
     except NeedsAnswer as exc:                  # 事實檢查沒過：LLM 有寫問題就用它的，否則程式的短句
+        if exc.field == "amount_qty":           # 金額是被當成數量的數字：問「金額是 N 嗎？」〔是〕〔不是〕
+            return _clarify(db, settings, ctx, plan, exc.question, _qty_options(ti), followup, pick.code)
         return _clarify(db, settings, ctx, plan, ti.clarification_reason or exc.question,
-                        _keep_top(_fact_options(settings, plan, ti, roster, exc.field), ti), followup, pick.code)
+                        _keep_top(_fact_options(settings, plan, ti, roster, exc.field), ti), followup, pick.code,
+                        confirmed)
     except EntryError as exc:
         return respond(db, settings, ctx, Reply([str(exc)], {"intent": "expense", "error": "guardrail"}))
     if pick.foreign:                            # 不支援的幣別：不記帳，按鈕選記成預設幣別／TWD／取消（不換算）
@@ -361,12 +375,39 @@ def _amount(settings: Settings, plan: IntentPlan, ti: TextIntent, currency: str 
     written = _written(plan, ti.amount, ti.amount_text)
     if not written and _written_portions_total(plan, ti) == value:
         written = True               # 「我 180、R 100」：沒寫總額，每筆都寫了、沒有剩下 → 總額＝加總（§8.4a）
-    if not written:  # LLM 回了文字裡沒有的數字（或數量、時間）
+    if not written and value in _quantities(plan):
+        # 原文有這個數字，只是後面接了數量單位（「4800 包廂費」的包）：不直接問「金額是多少」，
+        # 先按鈕確認；按了〔✅ 是〕的意圖帶 AMOUNT_CONFIRMED → 這裡放行（仍限原文寫的數字）
+        if not ti.amount_confirmed:
+            raise NeedsAnswer(ASK_AMOUNT_QTY.format(amount=_plain(value)), "amount_qty")
+        written = True
+    if not written:  # LLM 回了文字裡沒有的數字（或時間）
         raise NeedsAnswer(ASK_AMOUNT, "amount")
     try:
         return ledger.parse_amount_minor(ti.amount, currency, max_minor=settings.max_amount_minor)
     except AmountError as exc:
         raise EntryError(exc.message) from None
+
+
+def _quantities(plan: IntentPlan) -> set[Decimal]:
+    """原文裡因為後接數量／時間單位而不算金額候選的數字（日期、時間、#帳號已先移除，不在這裡）。"""
+    return {Decimal(c) for c in quantity_numbers(plan.parsed.amount_pool)}
+
+
+def _plain(value: Decimal) -> str:
+    return format(value.normalize(), "f") if value == value.to_integral() else str(value)
+
+
+def _qty_options(ti: TextIntent) -> list[tuple[str, dict]]:
+    """「金額是 N 嗎？」的兩個答案（完整意圖，按了照樣過護欄）：
+    〔✅ 是〕＝模型的理解原封不動＋CONFIRM_MARK（ask_card 改記到伺服器端）；〔✏️ 不是〕＝金額清空 → 走原本的「這筆的金額是多少？」。"""
+    if not ti.raw:
+        return []
+    base = {k: v for k, v in ti.raw.items() if k not in (CONFIRM_MARK, "amount_confirmed")}   # 模型寫的不算
+    base.update(needs_clarification=False, clarification_reason=None, options=[])   # 原本就驗過的輸出
+    amount = _plain(Decimal(ti.amount))
+    return [(QTY_YES.format(amount=amount)[:20], {**base, CONFIRM_MARK: True}),
+            (QTY_NO, {**base, "amount": None, "amount_text": None})]
 
 
 def _numbers(plan: IntentPlan) -> list[Decimal]:
@@ -566,7 +607,8 @@ def _llm_ids(ti: TextIntent, key, active: list[int], roster: Roster) -> list[int
 # ---- 問發話者（§7.5）：可列舉的答案 → 按鈕；否則問題文字，長按回覆那則問題回答 ----
 
 def _clarify(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, question: str,
-             options: list[tuple[str, dict]], followup: FollowUp | None, currency: str | None = None) -> Reply:
+             options: list[tuple[str, dict]], followup: FollowUp | None, currency: str | None = None,
+             confirmed: str | None = None) -> Reply:
     """options：每種解讀的完整記帳意圖（LLM 給的，或程式從原文列舉的金額／付款人）→ 按鈕；卡片內文列出
     每個答案算出來的每人金額。沒有按鈕 → 問題文字＋長按回覆。有按鈕的提問卡也能長按回覆打字回答
     （按鈕和長按只會有一個生效）。分法的答案（有 portions）一個也出卡（＋取消）。"""
@@ -580,6 +622,8 @@ def _clarify(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, quest
     pending = {"user_id": ctx.user_id or "", "text": ctx.text, "mentions": list(ctx.mentions),
                "llm_text": followup.llm_text if followup else plan.user_text, "history": history,
                "question": q, "rounds": len(history) + 1}
+    if confirmed:                                # 已按〔✅ 是〕確認的金額：長按回覆作答時沿用（金額沒變才算）
+        pending["confirmed_amount"] = confirmed
     usable = [(label, obj) for label, obj in options if obj.get("intent") == "expense"][:MAX_ASK_OPTIONS]
     split = any(_obj_special(obj) for _, obj in usable)
     if len(usable) >= (1 if split else 2) and plan.sender_id is not None:
@@ -597,8 +641,10 @@ def ask_card(conn, settings: Settings, ctx: Ctx, plan: IntentPlan, question: str
     pending：這張卡也記進 clarify_messages，長按回覆打字也能回答（hint 是卡上的提示）。"""
     from .flex import choice_message, choice_quick
     opts = [(f"o{i + 1}", label) for i, (label, _) in enumerate(options)] + [("cancel", "取消")]
+    confirmed = [f"o{i + 1}" for i, (_, obj) in enumerate(options) if obj.get(CONFIRM_MARK) is True]
+    options = [(label, {k: v for k, v in obj.items() if k != CONFIRM_MARK}) for label, obj in options]
     payload = {"resolved": {f"o{i + 1}": obj for i, (_, obj) in enumerate(options)},
-               "text": ctx.text, "mentions": list(ctx.mentions)}
+               "text": ctx.text, "mentions": list(ctx.mentions), "confirmed": confirmed}
     token = choices.create(conn, ctx, "ask", payload, opts)
     title = "❓ 想確認一下"
     read = [f"你說：{plan.user_text[:60]}"] + [
@@ -690,6 +736,8 @@ def _fact_options(settings: Settings, plan: IntentPlan, ti: TextIntent, roster: 
     for label, change in variants:
         full = resolved_intent({**blank_intent("expense"), **base, **change})
         if full is not None:
+            if ti.amount_confirmed and full.get("amount") == ti.amount:
+                full[CONFIRM_MARK] = True        # 已按〔✅ 是〕確認過的金額：問別的（誰付）時不再問一次金額
             out.append((label[:20], full))
     return out if len(out) >= 2 else []
 
@@ -977,4 +1025,4 @@ def followup_plan(db: Database, settings: Settings, ctx: Ctx,
                       entries._llm_text(merged, roster), members, today)
     said = entries._llm_text(ctx, roster)[:200]
     history = [*asked["history"], {"q": asked["question"], "a": said}]
-    return merged, plan, FollowUp(asked["llm_text"], history)
+    return merged, plan, FollowUp(asked["llm_text"], history, asked.get("confirmed_amount"))

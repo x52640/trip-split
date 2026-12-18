@@ -62,6 +62,15 @@ AMOUNT_RE = re.compile(
 # 規則備援解析（AMOUNT_RE）維持嚴格：千分位錯誤、幣別判斷都只看嚴格版本。
 LOOSE_NUM_RE = re.compile(
     rf"(?<![\d.])(?<!\d,)(?P<num>{_NUM})(?![\d]|[.,]\d)(?:\s*(?:{_CUR}|元|塊))?(?!\s*(?:{_UNITS}))", re.I)
+# 被當成數量（後接數量／時間單位）排除的數字：「KTV 4800 包廂費」的 4800（包＝量詞）。不改單位表，
+# 只拿來在模型說它是金額時改問「金額是 4800 嗎？」（按鈕確認；intent._amount）。
+QTY_NUM_RE = re.compile(
+    rf"(?<![\d.])(?<!\d,)(?P<num>{_NUM})(?![\d]|[.,]\d)(?:\s*(?:{_CUR}|元|塊))?(?=\s*(?:{_UNITS}))", re.I)
+
+
+def quantity_numbers(pool: str) -> list[str]:
+    """amount_pool 裡因為後接數量／時間單位而不算金額候選的數字（去千分位）。"""
+    return [m["num"].replace(",", "") for m in QTY_NUM_RE.finditer(pool)]
 # 幣別寫法的證據強弱（§5.5；審查 C 第 2 次）：
 # - 強（R）：貼著金額，中間只有空白，數字前或後都行（「美元 100」「100美元」「JPY1200」「18 鎂」「RM50」）。
 #   英文寫法跟數字隔了空白、又是全小寫（「買 mop 200」「php 500」）像英文單字 → 只算弱。

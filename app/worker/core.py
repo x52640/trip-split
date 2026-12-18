@@ -206,9 +206,9 @@ class CoreMixin:
 
     _finish_in = staticmethod(finish_job)
 
-    def _finish(self, event_id, state, reply_status, error_code=None, result=None) -> None:
+    def _finish(self, event_id, state, reply_status, error_code=None, result=None, ignored=False) -> None:
         with self.db.write() as conn:
-            self._finish_in(conn, event_id, state, reply_status, error_code, result)
+            self._finish_in(conn, event_id, state, reply_status, error_code, result, ignored)
 
     def _set_reply_status(self, event_id: str, status: str) -> None:
         with self.db.write() as conn:

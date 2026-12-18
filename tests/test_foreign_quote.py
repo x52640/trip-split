@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import dataclasses
 
 import pytest
@@ -194,8 +196,10 @@ def test_quote_chitchat_with_llm_stays_silent(ready, fake_line, fake_extractor):
     assert len(fake_line.replies) == before
     assert len(fake_extractor.text_calls) == n + 1
     assert row(ready)["currency"] == "TWD"
-    status = ready.rows("SELECT state, reply_status FROM event_jobs ORDER BY rowid DESC LIMIT 1")[0]
-    assert tuple(status) == ("completed", "skipped")
+    status = ready.rows("SELECT state, reply_status, payload_json FROM event_jobs ORDER BY rowid DESC LIMIT 1")[0]
+    assert tuple(status)[:2] == ("completed", "skipped")
+    assert "便宜" not in status["payload_json"]                     # 沒理的訊息不留原文（§9.3）
+    assert json.loads(status["payload_json"])["message"]["quotedMessageId"] == target
 
 
 def test_quote_natural_edit_other_command_ignored(ready, fake_line, fake_extractor):

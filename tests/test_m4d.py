@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -189,7 +190,9 @@ def test_skip_dates_retention_60_days_and_country_tw(bot, tap):
     out = tap("cmd=setup&step=dates_skip&w=1")
     assert "總共幾個人" in out
     row = conf(bot)
-    enabled_day = date.fromisoformat(row["enabled_at"][:10])
+    # 啟用日＝群組當地日期（app 用 group_conf.enabled_on）；enabled_at 是 UTC，直接切 [:10] 在台北午夜前後會差一天
+    enabled_day = datetime.fromisoformat(row["enabled_at"].replace("Z", "+00:00")).astimezone(
+        ZoneInfo(row["tz"])).date()
     assert row["trip_start"] is None and row["retention_until"] == (enabled_day + timedelta(days=60)).isoformat()
     assert (row["currency"], row["tz"]) == ("TWD", "Asia/Taipei")
     tap("cmd=setup&step=members&v=2&w=1")

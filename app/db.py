@@ -578,14 +578,31 @@ def parse_iso(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+IGNORED_EVENT_KEYS = ("type", "timestamp", "webhookEventId", "mode", "source", "deliveryContext")
+IGNORED_MESSAGE_KEYS = ("id", "type", "quotedMessageId")
+
+
+def ignored_stub(payload: dict) -> dict:
+    """機器人沒理的訊息（沒 @、不是給機器人的）：只留之後用得到的欄位（事件 id、類型、時間、發話者、
+    message id／類型／引用的 id），訊息文字、mention、貼圖內容等全部丟掉（隱私；SPEC §9.3）。"""
+    out = {k: payload[k] for k in IGNORED_EVENT_KEYS if k in payload}
+    if isinstance(payload.get("message"), dict):
+        out["message"] = {k: payload["message"][k] for k in IGNORED_MESSAGE_KEYS if k in payload["message"]}
+    out["stripped"] = True
+    return out
+
+
 def finish_job(conn: sqlite3.Connection, event_id: str, state: str, reply_status: str | None,
-               error_code: str | None = None, result: dict | None = None) -> None:
-    """結束事件並清掉 payload 內的 reply token（呼叫端持有交易）。"""
+               error_code: str | None = None, result: dict | None = None, ignored: bool = False) -> None:
+    """結束事件並清掉 payload 內的 reply token（呼叫端持有交易）。
+    ignored：機器人沒理的訊息 → payload 只留 ignored_stub（不留訊息文字）。"""
     row = conn.execute(
         "SELECT payload_json FROM event_jobs WHERE webhook_event_id=?", (event_id,)
     ).fetchone()
     payload = json.loads(row["payload_json"])
     payload.pop("replyToken", None)
+    if ignored and payload.get("type") == "message":
+        payload = ignored_stub(payload)
     conn.execute(
         "UPDATE event_jobs SET state=?, reply_status=COALESCE(?, reply_status), "
         "error_code=?, result_json=?, payload_json=?, updated_at=? WHERE webhook_event_id=?",

@@ -8,7 +8,7 @@ from .models import Receipt
 
 
 def arithmetic_check(r: Receipt) -> tuple[str | None, str | None]:
-    """驗算防 AI 編數字（SPEC §8.3，與 scripts/bench_extract.py 相同邏輯）。
+    """驗算防 AI 編數字（SPEC §8.3；scripts/bench_extract.py 直接用這個函式）。
 
     回傳 (結果, 採用的替代算法)：結果為 ok / ok_alt / mismatch；subtotal 為 null 時 (None, None) 不驗算。
     主算法：subtotal − discount + service_charge + rounding（tax_included 不是 true 時再加 tax）。

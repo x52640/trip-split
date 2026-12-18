@@ -299,11 +299,12 @@ class ClaudeCliExtractor:
 
     @classmethod
     def api_only(cls, claude_bin: str, api_key_file: str, model: str, sandbox_root: Path,
-                 text_model: str | None = None) -> "ClaudeCliExtractor":
-        """只走 API：不讀訂閱權杖、不經選路、不碰狀態表（一次性 API 冒煙用）。"""
+                 text_model: str | None = None, notifier: Notifier | None = None) -> "ClaudeCliExtractor":
+        """只走 API：不讀訂閱權杖、不經選路、不碰狀態表（smoke_text.py --api；沒權杖檔的只用 API 模式）。
+        notifier：API 呼叫失敗通知（沒給＝只寫 log）。"""
         if not api_key_file:
             raise ValueError("api_only 需要 API 金鑰檔")
-        ex = cls(claude_bin, "", model, sandbox_root, text_model, api_key_file=api_key_file)
+        ex = cls(claude_bin, "", model, sandbox_root, text_model, api_key_file=api_key_file, notifier=notifier)
         ex._api_only = True
         return ex
 

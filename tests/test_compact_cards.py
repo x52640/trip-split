@@ -360,6 +360,40 @@ def test_merged_needs_rates_the_web_can_use(bot, settings):
         assert "應負擔" not in texts(msg)
 
 
+def test_settle_currency_changed_during_fetch_is_full(bot, settings, monkeypatch):
+    """合併結算在背景查牌價時管理員把結算幣別改成 JPY：事件開始時的設定（TWD）跟網頁現在的合併幣別不同
+    → compact_size 要在寫入交易裡重讀設定 → 完整卡。沒改設定時同一條路是精簡卡（對照組）。"""
+    from app import ledger
+    _six_with_dinner(bot)
+    with bot.db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ledger.set_rate_pair(conn, GROUP, "MYR", "TWD", "7", "1", "Uuser1")
+        conn.execute("UPDATE group_settings SET settle_currency='TWD' WHERE group_id=?", (GROUP,))
+        conn.commit()
+    worker = bot.client.app_state.worker
+    monkeypatch.setattr(commands, "needs_live", lambda *a, **kw: True)      # 強制走「先查牌價」
+    changed = []
+
+    async def fetch(ctx):
+        if changed:
+            with worker.db.write() as conn:
+                conn.execute("UPDATE group_settings SET settle_currency='JPY' WHERE group_id=?", (GROUP,))
+        return None
+    monkeypatch.setattr(worker, "_live_quotes", fetch)
+
+    bot.send("結算")
+    assert "應負擔" not in texts(_flex_of(bot))                                # 設定沒變 → 精簡
+    changed.append(1)
+    bot.send("結算")
+    assert last_result_currency(bot) == "TWD"                                  # 聊天室照事件開始時的 TWD 合併
+    assert "應負擔" in texts(_flex_of(bot))                                    # 網頁現在合併 JPY → 完整卡
+
+
+def last_result_currency(bot) -> str:
+    return json.loads(bot.rows("SELECT result_json FROM event_jobs WHERE result_json IS NOT NULL "
+                               "ORDER BY rowid DESC LIMIT 1")[0][0])["currency"]
+
+
 def test_commit_reads_active_members_inside_transaction(bot, settings, monkeypatch):
     """commit_text 的「全部的人」用寫入交易內讀到的啟用成員，不用交易前載入的 roster。"""
     from app.entries import commit

@@ -566,6 +566,46 @@ def test_option_any_expectation():
     assert rr.validate_case({**ok, "expect": {**want, "option_any": {"Ken": "600"}}})
 
 
+def test_option_without_amount_skipped():
+    """只有數量確認卡的〔✏️ 不是〕（按鈕字＝QTY_NO 且金額空）不算分不出來；至少要一個算得出來的選項。"""
+    want = {"kind": "clarify", "choice": "ask", "option_any": {"帥哥馬克": "600", "Remus": "600"}}
+    full = _opt("✅ 是，記 1200", "1200", [_p("600", ["m2"]), _p("600", ["m1"])], {"members": [], "weights": []})
+    no = _opt("✏️ 不是", None, [_p("600", ["m2"]), _p("600", ["m1"])], {"members": [], "weights": []})
+    assert rr.compare(want, {**OPT_ACT, "options": [full, no]}) == []
+    assert rr.compare(want, {**OPT_ACT, "options": [no]}) == ["沒有算得出份額的按鈕選項（只有〔✏️ 不是〕）"]
+    other = _opt("再想想", None, [_p("600", ["m2"]), _p("600", ["m1"])], {"members": [], "weights": []})
+    bad = rr.compare(want, {**OPT_ACT, "options": [full, other]})     # 別的沒金額選項照樣算問題
+    assert len(bad) == 1 and bad[0].startswith("選項2「再想想」分不出來")
+
+
+def test_ktv_quantity_case_expects_confirm_card():
+    cases = {c["id"]: c for c in rr.load_cases(ROOT / "tests" / "fixtures" / "stress_12p.json")}
+    exp = cases["s12-c-03"]["expect"]
+    assert (exp["kind"], exp["choice"]) == ("clarify", "ask") and "4800" in exp["reply"]
+    assert exp["option_full"]["payer"] == "Kevin" and len(exp["option_full"]["shares"]) == 12
+
+
+def test_option_full_checks_payer_and_every_share():
+    """option_full：某個選項的付款人＋每人份額完全相同（多一人、少一人、份額不同、付款人不同都不算）。"""
+    want = {"kind": "clarify", "choice": "ask",
+            "option_full": {"payer": "Remus", "shares": {"Remus": "600", "帥哥馬克": "600"}}}
+    act = {**OPT_ACT, "sender": "Remus"}
+    two = _opt("✅ 是，記 1200", "1200", participants=["m1", "m2"])               # payer m1＝Remus
+    no = _opt("✏️ 不是", None, participants=["m1", "m2"])
+    assert rr.compare(want, {**act, "options": [two, no]}) == []
+    three = _opt("三人", "1800", participants=["m1", "m2", "m3"])
+    assert rr.compare(want, {**act, "options": [three]})                           # 多了阿明
+    other = dict(two, resolved={**two["resolved"], "payer": "m2"})
+    assert rr.compare(want, {**act, "options": [other]})                           # 付款人不同
+    nopayer = dict(two, resolved={**two["resolved"], "payer": None})
+    assert rr.compare(want, {**act, "options": [nopayer]}) == []                    # 沒寫＝發話者
+    assert rr.compare(want, {**act, "sender": "帥哥馬克", "options": [nopayer]})
+    case = {"id": "x", "text": "t", "sender": "Remus", "quoted": None, "roster": ["Remus", "帥哥馬克"],
+            "expect": want}
+    assert rr.validate_case(case) == []
+    assert rr.validate_case({**case, "expect": {**want, "option_full": {"shares": {"Remus": "1"}}}})
+
+
 def test_slim_option_sum_cases_check_m_and_r():
     slim = {c["id"]: c for c in rr.load_cases(ROOT / "tests" / "fixtures" / "real_sentences_slim.json")}
     for cid in ("slim-opt-sum-sender-r", "slim-opt-sum-sender-other"):

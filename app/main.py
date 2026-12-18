@@ -136,24 +136,29 @@ def persist_events(db: Database, settings: Settings, events: list[dict]) -> int:
 
 
 def build_extractor(settings: Settings, db: Database | None = None) -> Extractor | None:
-    """CLAUDE_BIN＋（API 金鑰檔或訂閱權杖檔）才啟用讀圖；否則圖片／智慧解析指令回覆「尚未設定」。
-    只設 ANTHROPIC_API_KEY_FILE ⇒ 只走 API（多人、公開或商業使用請用這個）。
-    兩個都設 ⇒ 平常走訂閱、額度快用完時改用 API（狀態存 db 的 llm_route，切換時 Telegram 通知）。"""
-    if settings.claude_bin and settings.anthropic_api_key_file and not settings.claude_token_file:
+    """CLAUDE_BIN 加上權杖檔或 API 金鑰檔才啟用讀圖；否則圖片／智慧解析指令回覆「尚未設定」。
+    - 權杖檔有設：走訂閱；ANTHROPIC_API_KEY_FILE 也有設 ⇒ 額度快用完時改用 API
+      （狀態存 db 的 llm_route，切換時 Telegram 通知）。
+    - 只有 API 金鑰檔（沒權杖檔）：只用 API 模式，每次都走 API、不選路、不碰 llm_route。"""
+    if not settings.claude_bin or not (settings.claude_token_file or settings.anthropic_api_key_file):
+        log.warning("未設定 CLAUDE_BIN，或 CLAUDE_CODE_OAUTH_TOKEN_FILE 與 ANTHROPIC_API_KEY_FILE 都沒設：讀圖功能停用")
+        return None
+    notifier = None
+    if settings.anthropic_api_key_file:
+        notifier = Notifier(settings.telegram_bot_token_file, settings.telegram_chat_id, settings.tz_display)
+        if not (settings.telegram_bot_token_file and settings.telegram_chat_id):
+            log.warning("未設定 TELEGRAM_BOT_TOKEN_FILE／TELEGRAM_CHAT_ID：額度切換／API 失敗通知只寫 log")
+    if not settings.claude_token_file:
+        log.info("沒設 CLAUDE_CODE_OAUTH_TOKEN_FILE：只用 API 模式（ANTHROPIC_API_KEY_FILE）")
         return ClaudeCliExtractor.api_only(settings.claude_bin, settings.anthropic_api_key_file,
                                            settings.claude_model, settings.sandbox_root,
-                                           text_model=settings.claude_text_model or settings.claude_model)
-    if not (settings.claude_bin and settings.claude_token_file):
-        log.warning("未設定 CLAUDE_BIN 或 ANTHROPIC_API_KEY_FILE／CLAUDE_CODE_OAUTH_TOKEN_FILE：讀圖功能停用")
-        return None
+                                           text_model=settings.claude_text_model or settings.claude_model,
+                                           notifier=notifier)
     fallback = {}
     if settings.anthropic_api_key_file:
         fallback = dict(
-            api_key_file=settings.anthropic_api_key_file, db=db or Database(settings.db_path),
-            notifier=Notifier(settings.telegram_bot_token_file, settings.telegram_chat_id, settings.tz_display),
+            api_key_file=settings.anthropic_api_key_file, db=db or Database(settings.db_path), notifier=notifier,
             thresholds={"five_hour": settings.quota_switch_five_hour, "seven_day": settings.quota_switch_seven_day})
-        if not (settings.telegram_bot_token_file and settings.telegram_chat_id):
-            log.warning("未設定 TELEGRAM_BOT_TOKEN_FILE／TELEGRAM_CHAT_ID：額度切換通知只寫 log")
     return ClaudeCliExtractor(settings.claude_bin, settings.claude_token_file,
                               settings.claude_model, settings.sandbox_root,
                               text_model=settings.claude_text_model or settings.claude_model, **fallback)

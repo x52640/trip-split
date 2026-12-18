@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
@@ -14,6 +15,7 @@ from fractions import Fraction
 from .. import currency as cur
 from .. import entries, fx_rates, ledger, liff
 from ..config import Settings
+from ..group_conf import SETTLE_CURRENCIES, SETTLE_DEFAULT
 from ..context import Ctx, Reply
 
 from .common import _is_admin, _sender_ok
@@ -255,17 +257,28 @@ def compute(conn, settings: Settings, group_id: str, exps, target=None, live=Non
 
 # ---- 結算指令 ----
 
+def current_settings(conn, settings: Settings, group_id: str) -> Settings:
+    """settings 換上 DB 裡現在的群組結算幣別（同 group_conf.load 的驗證；沒有列＝預設）。"""
+    row = conn.execute("SELECT settle_currency FROM group_settings WHERE group_id=?", (group_id,)).fetchone()
+    v = row["settle_currency"] if row is not None else SETTLE_DEFAULT
+    v = v if v in SETTLE_CURRENCIES else SETTLE_DEFAULT
+    return settings if v == settings.settle_currency else dataclasses.replace(settings, settle_currency=v)
+
+
 def compact_size(conn, settings: Settings, ctx: Ctx, base: str | None, rates=None, exps=None) -> int | None:
     """人多的群組精簡卡（flex.COMPACT_FROM）只在網頁帳本真的看得到同樣內容時才用 → 群組人數；否則 None（完整卡）：
     ① 問的人要能開網頁帳本（已登記、啟用的成員；不是成員的管理員開不了，SPEC §13.3）；
     ② 這次結算的幣別網頁上有：原幣分開（網頁一定有），或合併成網頁那份合併結算的幣別（群組設定，原幣設定時＝TWD）。
        一次性的「結算 JPY」而群組設定是 TWD → 網頁沒有 JPY 合併 → 完整卡；
     ③ 合併時網頁要算得出同一份：網頁不連網，只用存下來的匯率（settle_rates，live=None，跟 ledger_web.build 同一條）；
-       選到的匯率跟這次聊天室用的不同（例如剛查到的牌價沒存成功）或缺匯率 → 完整卡。"""
+       選到的匯率跟這次聊天室用的不同（例如剛查到的牌價沒存成功）或缺匯率 → 完整卡。
+    ②③ 的群組結算幣別在這個交易裡重讀（current_settings）：合併結算在背景查牌價期間管理員可能改了設定，
+    事件開始時的 settings 已經不是網頁會用的那份。"""
     from .. import ledger_web
     if not ctx.user_id or ledger_web.viewer(conn, ctx.group_id, ctx.user_id) is None:
         return None
     if base is not None:
+        settings = current_settings(conn, settings, ctx.group_id)
         if base != (target_code(settings) or "TWD"):
             return None
         if exps is None:

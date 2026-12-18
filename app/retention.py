@@ -1,6 +1,7 @@
 """到期清除（SPEC §9.2）：每個群組的保存期限（群組時區的當地日期；沒設定＝IMAGE_RETENTION_UNTIL）當天起，每日執行。
 
-- 已入帳收據圖片：先寫 images.purged_at 再刪檔（正在用的跳過）；data/backups/ 裡的圖片備份一併刪。
+- 已入帳收據圖片：先刪檔（檔案本來就不在也算刪掉），確定檔案不在了才寫 images.purged_at（正在用的跳過）；
+  刪不掉（權限等 OSError）記警告、purged_at 留空，隔天每日排程再試。data/backups/ 裡的圖片備份一併刪（刪不掉同樣記警告、跳過）。
 - event_jobs 已結束的事件：payload_json（訊息原文與模型的理解 llm_understanding）換成最小 stub（不含訊息文字）；webhook_event_id、類型、狀態、
   結果、時間都保留，重送去重照常有效。
 - 機器人問發話者的問題（clarify_messages，含原句）：整個刪掉。
@@ -64,18 +65,25 @@ def purge(settings: Settings, db: Database, today: date | None = None,
     for row in rows:
         if row["message_id"] in in_use:
             continue
+        try:
+            Path(row["path"]).unlink(missing_ok=True)     # 先刪檔；刪掉了（或本來就不在）才標 purged_at
+        except OSError as e:
+            log.warning("到期清除：收據圖片 %s 刪不掉（%s），明天再試", row["message_id"], type(e).__name__)
+            continue
         with db.write() as conn:
             marked = conn.execute("UPDATE images SET purged_at=? WHERE message_id=? AND purged_at IS NULL",
                                   (utc_iso(), row["message_id"])).rowcount
-        if marked:
-            Path(row["path"]).unlink(missing_ok=True)
-            images += 1
+        images += bool(marked)
     backup_files = 0
     backups = settings.data_dir / "backups"
     if backups.is_dir():
         for f in sorted(backups.rglob("*"), reverse=True):
             if f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES and f.name.split(".")[0].lstrip(".") not in kept_ids:
-                f.unlink(missing_ok=True)
+                try:
+                    f.unlink(missing_ok=True)
+                except OSError as e:
+                    log.warning("到期清除：備份圖片 %s 刪不掉（%s），明天再試", f.name, type(e).__name__)
+                    continue
                 backup_files += 1
     marks = ",".join("?" * len(DONE_STATES))
     with db.write() as conn:

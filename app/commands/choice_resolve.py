@@ -74,7 +74,8 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 from .. import clarify
                 clarify.forget_text(conn, ctx.group_id, row["user_id"], payload["text"])
                 return learn.Resolved(learn.resolved_ctx(ctx, payload["text"], row["user_id"], payload["mentions"]),
-                                      payload["resolved"][opt])
+                                      payload["resolved"][opt],
+                                      amount_confirmed=opt in (payload.get("confirmed") or []))
             if kind == "command":                         # 執行：用發問者身分、同一套指令函式（權限、驗證照舊）
                 as_creator = dataclasses.replace(ctx, user_id=row["user_id"], mentions=payload["mentions"],
                                                  quoted_id=None)

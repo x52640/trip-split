@@ -69,7 +69,7 @@ class TextHandlersMixin:
                 await self._handle_quick(job, payload, lambda: commands.write(
                     self.db, self.settings, ctx, lambda conn: setup.enable_prompt(conn, self.settings, ctx)))
                 return
-        await asyncio.to_thread(self._finish, eid, "completed", "skipped")
+        await asyncio.to_thread(self._finish, eid, "completed", "skipped", ignored=True)
 
     async def _applicant_names(self, group_id: str, user_id: str) -> dict:
         """按〔✅ 啟用記帳〕的人要送申請（或是群組管理者）→ 先向 LINE 取他的名字與群組名稱（給後台看）。
@@ -180,7 +180,7 @@ class TextHandlersMixin:
                 await self._handle_quick(job, payload, lambda: Reply([STALE_BUTTON], {"error": "stale_button"}))
                 return
         # join、未 @ 的文字、不認得的 postback、其他事件：不回覆
-        await asyncio.to_thread(self._finish, eid, "completed", "skipped")
+        await asyncio.to_thread(self._finish, eid, "completed", "skipped", ignored=True)
 
     async def _start_quote_edit(self, job, payload: dict, ctx: Ctx, seq: int) -> None:
         """引用回覆記帳卡的自然語言：LLM 判斷「改這筆」→ 確認卡；閒聊、LLM 不可用、名額滿 → 照舊不回。"""
@@ -192,7 +192,7 @@ class TextHandlersMixin:
         except JobClosed:
             return
         if not reserved:
-            await asyncio.to_thread(self._skip_open, ctx.event_id)
+            await asyncio.to_thread(self._skip_open, ctx.event_id, True)   # 沒 @ 的引用回覆、不是改帳：不留原文
             return
         self._spawn(self._run_quote_edit(job, payload, ctx, qp))
 
@@ -220,7 +220,7 @@ class TextHandlersMixin:
         finally:
             await asyncio.to_thread(self._release_slot, ctx.event_id)
         if reply is None:
-            await asyncio.to_thread(self._skip_open, ctx.event_id)
+            await asyncio.to_thread(self._skip_open, ctx.event_id, True)   # 沒 @ 的引用回覆、不是改帳：不留原文
         else:
             await self._deliver(job, payload, reply)
 

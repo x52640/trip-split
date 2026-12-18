@@ -75,7 +75,7 @@ CASE_KEYS = {"id", "text", "sender", "quoted", "expect", "note", "mentions", "to
              "category"}
 EXPECT_KEYS = {"kind", "amount", "currency", "payer", "participants", "description_contains", "count",
                "payee", "committed", "command", "error", "choice", "view", "intent", "shares", "items", "date",
-               "args", "reply", "option_amounts", "option_members", "option_any"}
+               "args", "reply", "option_amounts", "option_members", "option_any", "option_full"}
 ITEM_KEYS = {"amount", "currency", "payer", "participants", "shares", "description_contains", "date"}
 TZ = "Asia/Kuala_Lumpur"                 # 群組時區（make_settings 的 tz_display）；expect.date 的「今天」照這個算
 DATE_RE = re.compile(r"today(-\d{1,2})?|\d{4}-\d{2}-\d{2}")
@@ -225,6 +225,12 @@ def _check_expect(exp: dict, names) -> list[str]:
                     err.append(f"expect.{k} 的 {pat} 不是正規式")
     if "option_amounts" in exp:  # 按鈕選項：每個選項至少一人份額剛好 N（{成員名字: 金額}，任一個）
         err += [x.replace(".shares", ".option_amounts") for x in _check_shares(exp["option_amounts"], "expect", names)]
+    if "option_full" in exp:  # 按鈕選項：至少一個選項的付款人＋每個人的份額完全相同（不多不少）
+        full = exp["option_full"]
+        if not (isinstance(full, dict) and set(full) == {"payer", "shares"} and full.get("payer") in names):
+            err.append("expect.option_full 要是 {payer: 成員名字, shares: {成員名字: 金額}}")
+        else:
+            err += [x.replace(".shares", ".option_full.shares") for x in _check_shares(full["shares"], "expect", names)]
     if "option_any" in exp:  # 按鈕選項：至少一個選項同時符合這些份額（{成員名字: 金額}，全部）
         err += [x.replace(".shares", ".option_any") for x in _check_shares(exp["option_any"], "expect", names)]
     if "option_members" in exp and not (isinstance(exp["option_members"], list) and exp["option_members"]
@@ -741,7 +747,7 @@ def _compare_one(expect: dict, actual: dict, active: list[str] | None = None) ->
         lines = actual.get("lines") or []
         if not any(re.search(p, line) for p in _as_list(expect["args"]) for line in lines):
             bad.append(f"指令 {' ／ '.join(lines) or '（看不到確認卡）'} 不符 {' 或 '.join(_as_list(expect['args']))}")
-    if "option_amounts" in expect or "option_members" in expect or "option_any" in expect:
+    if any(k in expect for k in ("option_amounts", "option_members", "option_any", "option_full")):
         bad += _option_problems(expect, actual)
     if "reply" in expect:                   # 回覆全文（提問問的是什麼、按鈕文字）：任一個正規式對到就算
         text = actual.get("reply_all") or actual.get("reply") or ""
@@ -792,16 +798,22 @@ def _option_problems(expect: dict, actual: dict) -> list[str]:
     """expect.option_amounts／option_members：每個按鈕選項照 bot 的算法算出每人份額後，
     option_amounts＝至少一個列出的人份額剛好是那個金額（任一個就好：「M 600、R 剩下的」也是對的讀法）；
     option_members＝列出的人份額都 > 0（沒被整個拿掉）；option_any＝至少一個選項同時符合全部列出的份額。
-    分不出來的選項也算問題。"""
+    分不出來的選項也算問題（只有數量確認卡的〔✏️ 不是〕不算；但至少要有一個算得出來的選項）。"""
     options = actual.get("options") or []
     if not options:
         return ["沒有按鈕選項（要檢查每個選項的分攤）"]
     want_amt = {k: _num(v) for k, v in (expect.get("option_amounts") or {}).items()}
     want_mem = expect.get("option_members") or []
     want_any = {k: _num(v) for k, v in (expect.get("option_any") or {}).items()}
-    bad, found = [], False
+    full = expect.get("option_full")
+    want_full = {k: _num(v) for k, v in full["shares"].items()} if full else {}
+    bad, found, found_full = [], False, False
+    if all(_qty_reject(o) for o in options):
+        return ["沒有算得出份額的按鈕選項（只有〔✏️ 不是〕）"]
     for n, opt in enumerate(options, 1):
         tag = f"選項{n}「{(opt or {}).get('label', '')}」"
+        if _qty_reject(opt):
+            continue                       # 數量確認卡的〔✏️ 不是〕：金額留空讓使用者再說，沒有份額可比
         try:
             shares = _option_shares((opt or {}).get("resolved"), actual)
         except ValueError as e:
@@ -813,9 +825,28 @@ def _option_problems(expect: dict, actual: dict) -> list[str]:
         if missing := [m for m in want_mem if not shares.get(m)]:
             bad.append(f"{tag}{got}，{'、'.join(missing)} 沒分到")
         found = found or (bool(want_any) and all(shares.get(k) == v for k, v in want_any.items()))
+        if full and shares == want_full and _option_payer((opt or {}).get("resolved"), actual) == full["payer"]:
+            found_full = True
+    if full and not found_full:
+        bad.append(f"沒有任何選項是 付款人 {full['payer']}、{_shares_text(full['shares'])}（全部份額完全相同）")
     if want_any and not found:
         bad.append("沒有任何選項同時是 " + "、".join(f"{k} {v}" for k, v in want_any.items()))
     return bad
+
+
+def _option_payer(resolved: dict | None, actual: dict) -> str | None:
+    """選項的付款人名字：resolved 有寫 → 那個成員；沒寫 → 發話者（bot 入帳也是這樣）。"""
+    key = (resolved or {}).get("payer")
+    if key:
+        return (actual.get("member_keys") or {}).get(key)
+    return actual.get("sender")
+
+
+def _qty_reject(opt) -> bool:
+    """數量確認卡（intent.ASK_AMOUNT_QTY）的〔✏️ 不是〕：按鈕字正好是 QTY_NO、而且金額是空的。"""
+    from app.intent import QTY_NO
+    opt = opt or {}
+    return opt.get("label") == QTY_NO and (opt.get("resolved") or {}).get("amount") is None
 
 
 def _shares_text(shares: dict) -> str:
@@ -920,6 +951,7 @@ async def run_case(case: dict, cfg: Config, extractor) -> dict:
             secs = time.monotonic() - t1
             obs = observe(env.db, ev["webhookEventId"], env.fake.replies[before:])
             actual = classify(obs)
+            actual["sender"] = case["sender"]        # 選項沒寫付款人＝發話者（option_full 比對付款人用）
             bad = compare(case["expect"], actual, obs["active"])
             if env.fake.forbidden:
                 bad.append(f"呼叫了禁止的 LINE API：{env.fake.forbidden}")

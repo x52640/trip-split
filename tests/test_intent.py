@@ -124,7 +124,6 @@ def test_needs_clarification(ready, fake_extractor):
 
 @pytest.mark.parametrize("text, result, question", [
     ("晚餐 一百二", intent(amount="120"), intent_mod.ASK_AMOUNT),            # 金額不在文字中
-    ("我吃了2碗飯", intent(amount="2"), intent_mod.ASK_AMOUNT),             # 數量不是金額
     ("晚餐 120", intent(amount="125"), intent_mod.ASK_AMOUNT),
     ("晚餐", intent(amount=None), intent_mod.ASK_AMOUNT),
     ("晚餐 120 跟小李吃", intent(amount="120", participants=["m1", "m9"]), intent_mod.ASK_SPLIT),
@@ -134,6 +133,14 @@ def test_needs_clarification(ready, fake_extractor):
 def test_fact_check_asks(ready, fake_extractor, text, result, question):
     fake_extractor.text_results = [result]
     assert ready.send(text) == ask(question)
+    assert expenses(ready) == []
+
+
+def test_fact_check_quantity_confirms(ready, fake_extractor):
+    """數量不是金額：模型說 2（「2碗」）→ 不入帳，先問「金額是 2 嗎？」（按鈕確認，見 test_custom_split）。"""
+    fake_extractor.text_results = [intent(amount="2")]
+    out = ready.send("我吃了2碗飯")
+    assert intent_mod.ASK_AMOUNT_QTY.format(amount="2") in out and "✏️ 不是" in out
     assert expenses(ready) == []
 
 
