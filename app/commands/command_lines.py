@@ -171,7 +171,7 @@ def llm_commands(db: Database, settings: Settings, ctx: Ctx, cmds: list[tuple[st
     if len(cmds) == 1 and cmds[0][0] in ("表單", "分帳"):
         return _form_reply(db, settings, ctx, cmds[0][0])
     if len(cmds) == 1 and cmds[0][0] == "帳本":            # 網頁帳本卡（唯讀）
-        return respond(db, settings, ctx, ledger_reply(settings, ctx.group_id))
+        return write(db, settings, ctx, lambda conn: ledger_reply(settings, ctx.group_id, conn))
     if len(cmds) == 1 and cmds[0][0] == "後台":            # 擁有者後台入口卡（不是擁有者 → 一句話）
         from .help_menu import admin_entry_reply
         return respond(db, settings, ctx, admin_entry_reply(settings, ctx))

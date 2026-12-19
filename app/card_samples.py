@@ -277,6 +277,7 @@ LIFF_URL = "https://liff.line.me/2001234567-AbCdEfGh?t=" + "Q2dyb3VwLWlkfDE3OTk5
 
 JOIN_URL = "https://liff.line.me/2001234567-AbCdEfGh/join?t=" + "Q2dyb3VwLWlkfDE3OTk5OTk5OTl8" * 4   # 加入網頁
 LEDGER_URL = "https://liff.line.me/2001234567-Ledger01?t=" + "Q2dyb3VwLWlkfDE3OTk5OTk5OTl8" * 4
+REPORT_URL = LEDGER_URL + "&a=report"          # 〔⬇️ 下載報告〕（settlement-report §5.6）
 ADMIN_URL = "https://liff.line.me/2001234567-Ledger01/admin"
 HELP_URL = "https://linebot.example.com/help"     # 說明網頁（PUBLIC_BASE_URL＋/help）
 
@@ -287,7 +288,7 @@ def ledger_preview(kind: str, url: str = LEDGER_URL):
         return flex.ledger_open_message(url)
     if kind == "settle":
         derivs, pending = derive([exp(1, 400000, 1, [1, 2, 3, 4]), exp(2, 120000, 2, [2, 3])])
-        return flex.settle_message(derivs, pending, NAMES, ledger_url=url)
+        return flex.settle_message(derivs, pending, NAMES, ledger_url=url, report_url=url + "&a=report")
     return flex.help_message("MYR", 10, form_url=LIFF_URL, ledger_url=url)
 
 
@@ -317,7 +318,8 @@ def crowd_detail(names: dict, n: int = 12, big: bool = False, ledger_url: str | 
                     False, "repayment"))
     desc = {i: ("超級豪華海鮮大餐含龍蝦帝王蟹" if big else DESC.get(i % 5 or 1, "晚餐")) for i in range(1, n + 2)}
     derivs, pending = derive(exps)
-    return flex.detail_message(derivs, pending, names, desc, ledger_url=ledger_url, group_size=k)
+    return flex.detail_message(derivs, pending, names, desc, ledger_url=ledger_url, group_size=k,
+                               report_url=ledger_url and ledger_url + "&a=report")
 
 
 def eight_detail(n: int = 12, big: bool = False):
@@ -355,7 +357,8 @@ def crowd_cases(names: dict, tag: str) -> dict:
     exps = [Exp(r["seq_no"], r["currency"], r["amount_minor"], r["payer"], tuple(r["shares"]),
                 bool(r["needs_review"]), r["kind"]) for r in rows]
     out = {
-        f"settle_{tag}": flex.settle_message(derivs, pending, names, ledger_url=LEDGER_URL, group_size=k),
+        f"settle_{tag}": flex.settle_message(derivs, pending, names, ledger_url=LEDGER_URL, group_size=k,
+                                             report_url=REPORT_URL),
         f"settle_detail_{tag}": crowd_detail(names, ledger_url=LEDGER_URL),
         # 極端值的明細（不給網址＝沒設定網頁帳本的備援）：8 人 60 筆、12 人 48 筆都還是清單版（12 人約 50 筆以上改送摘要＋網頁提示）
         f"settle_detail_{tag}_big": crowd_detail(names, 60 if k <= 8 else 48, big=True),
@@ -549,6 +552,7 @@ def check_cases() -> dict:
         "menu": flex.menu_message(None),
         "intro": flex.intro_message("MYR", register_hint=True),
         **{f"setup_{k}": setup_preview(k) for k in SETUP_KINDS},
+        **{f"purge_{k}": purge_preview(k) for k in PURGE_KINDS},
         **{f"liff_{k}": liff_preview(k) for k in ("open", "split", "error")},
         **{f"ledger_{k}": ledger_preview(k) for k in ("open", "settle", "help")},
         "admin_open": flex.admin_open_message(ADMIN_URL),
@@ -667,6 +671,7 @@ def stress_cases() -> dict:
             f"記帳：#9999 {format_money('MYR', 99999999)}"),
         "choice_split_ask": split_ask_preview(big=True),
         **{f"setup_{k}": setup_preview(k, big=True) for k in SETUP_KINDS},
+        **{f"purge_{k}": purge_preview(k, big=True) for k in PURGE_KINDS},
         **{f"member_{k}": member_preview(k, big=True) for k in MEMBER_KINDS},
         "admin_open": flex.admin_open_message(ADMIN_URL + "?x=" + "A" * 200),
     }
@@ -745,6 +750,35 @@ def member_preview(kind: str, big: bool = False):
         return commands.members._count_mismatch(s, 5 if kind == "roster_more" else 3, 4).messages[0]
     reply = Reply([ROSTER_NOT_READY + "\n管理員按下面的按鈕確認名單後，再重記這筆"])
     return commands.with_action(s, reply, commands.roster_action(4, 4), "orange").messages[0]
+
+
+PURGE_KINDS = ["notice", "notice_disabled", "now", "end"]
+
+
+def purge_preview(kind: str, big: bool = False):
+    """到期刪除（settlement-report §5.3、§5.4、§5.7）：預告卡（啟用中＋沒填回程日／停用中）、現在就刪、結束這趟的確認卡。
+    big＝長群組名、未結清警告、鏡像備份天數。"""
+    from datetime import date
+    from app import group_conf, purge, setup
+    from pathlib import Path
+    from app.config import Settings
+    s = Settings(line_channel_secret="x", line_channel_access_token="x", allowed_group_ids=frozenset(),
+                 data_dir=Path("."), settle_flex=True, liff_id="2001234567-AbCdEfGh",
+                 liff_ledger_id="2001234567-LeDgErXx", line_login_channel_id="2001234567", group_deletion="on",
+                 backup_purge_days=90 if big else 14)
+    conf = group_conf.GroupConf(
+        "C" + "0" * 32, True, kind != "notice_disabled", "MY", "MYR", "Asia/Kuala_Lumpur", None, None, 12 if big else 4,
+        date(2027, 1, 30), True, frozenset(), "done", "2026-12-01T00:00:00.000Z", trip_ref="a1b2c3")
+    gs = group_conf.apply(s, conf)
+    if kind in ("notice", "notice_disabled"):
+        view = purge.notice_view(gs, conf, date(2027, 12, 31) if big else date(2027, 1, 30))
+    elif kind == "now":
+        view = purge.now_view(gs, conf, 1_800_000_000)
+    else:
+        view = purge.end_card(gs, conf, 1_800_000_000, 9999 if big else 42, 999 if big else 17, big)
+    title, lines, actions, opts = view
+    return setup.card(title, lines, actions, opts.get("accent", flex.DARK), opts.get("per_row", 2),
+                      opts.get("primary", 0), opts.get("note"))
 
 
 SETUP_KINDS = ["enable", "leave", "country", "country_more", "settle", "settle_other", "dates", "end", "members",

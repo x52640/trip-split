@@ -252,7 +252,7 @@ def log_event(settings: Settings, event: str, **fields) -> None:
 
 
 def purge(settings: Settings, conn, group_ids: list[str] | None = None) -> dict:
-    """到期清除：學到的說法只留正規化說法＋理解＋次數（group_ids＝只清這些群組；None＝全部）；審查紀錄刪掉。"""
+    """清空例句：學到的說法只留正規化說法＋理解＋次數（group_ids＝只清這些群組；None＝全部）；審查紀錄刪掉。"""
     if group_ids is None:
         blanked = conn.execute("UPDATE learned_phrases SET example_text='' WHERE example_text<>''").rowcount
     else:

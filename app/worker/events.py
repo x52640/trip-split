@@ -19,10 +19,9 @@ MIN_EXTRACT_SEC = 3       # 剩餘工作時間少於此值就不呼叫 LLM
 MIN_RETRY_SEC = 8         # 解析失敗重試需要的最少剩餘時間
 DOWNLOAD_WAIT_RESERVE = 10  # 等圖片下載時，至少留給 LLM 的秒數
 CLEANUP_INTERVAL_SEC = 60
-RETENTION_INTERVAL_SEC = 24 * 3600
 
 
-STALE_BUTTON = "這個按鈕已經停用了。打「@我 選單」看現在能做的事"
+from ..group_conf import STALE_BUTTON  # noqa: E402,F401 — 舊按鈕提示（上一趟的按鈕也用同一句）
 _STALE_CMD = re.compile(r"cmd=([a-z_]{1,30})(&.*)?", re.S)
 
 
@@ -32,7 +31,14 @@ def stale_postback(event: dict) -> bool:
     data = (event.get("postback") or {}).get("data")
     if not isinstance(data, str) or len(data) > 300 or not (m := _STALE_CMD.fullmatch(data)):
         return False
-    return m[1] not in commands.POSTBACK_COMMANDS and m[1] != "setup"
+    return m[1] not in commands.POSTBACK_COMMANDS and m[1] not in ("setup", "purge")
+
+
+def _tr(q: dict) -> dict:
+    """旅程記號（§5.7a）：有帶 → {"tr": …}（格式怪也照樣交給伺服器比對，一定不符）；沒帶 → {}（伺服器當 None，
+    只在 legacy 群組有效）。"""
+    tr = q.get("tr", [None])[0]
+    return {"tr": tr[:32]} if tr is not None else {}
 
 
 def postback_command(event: dict) -> tuple[str, int | None, dict] | None:
@@ -52,7 +58,9 @@ def postback_command(event: dict) -> tuple[str, int | None, dict] | None:
     if cmd in commands.SEQ_POSTBACKS:
         if not re.fullmatch(r"[1-9]\d{0,6}", one("seq")):
             return None
-        return cmd, int(one("seq")), {}
+        # 旅程記號（§5.7a）：上線前的舊卡沒帶 → None（只在 legacy 群組有效）；格式怪 → 照樣交給伺服器比對（一定不符）
+        tr = q.get("tr", [None])[0]
+        return cmd, int(one("seq")), {"tr": tr[:32] if tr is not None else None}
     if cmd == "choice":
         from ..choices import OPT_RE, TOKEN_RE
         if not (TOKEN_RE.fullmatch(one("id")) and OPT_RE.fullmatch(one("opt"))):
@@ -72,7 +80,7 @@ def postback_command(event: dict) -> tuple[str, int | None, dict] | None:
         if not (re.fullmatch(r"[1-9]\d?", one("n"))
                 and group_conf.MIN_MEMBERS <= int(one("n")) <= group_conf.MAX_MEMBERS):
             return None
-        return cmd, None, {"n": int(one("n"))}
+        return cmd, None, {"n": int(one("n")), **_tr(q)}
     if cmd == "welcome":
         if not re.fullmatch(r"U[0-9A-Za-z_-]{1,48}", one("u")):
             return None
@@ -81,13 +89,13 @@ def postback_command(event: dict) -> tuple[str, int | None, dict] | None:
         if one("rate"):                          # 舊卡：cmd=fx_set&rate=8.4270＝(MYR, TWD)（§5.9）
             if not re.fullmatch(r"\d{1,2}(\.\d{1,4})?", one("rate")):
                 return None
-            return cmd, None, {"rate": one("rate")}
+            return cmd, None, {"rate": one("rate"), **_tr(q)}
         from .. import currency
         c, b, n, d, f = one("c"), one("b"), one("n"), one("d"), one("f")
         if not (currency.is_supported(c) and currency.is_supported(b) and c != b
                 and re.fullmatch(r"[1-9]\d{0,29}", n) and re.fullmatch(r"[1-9]\d{0,29}", d) and f in ("", "1")):
             return None
-        return cmd, None, {"c": c, "b": b, "n": n, "d": d, **({"f": "1"} if f else {})}
+        return cmd, None, {"c": c, "b": b, "n": n, "d": d, **({"f": "1"} if f else {}), **_tr(q)}
     if cmd in ("settle", "settle_detail") and one("cur"):     # 結算目標（§5.4）；沒帶＝照群組設定
         from .. import currency
         if not (one("cur") == "original" or currency.is_supported(one("cur"))):

@@ -401,16 +401,23 @@ def test_migration_v19_keeps_every_row_and_schema(tmp_path: Path):
         before = {t: _dump(c, t) for t in _SAME_TABLES + ("expenses", "group_settings", "fx_live_quotes")}
         schema = {t: (_cols(c, t), _fks(c, t), _indexes(c, t)) for t in ("expenses", "group_settings")}
         fx_before = _dump(c, "fx_quotes")
-    assert migrate(path) == 20 == len(MIGRATIONS)
+    assert migrate(path) == 21 == len(MIGRATIONS)
     with connect(path) as c:
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
         assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1               # 平常連線照舊 ON
-        # v20 在 group_settings 尾端加了 suspended_at、suspend_prev_enabled（舊列都是 NULL）；比對時去掉
-        v20 = {"group_settings": 2}
+        # v20 在 group_settings 尾端加了 suspended_at、suspend_prev_enabled（舊列都是 NULL）；
+        # v21 再加 trip_started_at（＝enabled_at）、delete_extended（0）與 5 個 NULL 欄，groups 加 trip_ref（'legacy'）。
+        # 比對時去掉尾端（值另外驗）
+        v20 = {"group_settings": 9, "groups": 1}
         for t in _SAME_TABLES + ("expenses", "group_settings"):
             rows = _dump(c, t)
+            if t == "group_settings":
+                assert c.execute("SELECT COUNT(*) FROM group_settings "
+                                 "WHERE trip_started_at IS NOT enabled_at").fetchone()[0] == 0
+                assert all(r[-9:-7] == (None, None) and r[-6:] == (0, None, None, None, None, None) for r in rows)
+            elif t == "groups":
+                assert all(r[-1] == "legacy" for r in rows)
             if t in v20:
-                assert all(r[-v20[t]:] == (None,) * v20[t] for r in rows), t
                 rows = [r[:-v20[t]] for r in rows]
             assert rows == before[t], t                                          # 逐列相同（含原 id）
         for t in ("expenses", "group_settings"):
@@ -437,7 +444,7 @@ def test_migration_v19_keeps_every_row_and_schema(tmp_path: Path):
         assert ledger.get_fx(c, "G") == Decimal("8.4746") and ledger.get_fx(c, "H") is None
         avg = fx_receipt.average(c, "G", "MYR", "TWD")                  # B 批：平均改用原始總額（不先捨入）
         assert (avg.n, avg.rate) == (1, Fraction(1000000, 118000))
-    assert migrate(path) == 20                                                   # 重跑不動
+    assert migrate(path) == 21                                                   # 重跑不動
 
 
 def test_after_v19_can_record_jpy_set_japan_and_settle_jpy(tmp_path: Path):

@@ -3,7 +3,7 @@
 
 import pytest
 
-from app import card_samples, flex, setup
+from app import card_samples, flex, purge, setup
 from app.worker.events import STALE_BUTTON, postback_command, stale_postback
 
 GONE = ("天氣", "旅遊", "景點", "美食", "行程", "聊天", "閒聊", "🌤", "下雨")
@@ -56,7 +56,8 @@ def test_every_button_is_handled(name, action):
     assert not any(w in label for w in GONE), (name, label)
     if action["type"] in ("postback", "datetimepicker"):
         ev = _event(action["data"], action["type"] == "datetimepicker")
-        assert setup.parse(ev) is not None or postback_command(ev) is not None, (name, label, action["data"])
+        assert setup.parse(ev) is not None or purge.parse(ev) is not None or postback_command(ev) is not None, \
+            (name, label, action["data"])
     elif action["type"] == "message":            # 群組裡 message action 不帶 @我，機器人收不到：不該出現
         pytest.fail(f"{name}: message 按鈕 {label}")
     else:
@@ -69,6 +70,7 @@ def test_stale_postback_is_friendly_not_unknown():
     assert stale_postback(_event("cmd=travel&q=x"))
     assert not stale_postback(_event("cmd=settle"))
     assert not stale_postback(_event("cmd=setup&step=nope"))
+    assert not stale_postback(_event("cmd=purge&step=nope"))
     assert not stale_postback(_event("foo")) and not stale_postback(_event("cmd=" + "x" * 400))
     assert "選單" in STALE_BUTTON
 

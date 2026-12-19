@@ -6,7 +6,7 @@ import asyncio
 import dataclasses
 import logging
 
-from .. import clarify, commands, hosts, intent, learn, ledger, liff, setup
+from .. import clarify, commands, hosts, intent, learn, ledger, liff, purge, setup
 from ..context import BudgetExceeded, Ctx, JobClosed, Reply
 from ..entries import EntryPlan, IntentPlan
 from ..extractor import ExtractorError
@@ -46,6 +46,10 @@ class TextHandlersMixin:
         if job["event_type"] == "join" and payload.get("replyToken"):
             await self._handle_quick(job, payload, lambda: commands.write(
                 self.db, self.settings, ctx, lambda conn: setup.join_reply(conn, self.settings, ctx)))
+            return
+        if user_id and job["event_type"] == "postback" and (pp := purge.parse(payload)) is not None:
+            await self._handle_quick(job, payload, lambda: purge.run(self.db, self.settings, ctx, *pp,
+                                                                         on_checkpoint_fail=self._checkpoint_later))
             return
         if user_id and job["event_type"] == "postback":
             parsed = setup.parse(payload)
@@ -153,6 +157,12 @@ class TextHandlersMixin:
                 await self._start_quote_edit(job, payload, ctx, seqs[0])
                 return
         elif etype == "postback":
+            if (pp := purge.parse(payload)) is not None:        # 到期刪除的按鈕（延後／現在就刪／結束這趟）
+                ctx = Ctx(group_id=gid, event_id=eid, user_id=user_id, text="刪除", event_at=job["event_at"],
+                          deadline_at=job["deadline_at"])
+                await self._handle_quick(job, payload, lambda: purge.run(self.db, self.settings, ctx, *pp,
+                                                                         on_checkpoint_fail=self._checkpoint_later))
+                return
             if (sp := setup.parse(payload)) is not None:
                 ctx = Ctx(group_id=gid, event_id=eid, user_id=user_id, text="設定", event_at=job["event_at"],
                           deadline_at=job["deadline_at"])

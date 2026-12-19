@@ -243,7 +243,7 @@ def test_migration_on_existing_v1_db(tmp_path):
         conn.execute("INSERT INTO expenses (group_id, seq_no, payer_member_id, amount_minor, currency, "
                      "occurred_on, source, source_event_id, source_item_index, created_by, created_at, "
                      "updated_at) VALUES ('G',1,1,100,'MYR','2027-01-09','text','E',0,'U','x','x')")
-    assert migrate(path) == len(MIGRATIONS) == 20
+    assert migrate(path) == len(MIGRATIONS) == 21
     with connect(path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM groups").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM llm_slots").fetchone()[0] == 0

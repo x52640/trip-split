@@ -1,7 +1,7 @@
 """機器人問發話者的問題（SPEC §7.5）：送出的訊息 id → 原句與問答紀錄（clarify_messages）。
 
 原發話者長按回覆那則問題（不用 @）→ worker 把「原句＋問題＋回答」再給 LLM 理解一次（intent.followup_plan）。
-只有原發話者能回答；同一題最多追問 MAX_FOLLOWUPS 次（intent.py）。24 小時後清掉，保存期限到期時整個群組刪掉。
+只有原發話者能回答；同一題最多追問 MAX_FOLLOWUPS 次（intent.py）。24 小時後清掉；到期整群刪除時一併刪（app/deletion.py）。
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ def forget_text(conn, group_id: str, user_id: str, text: str) -> None:
 
 
 def purge(conn, group_ids: list[str]) -> int:
-    """保存期限到期：這些群組的問題（含原句）全部刪掉。"""
+    """這些群組的問題（含原句）全部刪掉。"""
     if not group_ids:
         return 0
     marks = ",".join("?" * len(group_ids))

@@ -45,6 +45,9 @@ class FakeLine:
         self.info_calls = 0
         self.group_names: dict[str, str] = {}      # GET /v2/bot/group/{id}/summary 的 groupName（沒有 → 404）
         self.summary_calls = 0
+        # 推播只有到期刪除預告能用（settlement-report §5.3）：push_response 設了才收（status, body），否則照舊 403＋forbidden
+        self.push_response: tuple[int, dict] | None = None
+        self.pushes: list[tuple[dict, dict]] = []   # (body, headers)
 
     def texts(self) -> list[str]:
         """每次回覆的訊息文字合併成一個字串。"""
@@ -52,6 +55,10 @@ class FakeLine:
                 for r in self.replies]
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v2/bot/message/push" and self.push_response is not None:
+            self.pushes.append((json.loads(request.content), dict(request.headers)))
+            status, body = self.push_response
+            return httpx.Response(status, json=body)
         if re.search(r"/message/(push|multicast|broadcast|narrowcast)", request.url.path):
             self.forbidden.append(request.url.path)
             return httpx.Response(403)
@@ -320,6 +327,11 @@ class Bot:
     def rows(self, sql: str, args=()):
         with self.db() as conn:
             return conn.execute(sql, args).fetchall()
+
+    @property
+    def tr(self) -> str:
+        """測試群組的旅程記號（settlement-report §5.7a；記帳卡按鈕的 &tr=）。"""
+        return self.rows("SELECT trip_ref FROM groups WHERE group_id=?", (GROUP,))[0][0]
 
     def setup_roster(self, names=(("Uuser1", "Remus"), ("Uming", "阿明"), ("Uwang", "小王"),
                                   ("Ujie", "阿傑")), confirm=True):

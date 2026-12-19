@@ -121,7 +121,7 @@ def test_friend_enable_blocked_writes_nothing(bot, tap):
     before = dict(gconf(bot, FG))
     n_audit = len(bot.rows("SELECT * FROM host_audit"))
     out = tap("cmd=setup&step=enable", user=FRIEND, group=FG)
-    assert out == hosts.SUSPENDED
+    assert hosts.SUSPENDED in out     # ＋〔🗑 現在就刪〕等按鈕（§5.4）
     assert "已被擁有者暫停" in tap("cmd=setup&step=enable", user=STRANGER, group=FG)
     assert dict(gconf(bot, FG)) == before
     assert len(bot.rows("SELECT * FROM host_audit")) == n_audit
@@ -136,14 +136,14 @@ def test_prompt_and_join_while_suspended_keep_wizard_step(bot, tap, fake_line):
     tap("cmd=setup&step=country&v=TW&w=1", user=FRIEND, group=FG)
     assert gconf(bot, FG)["setup_step"] == "dates"
     suspend(bot, FG)
-    assert bot.send("哈囉", user=FRIEND, group=FG) == hosts.SUSPENDED
+    assert hosts.SUSPENDED in bot.send("哈囉", user=FRIEND, group=FG)     # ＋〔🗑 現在就刪〕等按鈕（§5.4）
     assert gconf(bot, FG)["setup_step"] == "dates"
     assert "要在這個群組啟用記帳嗎？" in bot.send("哈囉", user=ADMIN, group=FG)
     assert gconf(bot, FG)["setup_step"] == "dates"
     post_events(bot.client, [{"type": "join", "mode": "active", "timestamp": TS, "webhookEventId": "J1",
                               "replyToken": "rt-J1", "source": {"type": "group", "groupId": FG}}])
     bot.drain()
-    assert bot.line.texts()[-1] == hosts.SUSPENDED
+    assert hosts.SUSPENDED in bot.line.texts()[-1]     # ＋〔🗑 現在就刪〕等按鈕（§5.4）
     assert gconf(bot, FG)["setup_step"] == "dates"
     assert "已恢復" in resume(bot, FG)["message"]
     g = gconf(bot, FG)
@@ -188,7 +188,7 @@ def test_resume_revoked_host_stays_off_and_revoke_restore_keep_suspension(bot, t
     suspend(bot, FG)
     admin(bot, "restore", id=hid)
     assert gconf(bot, FG)["suspended_at"] is not None
-    assert tap("cmd=setup&step=enable", user=FRIEND, group=FG) == hosts.SUSPENDED
+    assert hosts.SUSPENDED in tap("cmd=setup&step=enable", user=FRIEND, group=FG)     # ＋〔🗑 現在就刪〕等按鈕（§5.4）
 
 
 def test_resume_after_bot_left_stays_off(bot, tap):

@@ -93,7 +93,8 @@ def join_press(conn, settings: Settings, ctx: Ctx) -> Reply:
     if join_web_action(settings, ctx.group_id) is not None:
         return join_card(conn, settings, ctx, f"按下面〔{JOIN_LABEL}〕，填你的名字和別名就能加入", shrink=False,
                          result={"command": "join", "web": True})
-    name = normalize(row["display_name"] if row is not None else "")
+    # 上一趟的成員（〔結束這趟〕後設回未加入、暱稱保留；settlement-report §5.7 Q13）→ 用舊暱稱；否則 LINE 名稱
+    name = normalize((row["nickname"] or row["display_name"]) if row is not None else "")
     if not name:
         return Reply([f"取不到你的 LINE 名稱。{TYPE_FALLBACK}"], {"command": "join", "error": "no_name"})
     if reason := _bad_nickname(name):

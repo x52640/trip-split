@@ -206,15 +206,17 @@ def country_view(w: bool, current: str | None, has_entries: bool, page: int = 0)
             {"per_row": 2, "note": COUNTRY_NOTE if has_entries else "沒有的國家：選幣別相同的國家，之後可再改"})
 
 
-def start_view(w: bool, today: date, current: date | None) -> tuple:
+def start_view(w: bool, today: date, current: date | None, deletion: bool = False) -> tuple:
+    """deletion：GROUP_DELETION=on（到期整群刪除；settlement-report §5.9）才講刪除日怎麼算。"""
     lo, hi = today - timedelta(days=START_PAST_DAYS), today + timedelta(days=START_FUTURE_DAYS)
-    lines = ["回程日＋21 天後，我會刪掉收據照片與訊息原文（帳目保留）。"]
+    lines = ["回程日＋21 天後整個帳本（帳、收據、成員）會刪除；刪除前會提醒大家下載報告。"] if deletion else []
     if current:
         lines.append(f"目前出發日：{current.isoformat()}")
     return (("② " if w else "") + "出發日是哪天？", lines,
             [date_action("📅 選出發日", "start", current or today, lo, hi, w),
              pb("還沒確定", "dates_skip", w="1" if w else None)],
-            {"per_row": 1, "primary": 1, "note": "還沒確定：保存期限＝啟用日＋60 天，之後可在「@我 設定」改"})
+            {"per_row": 1, "primary": 1, "note": "還沒確定：帳本保留到這趟開始＋60 天，之後可在「@我 設定」改"
+             if deletion else "還沒確定也沒關係，之後可在「@我 設定」改"})
 
 
 def end_view(w: bool, start: date, today: date, current: date | None) -> tuple:
@@ -242,7 +244,7 @@ def summary_lines(view: dict) -> list[str]:
     trip = f"{view['start']} ～ {view['end']}" if view["start"] or view["end"] else "還沒確定"
     trip = trip.replace("None", "?")
     return [f"國家：{view['country']}", f"幣別：{view['currency']}（新記帳預設）", f"時區：{view['tz']}",
-            f"旅程：{trip}", f"保存到：{view['retention']}", f"人數：{view['members']} 人（每筆最多 {view['max_split']} 人分）",
+            f"旅程：{trip}", *([f"保存到：{view['retention']}"] if view.get("retention") else []), f"人數：{view['members']} 人（每筆最多 {view['max_split']} 人分）",
             f"結算幣別：{group_conf.settle_label(view.get('settle_currency'))}",
             f"結算後 @：{'開' if view['mentions'] else '關'}",
             f"共同管理員：{'、'.join(view['co_admins']) or '無'}"]
@@ -259,8 +261,11 @@ def web_start_view(action: dict, title: str = "✅ 已啟用記帳！") -> tuple
     return (title, [WEB_INTRO], [action], {"per_row": 1, "primary": 1, "accent": flex.GREEN, "note": WEB_NOTE})
 
 
-def summary_view(view: dict, can_edit: bool, owner: bool, note: str | None = None, web: dict | None = None) -> tuple:
-    """web：有設定網頁 → 改國家／日期／人數三顆換成一顆〔⚙️ 修改設定〕（開網頁、預填目前值）。"""
+def summary_view(view: dict, can_edit: bool, owner: bool, note: str | None = None, web: dict | None = None,
+                 purge_actions: list[dict] | None = None, remind: str | None = None) -> tuple:
+    """web：有設定網頁 → 改國家／日期／人數三顆換成一顆〔⚙️ 修改設定〕（開網頁、預填目前值）。
+    purge_actions：〔⏳ 延後 14 天〕〔🗑 現在就刪〕〔🏁 結束這趟〕（purge.purge_buttons；settlement-report §5.4）。
+    remind：§5.2 的「📦 帳本將在 M/D 刪除，請先下載報告」（灰字最後一行）。"""
     actions = []
     if can_edit:
         edit = [web] if web is not None else [pb("🌏 改國家", "edit", v="country"), pb("📅 改日期", "edit", v="dates"),
@@ -271,8 +276,17 @@ def summary_view(view: dict, can_edit: bool, owner: bool, note: str | None = Non
                    pb(SETTLE_LABEL, "settle_pick")]
         if owner:
             actions += [pb("🛡 共同管理員", "coadmin"), pb("⏸ 停用記帳", "disable")]
-    tail = note or ("（保存到＝回程日＋21 天；到期刪收據照片與訊息原文，帳目保留）" if can_edit
-                    else "只有管理員或共同管理員可以修改")
+    actions += purge_actions or []
+    if note:
+        tail = note
+    elif not can_edit:
+        tail = "只有管理員或共同管理員可以修改"
+    elif view.get("retention"):
+        tail = "（保存到＝回程日＋21 天；到期整個帳本刪除，刪除前會提醒大家下載報告）"
+    else:
+        tail = "（改設定不影響已經記的帳）"
+    if remind:
+        tail = f"{tail}\n{remind}"
     return ("⚙️ 群組設定", summary_lines(view), actions, {"per_row": 2, "note": tail})
 
 
@@ -313,8 +327,9 @@ def settle_other_view() -> tuple:
             [pb("↩ 回上一步", "settle_pick", "（結算幣別）")], {"per_row": 1})
 
 
-def disable_view() -> tuple:
-    return ("確定停用這個群組的記帳？", ["帳本會保留；停用後我只會回「要啟用嗎」的卡，不會記帳。",
+def disable_view(keep: str = "帳本會保留") -> tuple:
+    """keep：purge.keep_phrase（GROUP_DELETION=on →「帳本保留到 M/D」，到期照樣刪除）。"""
+    return ("確定停用這個群組的記帳？", [f"{keep}；停用後我只會回「要啟用嗎」的卡，不會記帳。",
                                    "要恢復：管理員 @我 → 按〔✅ 啟用記帳〕。"],
             [pb("⏸ 確定停用", "disable_yes"), pb("取消", "show", "（看設定）")],
             {"per_row": 2, "primary": 1, "accent": flex.RED})
@@ -356,7 +371,7 @@ def view_of(conn, conf: GroupConf) -> dict:
     return {"country": _country_label(conf.country), "currency": conf.currency, "tz": conf.tz,
             "start": conf.trip_start.isoformat() if conf.trip_start else None,
             "end": conf.trip_end.isoformat() if conf.trip_end else None,
-            "retention": conf.retention_until.isoformat(), "members": conf.expected_members,
+            "retention": None, "members": conf.expected_members,
             "max_split": conf.max_split, "mentions": conf.settle_mentions, "settle_currency": conf.settle_currency,
             "co_admins": sorted(names.get(u, "（已離開）") for u in conf.co_admins)}
 
@@ -379,19 +394,33 @@ def enable_prompt(conn, settings: Settings, ctx: Ctx) -> Reply:
     if _suspended(conn, ctx.group_id):
         # 擁有者暫停中：不管誰 @我 都不寫 setup_step（保留暫停前的精靈進度）；不是擁有者 → 暫停說明
         if not settings.is_global_owner(ctx.user_id):
-            return _suspended_reply("enable_prompt")
-        return build(enable_view(), settings, {"step": "enable_prompt"})
+            return _suspended_reply(conn, settings, ctx, "enable_prompt")
+        return build(_with_purge(conn, settings, ctx, enable_view()), settings, {"step": "enable_prompt"})
     if hosts.is_approved(conn, settings, ctx.user_id):
         group_conf.ensure_row(conn, ctx.group_id)
         group_conf.update(conn, ctx.group_id, setup_step="enable")
-    return build(enable_view(), settings, {"step": "enable_prompt"})
+    return build(_with_purge(conn, settings, ctx, enable_view()), settings, {"step": "enable_prompt"})
+
+
+def _with_purge(conn, settings: Settings, ctx: Ctx, view: tuple) -> tuple:
+    """啟用過、現在沒啟用（停用／暫停／撤銷）的群組：卡片多〔⬇️ 下載報告〕〔🗑 現在就刪〕（settlement-report §5.4）
+    與「帳本保留到 M/D」（§5.9）。從沒啟用過 → 原樣。"""
+    from . import purge
+    conf = group_conf.load(conn, ctx.group_id, settings)
+    extra = purge.disabled_actions(settings, conf)
+    if not extra:
+        return view
+    title, lines, actions, opts = view
+    lines = [*lines, f"・停用中：{purge.keep_phrase(settings, conf)}；不再用了可以按〔🗑 現在就刪〕"
+                     "（管理員本人；先〔⬇️ 下載報告〕留紀錄）"]
+    return title, lines, [*actions, *extra], opts
 
 
 def join_reply(conn, settings: Settings, ctx: Ctx) -> Reply:
     """bot 被邀進未啟用的群組（join 事件）→ 主動回啟用卡（說明私人機器人、要核准）。
     擁有者暫停中的群組：不是擁有者（join 事件通常沒有 userId）→ 暫停說明。"""
     if _suspended(conn, ctx.group_id) and not settings.is_global_owner(ctx.user_id):
-        return _suspended_reply("join")
+        return _suspended_reply(conn, settings, ctx, "join")
     return build(enable_view(), settings, {"step": "join"})
 
 
@@ -400,15 +429,31 @@ def _suspended(conn, group_id: str) -> bool:
     return row is not None and row["suspended_at"] is not None
 
 
-def _suspended_reply(step: str) -> Reply:
-    return Reply([hosts.SUSPENDED], {"command": "setup", "step": step, "error": "suspended"})
+def _suspended_reply(conn, settings: Settings, ctx: Ctx, step: str) -> Reply:
+    """擁有者暫停中：說明（on →「帳本保留到 M/D」）＋〔⬇️ 下載報告〕〔🗑 現在就刪〕（Q15、§5.4；啟用過才有）。"""
+    from . import purge
+    conf = group_conf.load(conn, ctx.group_id, settings)
+    text = hosts.suspended_text(purge.keep_phrase(settings, conf))
+    result = {"command": "setup", "step": step, "error": "suspended"}
+    extra = purge.disabled_actions(settings, conf)
+    if not extra:
+        return Reply([text], result)
+    return build(("⏸ 記帳已被擁有者暫停", [text], extra, {"per_row": 1}), settings, result)
 
 
 def summary(conn, settings: Settings, ctx: Ctx, note: str | None = None, prefix: str | None = None) -> Reply:
+    """設定摘要卡。呼叫端持有寫入交易：GROUP_DELETION=on 時這裡可能寫 delete_announced_on（§5.2 提醒）。"""
+    from . import purge
+    remind = purge.remind(conn, settings, ctx.group_id)          # 先寫公告日，下面讀到的設定才一致
     conf = group_conf.load(conn, ctx.group_id, settings)
     can = _can_edit(settings, conf, ctx.user_id)
+    owner = settings.is_owner_admin(ctx.user_id)
     web = web_action(settings, ctx.group_id, WEB_EDIT_LABEL) if can and conf.enabled else None
-    return build(summary_view(view_of(conn, conf), can, settings.is_owner_admin(ctx.user_id), note, web), settings,
+    view = view_of(conn, conf)
+    if purge.deletion_on(settings) and conf.exists:
+        view["retention"] = purge.md(group_conf.shown_delete_on(conf, purge.today_of(conf)))
+    actions = purge.purge_buttons(settings, conf, can, owner) if conf.enabled_at else []
+    return build(summary_view(view, can, owner, note, web, actions, remind), settings,
                  {"step": "show", "editable": can}, prefix)
 
 
@@ -430,24 +475,24 @@ def end_error(d: date, start: date, today: date, check_past: bool = True) -> str
 
 
 def dates_values(conf: GroupConf, today: date, start: date | None, end: date | None, tzinfo=None) -> dict:
-    """旅程日期要寫的欄位（含保存期限：回程日＋21 天；沒回程日＝啟用日＋60 天）。
-    tzinfo：算啟用日用的時區（同一次也改了國家 → 新國家的時區；預設＝群組目前時區）。"""
+    """旅程日期要寫的欄位（含保存期限：回程日＋21 天；沒回程日＝這趟起算日＋60 天）。
+    tzinfo：算起算日用的時區（同一次也改了國家 → 新國家的時區；預設＝群組目前時區）。"""
     if end is not None:
         keep = group_conf.retention_for(end, today)
     else:
-        keep = group_conf.retention_for(None, group_conf.enabled_on(conf, tzinfo or _tz(conf), today))
+        keep = group_conf.retention_for(None, group_conf.trip_started_on(conf, tzinfo or _tz(conf), today))
     return {"trip_start": start.isoformat() if start else None, "trip_end": end.isoformat() if end else None,
             "retention_until": keep.isoformat()}
 
 
 def country_values(conf: GroupConf, code: str, now: datetime | None = None) -> dict:
-    """改國家要寫的欄位：國家、預設幣別、時區；沒有回程日 → 保存期限用新時區的啟用日重算（§5.6）。
-    啟用日與沒有啟用紀錄時的備援日（「今天」）一律用新國家的時區算。now：測試用（UTC aware）。"""
+    """改國家要寫的欄位：國家、預設幣別、時區；沒有回程日 → 保存期限用新時區的起算日重算（§5.6）。
+    起算日（trip_started_at，沒有就啟用日）與都沒紀錄時的備援日（「今天」）一律用新國家的時區算。now：測試用（UTC aware）。"""
     _, _, cur, tz_name = COUNTRIES[code]
     values = {"country": code, "currency": cur, "tz": tz_name}
     if conf.trip_end is None and code != conf.country:
         tz = ZoneInfo(tz_name)
-        day = group_conf.enabled_on(conf, tz, (now or datetime.now(UTC)).astimezone(tz).date())
+        day = group_conf.trip_started_on(conf, tz, (now or datetime.now(UTC)).astimezone(tz).date())
         values["retention_until"] = group_conf.retention_for(None, day).isoformat()
     return values
 
@@ -509,6 +554,16 @@ def apply_members(conn, settings: Settings, ctx: Ctx, conf: GroupConf, n: int, e
     return done, confirmed
 
 
+def _deleting(settings: Settings) -> bool:
+    from . import purge
+    return purge.deletion_on(settings)
+
+
+def _keep_suffix(conn, settings: Settings, group_id: str) -> str:
+    from . import purge
+    return purge.keep_suffix(conn, settings, group_id)
+
+
 def _err(settings: Settings, text: str, code: str) -> Reply:
     return Reply([text], {"command": "setup", "error": code})
 
@@ -526,12 +581,12 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
         if step == "enable":
             check = hosts.enable_check(conn, settings, conf, uid)
             if check == "suspended":          # 擁有者暫停中：不 claim、不寫任何欄位
-                return _suspended_reply("enable")
+                return _suspended_reply(conn, settings, ctx, "enable")
             if check == "other":
                 return Reply([hosts.OTHER_OWNER], {"command": "setup", "step": "enable", "error": "other_owner"})
             if check == "limit":
                 hosts.touch_name(conn, uid, params.get("display_name"))
-                return Reply([hosts.limit_message(conn, uid)], {"command": "setup", "step": "enable",
+                return Reply([hosts.limit_message(conn, uid, _deleting(settings))], {"command": "setup", "step": "enable",
                                                                 "error": "host_limit"})
             if check == "apply":
                 code, text = hosts.apply(conn, ctx.group_id, uid, params.get("display_name"),
@@ -564,9 +619,13 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
         local = now.astimezone(_tz(conf)).date()
         if conf.suspended_at:       # 只有擁有者到得了這裡（enable_check）：在場手動覆寫＝清掉暫停
             hosts.log(conn, uid, "group_resume", None, group=ctx.group_id, result="owner_enable")
-        group_conf.update(conn, ctx.group_id, enabled=1, enabled_at=now.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        stamp = now.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        # 這趟的起算時間：第一次啟用＝現在；重新啟用照舊（同一趟，「沒回程日＋60」不因停用再啟用而重來）
+        started = conf.trip_started_at or stamp
+        start_day = group_conf.local_day(started, _tz(conf)) or local
+        group_conf.update(conn, ctx.group_id, enabled=1, enabled_at=stamp, trip_started_at=started,
                           setup_step="country", suspended_at=None, suspend_prev_enabled=None,
-                          retention_until=group_conf.retention_for(conf.trip_end, local).isoformat())
+                          retention_until=group_conf.retention_for(conf.trip_end, start_day).isoformat())
         if (web := web_action(settings, ctx.group_id)) is not None:     # 有設定網頁：只回一張〔⚙️ 開始設定〕
             return build(web_start_view(web), settings, {"step": "enable", "web": True})
         return build(country_view(True, conf.country, _has_entries(conn, ctx.group_id)), settings,
@@ -577,7 +636,8 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
             return build(country_view(False, conf.country, _has_entries(conn, ctx.group_id)), settings,
                          {"step": "edit_country"})
         if field == "dates":
-            return build(start_view(False, today, conf.trip_start), settings, {"step": "edit_dates"})
+            return build(start_view(False, today, conf.trip_start, _deleting(settings)), settings,
+                         {"step": "edit_dates"})
         return build(members_view(False, conf.expected_members, len(ledger.active_roster(conn, ctx.group_id))),
                      settings, {"step": "edit_members"})
     if step == "country_page":
@@ -589,16 +649,18 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
         group_conf.update(conn, ctx.group_id, **values, **({"setup_step": "dates"} if w else {}))
         done = f"✅ 國家：{_country_label(code)}（幣別 {values['currency']}）"
         if "retention_until" in values and values["retention_until"] != conf.retention_until.isoformat():
-            done += f"（保存到 {values['retention_until']}）"
+            done += _keep_suffix(conn, settings, ctx.group_id)
         if w:
             conf = group_conf.load(conn, ctx.group_id, settings)
-            return build(start_view(True, _today(conf), conf.trip_start), settings, {"step": "country"}, done)
+            return build(start_view(True, _today(conf), conf.trip_start, _deleting(settings)), settings,
+                         {"step": "country"}, done)
         note = COUNTRY_NOTE if _has_entries(conn, ctx.group_id) else None
         return summary(conn, settings, ctx, note=note, prefix=done)
     if step == "start":
         d = params["date"]
         if bad := start_error(d, today):
-            return build(start_view(w, today, conf.trip_start), settings, {"step": "start", "error": "date"}, bad)
+            return build(start_view(w, today, conf.trip_start, _deleting(settings)), settings,
+                         {"step": "start", "error": "date"}, bad)
         group_conf.update(conn, ctx.group_id, trip_start=d.isoformat())
         cur_end = conf.trip_end if conf.trip_end and conf.trip_end >= d else None
         return build(end_view(w, d, today, cur_end), settings, {"step": "start"}, f"✅ 出發日：{d.isoformat()}")
@@ -606,7 +668,7 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
         d = params["date"]
         start = conf.trip_start
         if start is None:
-            return build(start_view(w, today, None), settings, {"step": "end", "error": "no_start"},
+            return build(start_view(w, today, None, _deleting(settings)), settings, {"step": "end", "error": "no_start"},
                          "請先選出發日")
         if bad := end_error(d, start, today):
             return build(end_view(w, start, today, None), settings, {"step": "end", "error": "date"}, bad)
@@ -614,15 +676,15 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
         keep = values["retention_until"]
         group_conf.update(conn, ctx.group_id, trip_end=values["trip_end"], retention_until=keep,
                           **({"setup_step": "members"} if w else {}))
-        return _after_dates(conn, settings, ctx, w, f"✅ 旅程：{start.isoformat()} ～ {d.isoformat()}（保存到 {keep}）")
+        return _after_dates(conn, settings, ctx, w, f"✅ 旅程：{start.isoformat()} ～ {d.isoformat()}"
+                            + _keep_suffix(conn, settings, ctx.group_id))
     if step in ("dates_skip", "end_skip"):
-        enabled_day = group_conf.enabled_on(conf, _tz(conf), today)
-        keep = group_conf.retention_for(None, enabled_day)
+        keep = group_conf.retention_for(None, group_conf.trip_started_on(conf, _tz(conf), today))
         values = {"trip_end": None, "retention_until": keep.isoformat()}
         if step == "dates_skip":
             values["trip_start"] = None
         group_conf.update(conn, ctx.group_id, **values, **({"setup_step": "members"} if w else {}))
-        return _after_dates(conn, settings, ctx, w, f"✅ 日期之後再說（保存到 {keep}＝啟用日＋60 天）")
+        return _after_dates(conn, settings, ctx, w, "✅ 日期之後再說" + _keep_suffix(conn, settings, ctx.group_id))
     if step == "members":
         n = int(params["v"])
         active = ledger.active_roster(conn, ctx.group_id)
@@ -668,10 +730,12 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
         return build(coadmin_view(_coadmin_members(conn, settings, conf)), settings, {"step": "coadmin_toggle"},
                      f"✅ {ledger.label(row)} {'設為' if on else '不再是'}共同管理員")
     if step == "disable":
-        return build(disable_view(), settings, {"step": "disable"})
+        from . import purge
+        return build(disable_view(purge.keep_phrase(settings, conf)), settings, {"step": "disable"})
     if step == "disable_yes":
+        from . import purge
         group_conf.update(conn, ctx.group_id, enabled=0)
-        return Reply(["⏸ 已停用這個群組的記帳（帳本保留）。要恢復：管理員 @我 → 啟用"],
+        return Reply([f"⏸ 已停用這個群組的記帳（{purge.keep_phrase(settings, conf)}）。要恢復：管理員 @我 → 啟用"],
                      {"command": "setup", "step": "disable_yes"})
     return Reply([], {"command": "setup", "error": "format"})
 
@@ -685,7 +749,7 @@ def resume(conn, settings: Settings, ctx: Ctx, conf: GroupConf, prefix: str) -> 
     if step == "country":
         view = country_view(True, conf.country, _has_entries(conn, ctx.group_id))
     elif step == "dates":
-        view = start_view(True, _today(conf), conf.trip_start)
+        view = start_view(True, _today(conf), conf.trip_start, _deleting(settings))
     else:
         view = members_view(True, conf.expected_members, len(ledger.active_roster(conn, ctx.group_id)))
     return build(view, settings, {"step": "resume", "at": step}, prefix)

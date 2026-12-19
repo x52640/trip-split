@@ -33,7 +33,6 @@ from .events import (
     EXTRACT_FAILED_TEXT,
     MIN_EXTRACT_SEC,
     MIN_RETRY_SEC,
-    RETENTION_INTERVAL_SEC,
     TIMEOUT_TEXT,
     card_messages,
     deadline_for,
@@ -57,7 +56,7 @@ class Worker(CoreMixin, DeliveryMixin, TextHandlersMixin, IntentFlowMixin, FxFlo
 
 __all__ = [
     "BUSY_TEXT", "CARD_COMMANDS", "CLEANUP_INTERVAL_SEC", "DOWNLOAD_WAIT_RESERVE", "EXTRACT_FAILED_TEXT",
-    "MIN_EXTRACT_SEC", "MIN_RETRY_SEC", "RETENTION_INTERVAL_SEC", "TIMEOUT_TEXT",
+    "MIN_EXTRACT_SEC", "MIN_RETRY_SEC", "TIMEOUT_TEXT",
     "Worker", "card_messages", "deadline_for", "entry_seqs", "event_type_of",
     "postback_command", "replace_mentions", "strip_self_mentions", "work_left",
     "_GROUP_SETTINGS", "_MESSAGE_ID_RE",

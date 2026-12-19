@@ -4,7 +4,6 @@
     .venv/bin/python scripts/ledger_preview.py              # http://127.0.0.1:8791/liff/ledger?t=…
     .venv/bin/python scripts/ledger_preview.py --port 8800
     .venv/bin/python scripts/ledger_preview.py --viewer Ustranger   # 看「非成員」被擋的畫面
-    .venv/bin/python scripts/ledger_preview.py --expired            # 保存期限已過（收據顯示已過期）
     .venv/bin/python scripts/ledger_preview.py --viewer Upreview-admin   # 擁有者後台（含假用量、系統狀態）／邀請頁
 
 - 只綁 127.0.0.1；資料放在暫存資料夾，結束就刪，不碰 data/ledger.db、不讀 .env、不連 LINE。
@@ -173,18 +172,16 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=8791)
     ap.add_argument("--viewer", default=PEOPLE[0][0], help="假登入的 LINE userId（預設 Remus；Ustranger＝非成員）")
-    ap.add_argument("--expired", action="store_true", help="保存期限設成昨天（收據顯示已過期）")
     a = ap.parse_args()
 
     import uvicorn
 
     from app.main import create_app
     tmp = tempfile.TemporaryDirectory(prefix="ledger-preview-")
-    retention = date(2000, 1, 1) if a.expired else date(2099, 1, 1)
     settings = Settings(line_channel_secret="preview-secret", line_channel_access_token="preview-token",
                         allowed_group_ids=frozenset({GROUP}), data_dir=Path(tmp.name) / "data",
                         admin_user_ids=frozenset({ADMIN}), liff_ledger_id="preview-ledger",
-                        line_login_channel_id="preview", image_retention_until=retention,
+                        line_login_channel_id="preview", image_retention_until=date(2099, 1, 1),
                         expected_member_count=4, tz_display="Asia/Kuala_Lumpur")
     app = create_app(settings, start_worker=False, liff_verifier=DevVerifier(a.viewer), ledger_dev=True)
     seed(Database(settings.db_path), settings)

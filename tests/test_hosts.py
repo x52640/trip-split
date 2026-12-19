@@ -112,7 +112,7 @@ def test_migration_v15_to_v16_keeps_groups(tmp_path):
     conn.execute("INSERT INTO group_settings (group_id, enabled, co_admin_user_ids, updated_at) "
                  "VALUES ('Cold', 1, '[\"Uco\"]', 'x')")
     conn.close()
-    assert migrate(path) == 20
+    assert migrate(path) == 21
     with connect(path) as c:
         row = c.execute("SELECT enabled, owner_user_id, co_admin_user_ids FROM group_settings").fetchone()
         assert tuple(row) == (1, None, '["Uco"]')
@@ -123,7 +123,7 @@ def test_migration_v15_to_v16_keeps_groups(tmp_path):
         assert conf.owner_user_id is None and not conf.owner_active
         gs = group_conf.apply(s, conf)
         assert gs.group_owner_user_id == ""                                   # 舊群組＝擁有者的
-    assert migrate(path) == 20
+    assert migrate(path) == 21
 
 
 # ---- 權限矩陣 ----
@@ -502,14 +502,14 @@ def test_migration_v16_to_v17_defaults_limit_3(tmp_path):
     conn.execute("INSERT INTO hosts (line_user_id, status, created_at, updated_at) VALUES ('Ub','revoked','x','x')")
     conn.execute("INSERT INTO host_invites (nonce, created_at, expires_at) VALUES ('n1','x',9999999999)")
     conn.close()
-    assert migrate(path) == 20
+    assert migrate(path) == 21
     with connect(path) as c:
         assert [r[0] for r in c.execute("SELECT max_groups FROM hosts")] == [3, 3]
         assert c.execute("SELECT max_groups FROM host_invites").fetchone()[0] == 3
         for bad in (0, 11):
             with pytest.raises(Exception):
                 c.execute("UPDATE hosts SET max_groups=? WHERE line_user_id='Ua'", (bad,))
-    assert migrate(path) == 20
+    assert migrate(path) == 21
 
 
 def enable(tap, group, user=FRIEND):

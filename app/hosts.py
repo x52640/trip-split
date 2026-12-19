@@ -94,15 +94,26 @@ def active_groups(conn: sqlite3.Connection, user_id: str) -> int:
 
 LIMIT_REACHED = ("你已經有 {n} 個群組在記帳，達到上限（{limit} 個），所以這個群組沒有啟用。\n"
                  "要再開新群組請聯絡擁有者調高上限，或先在不用的群組 @我 設定 →〔⏸ 停用記帳〕（帳本會保留），再回來按〔✅ 啟用記帳〕。")
+# GROUP_DELETION=on：停用不再是永久保管，帳本照原本的刪除日刪（settlement-report §5.9、Q3）
+KEEP_UNTIL_DUE = "（帳本會保留到原本的刪除日）"
 
 
-def limit_message(conn: sqlite3.Connection, user_id: str) -> str:
+def limit_message(conn: sqlite3.Connection, user_id: str, deletion: bool = False) -> str:
+    """deletion：GROUP_DELETION=on → 「帳本會保留」改成「保留到原本的刪除日」。"""
     row = host_row(conn, user_id)
     limit = row["max_groups"] if row is not None else DEFAULT_MAX_GROUPS
-    return LIMIT_REACHED.format(n=active_groups(conn, user_id), limit=limit)
+    text = LIMIT_REACHED.format(n=active_groups(conn, user_id), limit=limit)
+    return text.replace("（帳本會保留）", KEEP_UNTIL_DUE) if deletion else text
 
 
 SUSPENDED = "這個群組的記帳已被擁有者暫停，帳本都還在。需要的話請聯絡擁有者。"
+
+
+def suspended_text(keep: str) -> str:
+    """keep：purge.keep_phrase 的結果（on＝「帳本保留到 M/D」；off／dry_run＝「帳本會保留」→ 原本的 SUSPENDED）。"""
+    if keep.startswith("帳本保留到"):
+        return f"這個群組的記帳已被擁有者暫停，{keep}。需要的話請聯絡擁有者。"
+    return SUSPENDED
 
 
 def enable_check(conn: sqlite3.Connection, settings: Settings, conf, user_id: str | None) -> str:
@@ -283,7 +294,7 @@ def reject_request(conn: sqlite3.Connection, request_id: int, actor: str) -> str
     return f"已拒絕 {row['display_name'] or NO_NAME} 的申請"
 
 
-def revoke_host(conn: sqlite3.Connection, host_id: int, actor: str) -> str:
+def revoke_host(conn: sqlite3.Connection, host_id: int, actor: str, deletion: bool = False) -> str:
     """撤銷：之後不能再啟用；他名下啟用中的群組全部停用（帳本保留）。重複按不會多做事。"""
     row = conn.execute("SELECT * FROM hosts WHERE host_id=?", (host_id,)).fetchone()
     if row is None:
@@ -297,7 +308,8 @@ def revoke_host(conn: sqlite3.Connection, host_id: int, actor: str) -> str:
         conn.execute("UPDATE group_settings SET enabled=0, updated_at=? WHERE group_id=?", (now, gid))
     conn.execute("UPDATE hosts SET status='revoked', updated_at=? WHERE host_id=?", (now, host_id))
     log(conn, actor, "revoke", host_id, disabled_groups=groups)
-    return f"已撤銷 {row['display_name'] or NO_NAME}；停用了 {len(groups)} 個群組（帳本保留）"
+    keep = "（帳本保留到各自的刪除日）" if deletion else "（帳本保留）"
+    return f"已撤銷 {row['display_name'] or NO_NAME}；停用了 {len(groups)} 個群組{keep}"
 
 
 def restore_host(conn: sqlite3.Connection, host_id: int, actor: str) -> str:
@@ -376,7 +388,10 @@ def suspend_group(conn: sqlite3.Connection, settings: Settings, ref: str, actor:
     conn.execute("UPDATE group_settings SET suspend_prev_enabled=?, suspended_at=?, enabled=0, updated_at=? "
                  "WHERE group_id=?", (1 if row["enabled"] else 0, now, now, gid))
     log(conn, actor, "group_suspend", None, group=gid, result="suspended", prev_enabled=bool(row["enabled"]))
-    return True, f"⏸ 已暫停「{name}」：群組裡不能記帳、朋友不能自己重新啟用；帳本保留"
+    from . import group_conf, purge
+    keep = purge.keep_phrase(settings, group_conf.load(conn, gid, settings))
+    keep = keep if keep.startswith("帳本保留到") else "帳本保留"
+    return True, f"⏸ 已暫停「{name}」：群組裡不能記帳、朋友不能自己重新啟用；{keep}"
 
 
 RESUME_PREV_OFF = "暫停前就是停用的，所以只解除暫停、沒有啟用；要用請群組管理者在群組按〔✅ 啟用記帳〕"

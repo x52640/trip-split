@@ -88,6 +88,9 @@ def liff_edit(db: Database, settings: Settings, ctx: Ctx, raw: str) -> Reply:
 
 def _apply_edit(conn, settings: Settings, ctx: Ctx, e: liff.EditEntry) -> Reply:
     seq, f = e.seq, e.entry
+    from .. import group_conf
+    if not group_conf.trip_matches(conn, ctx.group_id, e.tr):     # 上一趟開的表單（§5.7a）：什麼都不改
+        return Reply([group_conf.STALE_BUTTON], {"command": "liff_edit", "error": "stale_trip"})
     exp, err = _editable(conn, settings, ctx, seq, "修改")
     if err:
         err.result["command"] = "liff_edit"

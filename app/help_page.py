@@ -38,11 +38,21 @@ def help_url(settings: Settings, anchor: str | None = None) -> str | None:
     return f"{base}/help" + (f"#{anchor}" if anchor else "")
 
 
+RETENTION_ON = ("<li><b>保存期限</b>＝回程日＋21 天（沒填日期＝這趟開始＋60 天）。到期<b>整個帳本</b>（帳、收據照片、"
+                "成員、修改紀錄）刪除、我也會退出群組；刪除前 7 天我會提醒，請先下載報告。管理員可以〔⏳ 延後 14 天〕一次，"
+                "或〔🗑 現在就刪〕。停用中的群組一樣照日期刪。</li>")
+RETENTION_OFF = ""
+
+
 def render(settings: Settings) -> str:
-    """頁面 HTML：只代換跟 .env 有關的數字（回找圖片幾分鐘、一次最多幾張），其他都是固定內容。"""
+    """頁面 HTML：只代換跟 .env 有關的內容（回找圖片幾分鐘、一次最多幾張、到期刪除開了沒），其他都是固定內容。
+    到期刪除（GROUP_DELETION）不是 on → 不講刪除日（settlement-report §5.0：不公告不會執行的事）。"""
     html = (HELP_DIR / "index.html").read_text(encoding="utf-8")
+    on = settings.group_deletion == "on"
     return (html.replace("{{LOOKBACK}}", str(int(settings.image_lookback_min)))
-            .replace("{{MAX_IMAGES}}", str(int(settings.max_images_per_request))))
+            .replace("{{MAX_IMAGES}}", str(int(settings.max_images_per_request)))
+            .replace("{{RETENTION}}", RETENTION_ON if on else RETENTION_OFF)
+            .replace("{{DISABLE_KEEP}}", "帳本保留到原本的刪除日" if on else "帳本保留"))
 
 
 def script() -> str:

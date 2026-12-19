@@ -72,7 +72,7 @@ def test_text_entry_card_has_delete_only_and_is_mapped(ready, fake_line):
     valid(msg)
     assert msg["type"] == "flex" and "#1 晚餐" in texts(msg)
     bs = buttons(msg)
-    assert [b["action"]["data"] for b in bs] == ["cmd=delete&seq=1"]
+    assert [b["action"]["data"] for b in bs] == [f"cmd=delete&seq=1&tr={ready.tr}"]
     assert bs[0]["action"]["displayText"] == "（刪除 #1？）"
     assert [tuple(r) for r in ready.rows("SELECT group_id, message_id, seq_no FROM bot_messages")] == \
         [(GROUP, last_id(fake_line), 1)]
@@ -83,7 +83,7 @@ def test_review_entry_card_has_confirm_and_delete(ready, fake_line, fake_extract
     (msg,) = fake_line.replies[-1]["messages"]
     valid(msg)
     assert "待確認" in fake_line.texts()[-1]
-    assert [b["action"]["data"] for b in buttons(msg)] == ["cmd=confirm&seq=1", "cmd=delete&seq=1"]
+    assert [b["action"]["data"] for b in buttons(msg)] == [f"cmd=confirm&seq=1&tr={ready.tr}", f"cmd=delete&seq=1&tr={ready.tr}"]
     assert buttons(msg)[0]["action"]["displayText"] == "（確認 #1）"
     assert any("⚠" in t for t in texts(msg))          # 讀到的值／原因
     assert ready.rows("SELECT seq_no FROM bot_messages")[0][0] == 1
@@ -98,7 +98,7 @@ def test_multi_image_entries_one_bubble_each(ready, fake_line, fake_extractor):
     msg = fake_line.replies[-1]["messages"][0]
     valid(msg)
     assert msg["contents"]["type"] == "carousel" and len(msg["contents"]["contents"]) == 2
-    assert [b["action"]["data"] for b in buttons(msg)] == ["cmd=delete&seq=1", "cmd=delete&seq=2"]
+    assert [b["action"]["data"] for b in buttons(msg)] == [f"cmd=delete&seq=1&tr={ready.tr}", f"cmd=delete&seq=2&tr={ready.tr}"]
     assert sorted(r[0] for r in ready.rows("SELECT seq_no FROM bot_messages")) == [1, 2]
     # 引用多筆的那則 → 要求指定編號，不改帳
     plain(ready, "金額 5", quoted=last_id(fake_line))
@@ -119,19 +119,19 @@ def test_text_mode_still_mapped(ready, fake_line, monkeypatch, settings):
 
 def test_confirm_button_permissions_and_idempotent(ready, fake_line, fake_extractor):
     review_entry(ready, fake_extractor)
-    assert postback(ready, "cmd=confirm&seq=1", user="Uming") == "只有建立者或管理員可以確認 #1"
+    assert postback(ready, f"cmd=confirm&seq=1&tr={ready.tr}", user="Uming") == "只有建立者或管理員可以確認 #1"
     assert row(ready)["needs_review"] == 1
-    assert postback(ready, "cmd=confirm&seq=1") == "✅ 已確認 #1，已納入結算"
+    assert postback(ready, f"cmd=confirm&seq=1&tr={ready.tr}") == "✅ 已確認 #1，已納入結算"
     assert row(ready)["needs_review"] == 0
-    assert postback(ready, "cmd=confirm&seq=1") == "#1 不需要確認（已經在結算裡了）"
-    assert postback(ready, "cmd=confirm&seq=9") == "找不到 #9"
-    assert postback(ready, "cmd=confirm&seq=1", user="Ustranger").startswith("想用按鈕，請先")
+    assert postback(ready, f"cmd=confirm&seq=1&tr={ready.tr}") == "#1 不需要確認（已經在結算裡了）"
+    assert postback(ready, f"cmd=confirm&seq=9&tr={ready.tr}") == "找不到 #9"
+    assert postback(ready, f"cmd=confirm&seq=1&tr={ready.tr}", user="Ustranger").startswith("想用按鈕，請先")
 
 
 def test_confirm_by_admin_and_after_delete(ready, fake_extractor):
     review_entry(ready, fake_extractor)
     ready.send("刪 #1")
-    assert postback(ready, "cmd=confirm&seq=1", user=ADMIN) == "#1 已刪除，不用確認"
+    assert postback(ready, f"cmd=confirm&seq=1&tr={ready.tr}", user=ADMIN) == "#1 已刪除，不用確認"
 
 
 # ---- 按鈕：兩步刪除 ----
@@ -139,27 +139,27 @@ def test_confirm_by_admin_and_after_delete(ready, fake_extractor):
 def test_delete_is_two_step(ready, fake_line):
     ready.send("晚餐 120 全部分")
     version = ready.rows("SELECT ledger_version FROM groups")[0][0]
-    out = postback(ready, "cmd=delete&seq=1")
+    out = postback(ready, f"cmd=delete&seq=1&tr={ready.tr}")
     assert out.startswith("確定刪除 #1？")
     (msg,) = fake_line.replies[-1]["messages"]
     valid(msg)
-    assert [b["action"]["data"] for b in buttons(msg)] == ["cmd=delete_yes&seq=1"]
+    assert [b["action"]["data"] for b in buttons(msg)] == [f"cmd=delete_yes&seq=1&tr={ready.tr}"]
     assert buttons(msg)[0]["action"]["label"] == "確定刪除"
     assert row(ready)["status"] == "active"                                   # 第一下不寫帳
     assert ready.rows("SELECT ledger_version FROM groups")[0][0] == version
     assert ready.rows("SELECT count(*) FROM bot_messages")[0][0] == 1       # 確認卡不是帳目結果，不記
-    assert postback(ready, "cmd=delete_yes&seq=1") == "🗑 已刪除 #1（編號不再使用；結算已排除）"
+    assert postback(ready, f"cmd=delete_yes&seq=1&tr={ready.tr}") == "🗑 已刪除 #1（編號不再使用；結算已排除）"
     assert row(ready)["status"] == "deleted"
-    assert postback(ready, "cmd=delete_yes&seq=1") == "#1 已經刪除過了"
-    assert postback(ready, "cmd=delete&seq=1") == "#1 已經刪除過了"
+    assert postback(ready, f"cmd=delete_yes&seq=1&tr={ready.tr}") == "#1 已經刪除過了"
+    assert postback(ready, f"cmd=delete&seq=1&tr={ready.tr}") == "#1 已經刪除過了"
 
 
 def test_delete_button_permissions(ready):
     ready.send("晚餐 120 全部分")
-    assert postback(ready, "cmd=delete&seq=1", user="Uming") == "只有建立者或管理員可以刪除 #1"
-    assert postback(ready, "cmd=delete_yes&seq=1", user="Uming") == "只有建立者或管理員可以刪除 #1"
+    assert postback(ready, f"cmd=delete&seq=1&tr={ready.tr}", user="Uming") == "只有建立者或管理員可以刪除 #1"
+    assert postback(ready, f"cmd=delete_yes&seq=1&tr={ready.tr}", user="Uming") == "只有建立者或管理員可以刪除 #1"
     assert row(ready)["status"] == "active"
-    assert postback(ready, "cmd=delete_yes&seq=1", user=ADMIN).startswith("🗑 已刪除 #1")
+    assert postback(ready, f"cmd=delete_yes&seq=1&tr={ready.tr}", user=ADMIN).startswith("🗑 已刪除 #1")
 
 
 # ---- 引用回覆改帳 ----

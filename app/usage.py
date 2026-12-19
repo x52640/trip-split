@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import math
 from contextvars import ContextVar
@@ -234,6 +235,10 @@ class UsageRecorder:
     def write(self, row: UsageRow) -> list[str]:
         """同一個短交易：寫一列 → 暴增判斷 → 搶通知名額。回傳要發的訊息（呼叫端在交易提交後發）。"""
         with self.db.write() as conn:
+            if row.group_id is not None and conn.execute("SELECT 1 FROM groups WHERE group_id=?",
+                                                         (row.group_id,)).fetchone() is None:
+                # 群組已被整群刪除（遲到的用量）：寫 NULL＝未歸屬，不留 groupId（settlement-report §5.5c）
+                row = dataclasses.replace(row, group_id=None)
             conn.execute(
                 "INSERT INTO llm_usage (at, group_id, kind, route, model, outcome, input_tokens, output_tokens, "
                 "cache_read_tokens, cache_write_tokens, cost_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?)",

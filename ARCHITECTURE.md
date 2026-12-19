@@ -31,7 +31,7 @@ FastAPI  app/main.py
           └─ 讀不到 → 說讀不到，不猜
           │
           ▼
-  Flex 卡片  app/flex/  → LINE reply API（不用 push）
+  Flex 卡片  app/flex/  → LINE reply API（不用 push；唯一例外是刪除前的預告）
 ```
 
 幾個基本原則：
@@ -174,7 +174,11 @@ LIFF 是在 LINE 裡開啟的網頁，可以用 LINE 身分登入。本專案的
 
 ## 7. 資料保存與備份
 
-- 每個群組有保存期限（預設回程日後 21 天）。到期後自動刪除：收據圖片、訊息原文、模型的理解紀錄、提問紀錄。**帳目、份額、修改紀錄永久保留**，網頁帳本顯示「收據已過保存期限」（`app/retention.py`）。照片先刪檔、確定刪掉才標記；刪不掉（例如權限問題）就留待隔天的排程重試。
+- 每個群組有保存期限：回程日後 21 天；沒填日期就是啟用後 60 天（`app/group_conf.py`）。到期要不要動手由環境變數 `GROUP_DELETION` 決定：`off`（預設）不刪、資料一直保留；`dry_run` 只算出「今天會刪誰」通知擁有者；`on` 才真的執行（`app/retention.py`）。
+- `on` 的流程：回程日之後的結算卡、帳本卡附上刪除日提醒 → 到期前 7 天在群組推一則預告（整個系統唯一的 push）→ 到期當天刪除並退出群組。刪除日一旦公告就不會提前；管理員可以延後一次（14 天）。
+- 整群刪除（`app/deletion.py`）：一個交易把帳、份額、成員、收據紀錄、訊息原文全部刪掉；模型用量紀錄改成匿名代號；收據檔案列入待刪清單，刪不掉隔天重試。SQLite 開 `secure_delete`，刪掉的內容會被覆寫。
+- 管理員可以自己動手（`app/purge.py`）：〔現在就刪〕提早刪除；〔結束這趟〕清掉這趟的帳、沿用群組開新旅程。確定按鈕 10 分鐘內有效。每趟旅程有一個隨機記號，舊旅程的按鈕與連結在新旅程一律失效。
+- 刪除前可以下載最終報告（`app/report.py`）：單一 HTML 檔（收據轉 WebP 內嵌、沒有 script、帶 CSP）與 Excel，離線可看；下載連結 30 分鐘有效。
 - 機器人沒理的訊息（沒 @ 它、也沒觸發任何動作的一般聊天）處理完就只留事件編號與狀態，不存訊息原文，不必等到期（`scripts/strip_ignored_payloads.py` 清掉改版前留下的舊原文）。
 - 每日用 SQLite backup API 做一致性備份（不直接複製正在寫入的資料庫檔），保留 14 天；可選擇鏡像到另一個磁碟（`scripts/backup.py`）。
 - `scripts/restore_drill.py` 做還原演練：把最新備份複製到暫存處，比對各表筆數，不動現行資料庫。
@@ -214,4 +218,6 @@ LIFF 是在 LINE 裡開啟的網頁，可以用 LINE 身分登入。本專案的
 | `app/ledger.py`、`app/settle.py` | 分攤、帳本、結算 |
 | `app/currency.py`、`app/fx_rates.py`、`app/fx_receipt.py` | 幣別表、兆豐牌價、換匯收據匯率 |
 | `app/flex/` | Flex 卡片與大小控制 |
+| `app/retention.py`、`app/deletion.py`、`app/purge.py` | 保存期限排程、整群刪除、延後／現在就刪／結束這趟 |
+| `app/report.py` | 最終報告（離線 HTML＋Excel） |
 | `app/db.py` | SQLite schema 與 migration |

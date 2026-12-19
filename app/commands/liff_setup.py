@@ -57,6 +57,10 @@ def setup_data(db, settings: Settings, group_id: str, user_id: str) -> dict:
         "countries": [{"code": c, "name": n, "flag": f, "currency": cur, "currencyName": currency.name(cur),
                        "today": _today_in(tz).isoformat()} for c, (n, f, cur, tz) in COUNTRIES.items()],
         "settleOptions": settle_options(),
+        # 日期欄的說明（settlement-report §5.9）：GROUP_DELETION=on 才講刪除；off／dry_run 不公告不會執行的事
+        "datesHint": ("回程日＋21 天後整個帳本（帳、收據、成員）會刪除，刪除前會提醒大家下載報告。"
+                      "還沒確定：保留到這趟開始＋60 天，之後可以再改。回程日可以先空著。"
+                      if settings.base.group_deletion == "on" else "回程日可以先空著，之後可以再改。"),
         "rules": {"today": setup._today(conf).isoformat(), "startPastDays": setup.START_PAST_DAYS,
                   "startFutureDays": setup.START_FUTURE_DAYS, "maxTripDays": setup.MAX_TRIP_DAYS,
                   "endPastDays": setup.END_PAST_DAYS, "minMembers": MIN_MEMBERS, "maxMembers": MAX_MEMBERS,
@@ -76,6 +80,7 @@ def _error(settings: Settings, ctx: Ctx, text: str, code: str, label: str) -> Re
 
 
 WRONG_GROUP = "這是別的群組的設定連結，請在這個群組 @我 設定 重開"
+KEEP_MARK = "\x00keep\x00"            # 先佔位，寫入後換成 purge.keep_suffix
 
 
 def liff_setup(conn, settings: Settings, ctx: Ctx, raw: str) -> Reply:
@@ -133,12 +138,12 @@ def liff_setup(conn, settings: Settings, ctx: Ctx, raw: str) -> Reply:
         line = f"✅ 國家：{setup._country_label(code)}（幣別 {values['currency']}）"
         if "retention_until" in values and values["retention_until"] != conf.retention_until.isoformat() \
                 and not (start != conf.trip_start or end != conf.trip_end):
-            line += f"（保存到 {values['retention_until']}）"
+            line += KEEP_MARK
         changes.append(line)
     if start != conf.trip_start or end != conf.trip_end:
         values.update(setup.dates_values(conf, today, start, end, ZoneInfo(tz_name)))
         trip = f"{start.isoformat()} ～ {end.isoformat() if end else '回程未定'}" if start else "還沒確定"
-        changes.append(f"✅ 旅程：{trip}（保存到 {values['retention_until']}）")
+        changes.append(f"✅ 旅程：{trip}{KEEP_MARK}")
     if e.settle is not None and e.settle != conf.settle_currency:
         values["settle_currency"] = e.settle
         changes.append(f"✅ 結算幣別：{group_conf.settle_label(e.settle)}")
@@ -146,6 +151,10 @@ def liff_setup(conn, settings: Settings, ctx: Ctx, raw: str) -> Reply:
         values["setup_step"] = "done"
     if values:
         group_conf.update(conn, ctx.group_id, **values)
+    if any(KEEP_MARK in c for c in changes):     # 「（帳本保留到 M/D）」用寫入後的設定算；off／dry_run 不寫日期
+        from .. import purge
+        suffix = purge.keep_suffix(conn, settings, ctx.group_id)
+        changes = [c.replace(KEEP_MARK, suffix) for c in changes]
     done, confirmed = "", None
     if e.members is not None:
         members_changed = e.members != conf.expected_members

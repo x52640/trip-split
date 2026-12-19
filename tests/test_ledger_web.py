@@ -144,7 +144,13 @@ def test_link_token_tampering_rejected(booked, client, settings):
     assert api(client, settings, t=token(settings, "Cnot-enabled")).status_code == 403         # 簽章對但群組沒啟用
     with booked.db() as conn:
         conn.execute("UPDATE group_settings SET enabled=0")
-    assert api(client, settings).status_code == 403
+    r = api(client, settings)                          # 停用中：只給〔⬇️ 下載報告〕（settlement-report Q15），不回帳
+    assert r.status_code == 200 and r.json()["reportOnly"] is True
+    assert "expenses" not in r.json() and "members" not in r.json() and "Nasi" not in r.text
+    assert api(client, settings, id_token="tok-stranger").status_code == 403         # 非成員照樣擋
+    with booked.db() as conn:
+        conn.execute("UPDATE group_settings SET delete_requested_at='2026-12-18T00:00:00.000Z'")
+    assert api(client, settings).status_code == 403   # 刪除中
 
 
 def test_bad_bodies(client, settings):
@@ -283,15 +289,18 @@ def test_receipt_rejections_all_404(booked, client, settings):
     url = {x["seq"]: x for x in api(client, settings).json()["expenses"]}[4]["receipt_urls"][0]
     tok = url.rsplit("/", 1)[1]
     p64, s64 = tok.split(".")
+    tr = booked.tr
     bad = [
         tok[:-2] + ("AA" if tok[-2:] != "AA" else "BB"),                             # 偽造簽章
         ledger_web._b64(f"{GROUP}|1|0|9999999999".encode()) + "." + s64,           # 改 payload（別的 #）
-        ledger_web.make_receipt_token(settings, GROUP, 4, 0, now=0),               # 過期
-        ledger_web.make_receipt_token(settings, GROUP, 1, 0),                      # 文字記帳
-        ledger_web.make_receipt_token(settings, GROUP, 6, 0),                      # 已刪檔
-        ledger_web.make_receipt_token(settings, GROUP, 4, 1),                      # 沒有第 2 張
-        ledger_web.make_receipt_token(settings, "Cother", 4, 0),                   # 別的群組
-        ledger_web.make_receipt_token(dataclasses.replace(settings, ledger_signing_key="other"), GROUP, 4, 0),
+        ledger_web.make_receipt_token(settings, GROUP, 4, 0, tr, now=0),               # 過期
+        ledger_web.make_receipt_token(settings, GROUP, 1, 0, tr),                      # 文字記帳
+        ledger_web.make_receipt_token(settings, GROUP, 6, 0, tr),                      # 已刪檔
+        ledger_web.make_receipt_token(settings, GROUP, 4, 1, tr),                      # 沒有第 2 張
+        ledger_web.make_receipt_token(settings, "Cother", 4, 0, tr),                   # 別的群組
+        ledger_web.make_receipt_token(dataclasses.replace(settings, ledger_signing_key="other"), GROUP, 4, 0, tr),
+        ledger_web.make_receipt_token(settings, GROUP, 4, 0, "abc123"),            # 別趟的旅程記號（§5.7a）
+        ledger_web._b64(f"{GROUP}|4|0|9999999999".encode()) + "." + s64,           # 舊格式（沒有記號）
         "garbage", p64,
     ]
     for t in bad:
@@ -301,19 +310,27 @@ def test_receipt_rejections_all_404(booked, client, settings):
     assert client.get(url).status_code == 404
 
 
-def test_receipt_after_retention_404(booked, client, settings):
+def test_receipt_not_tied_to_retention_date(booked, client, settings):
+    """settlement-report §5.1：收據可不可看只看「images 列在、purged_at NULL、檔案在」，不看日期。"""
     url = {x["seq"]: x for x in api(client, settings).json()["expenses"]}[4]["receipt_urls"][0]
     with booked.db() as conn:
         conn.execute("UPDATE group_settings SET retention_until='2000-01-01'")
+    assert client.get(url).status_code == 200                                  # 日期已過、檔案還在 → 照樣看得到
+    body = api(client, settings).json()
+    e = {x["seq"]: x for x in body["expenses"]}
+    assert e[4]["receipt"] == "available" and e[1]["receipt"] == "none"
+    assert "receipts_expired" not in body and "retention_until" not in body
+    (settings.images_dir / "img-1.jpg").unlink()                               # 檔案不在 → purged、404
     assert client.get(url).status_code == 404
-    e = {x["seq"]: x for x in api(client, settings).json()["expenses"]}
-    assert e[4]["receipt"] == "purged" and e[1]["receipt"] == "none"
-    assert api(client, settings).json()["receipts_expired"] is True
+    assert {x["seq"]: x for x in api(client, settings).json()["expenses"]}[4]["receipt"] == "purged"
+
+
+TR = "a1b2c3"
 
 
 def test_receipt_signing_key_separate(settings):
-    t = ledger_web.make_receipt_token(settings, GROUP, 1, 0, now=1000)
-    assert ledger_web.check_receipt_token(settings, t, now=1000) == (GROUP, 1, 0)
+    t = ledger_web.make_receipt_token(settings, GROUP, 1, 0, TR, now=1000)
+    assert ledger_web.check_receipt_token(settings, t, now=1000) == (GROUP, 1, 0, TR)
     assert ledger_web.check_receipt_token(settings, t, now=1000 + ledger_web.RECEIPT_TTL_SEC + 1) is None
     keyed = dataclasses.replace(settings, ledger_signing_key="k" * 32)
     assert ledger_web.check_receipt_token(keyed, t, now=1000) is None

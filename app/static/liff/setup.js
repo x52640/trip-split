@@ -163,6 +163,7 @@ if (typeof document !== "undefined") (function () {
   }
 
   function render() {
+    if (data.datesHint && $("datesHint")) $("datesHint").textContent = data.datesHint;
     const r = data.rules, cur = data.current;
     $("title").textContent = data.firstTime ? "⚙️ 第一次設定" : "⚙️ 修改設定";
     form.country = cur.country;

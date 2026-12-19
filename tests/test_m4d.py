@@ -79,12 +79,12 @@ def test_migration_from_v10_keeps_data(tmp_path: Path):
     conn.execute("INSERT INTO members (group_id, line_user_id, display_name, nickname, registered, active) "
                  "VALUES ('Cold', 'U1', 'd', 'Remus', 1, 1)")
     conn.close()
-    assert migrate(path) == 20
+    assert migrate(path) == 21
     with connect(path) as c:
         assert tuple(c.execute("SELECT fx_rate, roster_ready FROM groups").fetchone()) == ("7.5", 1)
         assert c.execute("SELECT nickname FROM members").fetchone()[0] == "Remus"
         assert c.execute("SELECT COUNT(*) FROM group_settings").fetchone()[0] == 0
-    assert migrate(path) == 20                                         # 重跑不動
+    assert migrate(path) == 21                                         # 重跑不動
 
 
 def test_bootstrap_seeds_from_env_and_is_idempotent(tmp_path: Path):
@@ -324,19 +324,22 @@ def test_group_timezone_changes_today(bot):
 
 
 def test_retention_per_group(bot, tap):
-    """保存期限各群組自己算：舊群組 2027-01-31 到期，新群組（啟用日＋60 天）還沒到。"""
+    """刪除日各群組自己算：舊群組 2027-01-31 到期（已預告）→ 整群刪除；另一群組還沒到、不動。"""
+    from .test_group_deletion import make_due, set_mode, tick
     enable(bot, tap)
-    worker = bot.client.app_state.worker
     with bot.db() as c:
         c.execute("INSERT INTO learned_phrases (group_id, phrase_norm, example_text, resolved_json, created_by, "
                   "created_at) VALUES (?, 'a', '原句A', '{}', 'x', 'x'), (?, 'b', '原句B', '{}', 'x', 'x')",
                   (GROUP, NEW))
-    out = worker.run_retention(date(2027, 1, 31))
-    assert out["due"] is True and out["learned_examples"] == 1
-    assert dict(bot.rows("SELECT group_id, example_text FROM learned_phrases")) == {GROUP: "", NEW: "原句B"}
-    keep = date.fromisoformat(conf(bot)["retention_until"])
-    worker.run_retention(keep)
-    assert dict(bot.rows("SELECT group_id, example_text FROM learned_phrases")) == {GROUP: "", NEW: ""}
+    set_mode(bot, "on")
+    make_due(bot)
+    make_due(bot, NEW)
+    with bot.db() as c:     # NEW 已預告，但保存期限還沒到（排程在 2027-03-01 跑）
+        c.execute("UPDATE group_settings SET retention_until='2027-04-30' WHERE group_id=?", (NEW,))
+    out = tick(bot)
+    assert [d["reason"] for d in out["deleted"]] == ["expired"]
+    assert dict(bot.rows("SELECT group_id, example_text FROM learned_phrases")) == {NEW: "原句B"}
+    assert [r[0] for r in bot.rows("SELECT group_id FROM group_settings")] == [NEW]
 
 
 def test_setup_cards_are_flex_with_buttons(bot, tap, monkeypatch, settings):

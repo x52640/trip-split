@@ -321,9 +321,8 @@ def test_understanding_not_shown_to_user(ready, fake_extractor, fake_line):
 
 def test_understanding_stored_with_event_and_purged(ready, fake_extractor, caplog):
     """理解（含訊息內容）存在事件原文 payload_json 旁邊、不進 app log、不進 result_json；
-    保存期限到期跟原文一起清掉。"""
+    到期整群刪除時跟原文一起刪掉。"""
     import logging
-    from datetime import date
     caplog.set_level(logging.INFO)
     fake_extractor.text_results = [{**intent(amount="120", description="晚餐"), "understanding": "祕密理解句"}]
     ready.send("晚餐 120 全部分", eid="U1")
@@ -331,10 +330,11 @@ def test_understanding_stored_with_event_and_purged(ready, fake_extractor, caplo
     assert json.loads(payload)["llm_understanding"] == "祕密理解句"
     assert "祕密" not in (result or "")
     assert "祕密" not in caplog.text and "understanding=有" in caplog.text
-    worker = ready.client.app_state.worker
-    assert worker.run_retention(date(2027, 1, 31))["payloads"] >= 1
-    payload = ready.rows("SELECT payload_json FROM event_jobs WHERE webhook_event_id='U1'")[0][0]
-    assert "祕密" not in payload and json.loads(payload) == {"purged": True}
+    from .test_group_deletion import make_due, set_mode, tick
+    set_mode(ready, "on")
+    make_due(ready)
+    assert len(tick(ready)["deleted"]) == 1                                  # 到期整群刪除：事件原文跟著刪
+    assert ready.rows("SELECT COUNT(*) FROM event_jobs WHERE webhook_event_id='U1'")[0][0] == 0
 
 
 # ---- 改帳 ----
@@ -475,7 +475,7 @@ def _v13_db(tmp_path: Path) -> Path:
 def test_migration_v14_converts_v13_custom(tmp_path: Path):
     from app import ledger
     path = _v13_db(tmp_path)
-    assert migrate(path) == 20
+    assert migrate(path) == 21
     with connect(path) as c:
         got = {r["seq_no"]: (json.loads(r["split_spec"]) if r["split_spec"] else None, r)
                for r in c.execute("SELECT * FROM expenses")}
@@ -489,7 +489,7 @@ def test_migration_v14_converts_v13_custom(tmp_path: Path):
                 "SELECT member_id, share_minor FROM expense_shares WHERE expense_id=?", (row["expense_id"],)))
             ids = [m for m, _ in stored]
             assert sorted(ledger.compute_shares(row["amount_minor"], ids, row["payer_member_id"], split)) == stored
-    assert migrate(path) == 20                         # 重跑不動
+    assert migrate(path) == 21                         # 重跑不動
 
 
 def test_card_has_no_every_person_line_for_custom():

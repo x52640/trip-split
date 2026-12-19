@@ -46,7 +46,7 @@ def test_same_meal_twice_hints_but_still_records(ready, fake_line):
     msg = fake_line.replies[-1]["messages"][0]
     valid(msg)
     assert "⚠ 跟 #1（晚餐，阿明 付）同一天同金額，是不是記了兩次？" in texts(msg)
-    assert [b["action"]["data"] for b in buttons(msg)] == ["cmd=delete&seq=2"]   # 照常入帳、刪除按鈕不變
+    assert [b["action"]["data"] for b in buttons(msg)] == [f"cmd=delete&seq=2&tr={ready.tr}"]   # 照常入帳、刪除按鈕不變
     assert statuses(ready) == [(1, "active", 0), (2, "active", 0)]
 
 

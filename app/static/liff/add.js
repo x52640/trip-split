@@ -23,7 +23,10 @@ function body(e, keepSplit) {
 
 function buildMessage(e) { return PREFIX + body(e, false); }
 
-function buildEdit(e) { return EDIT_PREFIX + e.seq + "：" + body(e, !!e.keepSplit); }
+function buildEdit(e) {
+  if (e.tr && !/^[0-9a-z]{1,16}$/.test(e.tr)) throw new Error("旅程碼不對，請重新按〔✏️ 修改〕");
+  return EDIT_PREFIX + e.seq + "：" + body(e, !!e.keepSplit) + (e.tr ? "｜旅程碼 " + e.tr : "");
+}
 
 if (typeof module !== "undefined") module.exports = { buildMessage, buildEdit };
 
@@ -121,7 +124,8 @@ if (typeof document !== "undefined") (function () {
       description: $("desc").value, amount, currency: $("currency").value,
       payer: name($("payer").value), splitters: all ? null : picked, date: $("date").value,
     };
-    return ed ? buildEdit(Object.assign(entry, { seq: ed.seq, keepSplit: locked })) : buildMessage(entry);
+    return ed ? buildEdit(Object.assign(entry, { seq: ed.seq, keepSplit: locked, tr: ed.tr || null }))
+      : buildMessage(entry);
   }
 
   function fallback(text, reason) {
@@ -187,12 +191,13 @@ if (typeof document !== "undefined") (function () {
     if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
     const t = param("t");
     const e = param("e");
+    const tr = param("tr");
     if (!t) { status("連結不完整，請回群組 @機器人 記帳 重新開啟。"); return; }
     let res, body;
     try {
       res = await fetch("/liff/api/form", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(Object.assign({ t, idToken: liff.getIDToken() }, e ? { e } : {})),
+        body: JSON.stringify(Object.assign({ t, idToken: liff.getIDToken() }, e ? { e } : {}, e && tr ? { tr } : {})),
       });
       body = await res.json();
     } catch (e) { status("連不上記帳機器人，請稍後再試。"); return; }

@@ -5,7 +5,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
-from datetime import date
 
 import pytest
 
@@ -220,16 +219,16 @@ def test_log_has_no_user_ids_and_rotates(ready, fake_extractor, fake_line):
     assert settings.learning_log.stat().st_size < 200
 
 
-def test_retention_blanks_examples_and_logs(ready, fake_extractor, fake_line):
+def test_group_deletion_removes_phrases_and_logs(ready, fake_extractor, fake_line):
+    """到期整群刪除（settlement-report §5.5）：學到的說法整列刪、學習紀錄檔（全域）整檔刪。"""
+    from .test_group_deletion import make_due, set_mode, tick
     ask_options(ready, fake_extractor)
     tap(ready, choice_buttons(fake_line)["看我要付/收多少"])
-    worker, settings = ready.client.app_state.worker, ready.client.app_state.settings
-    assert worker.run_retention(date(2027, 1, 30))["due"] is False
+    settings = ready.client.app_state.settings
+    set_mode(ready, "on")
+    make_due(ready, notice=False)
+    assert tick(ready)["deleted"] == []
     assert learned(ready)[0]["example_text"] == PHRASE and settings.learning_log.exists()
-    out = worker.run_retention(date(2027, 1, 31))
-    assert out["learned_examples"] == 1 and out["learning_logs"] == 1
-    row = learned(ready)[0]
-    assert row["example_text"] == "" and row["phrase_norm"] == PHRASE and row["hits"] == 1
-    assert not settings.learning_log.exists()
-    calls = len(fake_extractor.text_calls)
-    assert ready.send(PHRASE).startswith("🧾 Remus 的收付") and len(fake_extractor.text_calls) == calls
+    make_due(ready)
+    assert len(tick(ready)["deleted"]) == 1
+    assert learned(ready) == [] and not settings.learning_log.exists()

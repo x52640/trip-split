@@ -103,6 +103,17 @@ def _positive_int(value: str, name: str, default: int) -> int:
     return v
 
 
+GROUP_DELETION_MODES = ("off", "dry_run", "on")     # 第一個＝預設
+
+
+def _choice(value: str, name: str, choices: tuple[str, ...]) -> str:
+    """固定選項之一（不分大小寫；空白＝第一個）。"""
+    v = value.strip().lower() or choices[0]
+    if v not in choices:
+        raise ValueError(f"{name} 只能是 {'／'.join(choices)}（目前：{value.strip()}）")
+    return v
+
+
 def _positive_float(value: str, name: str, default: float) -> float:
     """正數（空白＝預設）。"""
     raw = value.strip()
@@ -113,6 +124,20 @@ def _positive_float(value: str, name: str, default: float) -> float:
     if not (0 < v < float("inf")):     # NaN 也擋掉
         raise ValueError(f"{name} 必須是正數（例 {default:g}）")
     return v
+
+
+def _backup_purge_days(env: dict[str, str]) -> int:
+    """備份完全清除天數（只拿來寫文案；scripts/backup.py 自己讀同樣的變數）。壞值 → 預設 14，不擋啟動。"""
+    def num(name: str, default: int) -> int:
+        try:
+            v = int((env.get(name) or "").strip() or default)
+        except ValueError:
+            return default
+        return v if v > 0 else default
+    keep = num("BACKUP_KEEP_DAYS", 14)
+    if (env.get("BACKUP_MIRROR_DIR") or "").strip():
+        return max(keep, num("BACKUP_MIRROR_KEEP_DAYS", keep))
+    return keep
 
 
 def _path_or_empty(env: dict[str, str], name: str) -> str:
@@ -162,6 +187,10 @@ class Settings:
     usage_alert_skip_owner: bool = False         # 1＝擁有者自己的群組不發單群組通知（全站照算）
     usage_usd_twd: float = 32.0                  # 估算金額的台幣匯率（台幣＝美金 × 這個）
     app_version: str = ""                        # 部署時寫進 .env 的版本字串（後台系統狀態顯示；空白＝不顯示）
+    # 到期自動刪除總開關（settlement-report §5.0）：off＝不推預告、不自動刪；dry_run＝只算清單通知擁有者；on＝真的做
+    group_deletion: str = "off"
+    # 備份裡的副本幾天內完全消失（settlement-report §5.8）＝max(BACKUP_KEEP_DAYS, 鏡像有開時 BACKUP_MIRROR_KEEP_DAYS)
+    backup_purge_days: int = 14
     # M4c：LIFF 記帳表單（兩個都設才啟用；連結簽章金鑰由 LINE_CHANNEL_SECRET 衍生）
     liff_id: str = ""
     line_login_channel_id: str = ""
@@ -273,6 +302,8 @@ class Settings:
             in ("1", "true", "yes", "on"),
             usage_usd_twd=_positive_float(env.get("USAGE_USD_TWD", ""), "USAGE_USD_TWD", 32.0),
             app_version=(env.get("APP_VERSION") or "").strip()[:64],
+            group_deletion=_choice(env.get("GROUP_DELETION", ""), "GROUP_DELETION", GROUP_DELETION_MODES),
+            backup_purge_days=_backup_purge_days(env),
             liff_id=(env.get("LIFF_ID") or "").strip(),
             line_login_channel_id=(env.get("LINE_LOGIN_CHANNEL_ID") or "").strip(),
             liff_ledger_id=(env.get("LIFF_LEDGER_ID") or "").strip(),

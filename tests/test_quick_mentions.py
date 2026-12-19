@@ -44,8 +44,8 @@ def test_choice_quick_reply_matches_card_buttons(ready, fake_line, fake_extracto
 
 def test_delete_confirm_and_nav_quick_replies(ready, fake_line):
     ready.send("晚餐 120 全部分")
-    tap(ready, "cmd=delete&seq=1")
-    assert quick(fake_line) == [{"type": "postback", "label": "確定刪除", "data": "cmd=delete_yes&seq=1",
+    tap(ready, f"cmd=delete&seq=1&tr={ready.tr}")
+    assert quick(fake_line) == [{"type": "postback", "label": "確定刪除", "data": f"cmd=delete_yes&seq=1&tr={ready.tr}",
                                  "displayText": "（確定刪除 #1）"}]
     nav = ["cmd=settle", "cmd=settle_detail", "cmd=today"]
     ready.send("說明")
