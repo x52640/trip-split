@@ -1,6 +1,19 @@
 """LINE Messaging API：reply 與圖片內容下載（httpx 直接呼叫官方端點）。
 
-不使用 push。token 與 reply token 不寫進 log。
+push 只有一個用途：到期刪除前 7 天的預告（settlement-report §5.3，push_messages）；其他一律 reply。
+token 與 reply token 不寫進 log。
+
+push 的官方規格（2026-12-18 查證）：
+- https://developers.line.biz/en/reference/messaging-api/#send-push-message
+  400＝送不出去，原因含「群組裡沒有這個官方帳號」（也可能是訊息物件不合格），回 {"message": "Failed to send messages"}；
+  409＝同一個 retry key 的請求已經被接受過（當成功；回應帶 x-line-accepted-request-id）；
+  429＝超過速率限制，或「Exceeded the target limit for sending messages this month」（訊息 "You have reached your
+  monthly limit."）；回錯誤時訊息不會送出。
+- https://developers.line.biz/en/docs/messaging-api/retrying-api-request/
+  X-Line-Retry-Key（UUID）在第一次請求後 24 小時內有效；500 與逾時可以用同一個 key 重試，2xx、409、其他 4xx 不要重試，
+  429 看 message 決定。⇒ 結果不明只在同一天（群組當地 10–20 點，一定在 24 小時內）每小時用同一個 key 重試。
+- 群組摘要 GET /v2/bot/group/{groupId}/summary：404＝不存在或官方帳號沒參加的群組（bot_in_group 用來確認 push 的 400
+  是不是「bot 不在群組」，不把訊息格式錯誤當成退群）。
 """
 
 from __future__ import annotations
@@ -22,6 +35,8 @@ PROFILE_URL = "https://api.line.me/v2/bot/group/{group_id}/member/{user_id}"
 LEAVE_URL = "https://api.line.me/v2/bot/group/{group_id}/leave"
 SUMMARY_URL = "https://api.line.me/v2/bot/group/{group_id}/summary"
 BOT_INFO_URL = "https://api.line.me/v2/bot/info"
+PUSH_URL = "https://api.line.me/v2/bot/message/push"
+MONTHLY_LIMIT_TEXT = "monthly limit"
 MAX_TEXT_LEN = 5000
 MAX_MESSAGES = 5
 PROFILE_TTL_SEC = 6 * 3600
@@ -98,6 +113,42 @@ class LineClient:
             return "failed", []
         log.warning("回覆結果不明：HTTP %s", resp.status_code)
         return "unknown", []
+
+    async def push_messages(self, to: str, messages: list, retry_key: str, timeout: float = 10) -> tuple[str, str]:
+        """推播（只有到期刪除預告用）。回傳 (結果, 說明)：
+        ok＝送出或同一個 retry key 已被接受（409）；unknown＝逾時、網路錯誤、5xx、速率限制（同一個 key 再試）；
+        quota＝本月額度用完；rejected＝400（呼叫端再查 bot 在不在群組）；failed＝其他 4xx。"""
+        body = {"to": to, "messages": [m if isinstance(m, dict) else {"type": "text", "text": m[:MAX_TEXT_LEN]}
+                                       for m in messages[:MAX_MESSAGES]]}
+        try:
+            resp = await self._client.post(PUSH_URL, json=body, timeout=timeout,
+                                           headers={"X-Line-Retry-Key": retry_key})
+        except httpx.HTTPError as exc:
+            log.warning("推播結果不明：%s", type(exc).__name__)
+            return "unknown", type(exc).__name__
+        code = resp.status_code
+        if code in (200, 409):
+            return "ok", "accepted" if code == 409 else "sent"
+        try:
+            message = str((resp.json() or {}).get("message") or "")[:200]
+        except (ValueError, AttributeError):
+            message = ""
+        log.warning("推播失敗：HTTP %s %s", code, message)
+        if code == 429:
+            return ("quota", message) if MONTHLY_LIMIT_TEXT in message.lower() else ("unknown", message or "429")
+        if code >= 500:
+            return "unknown", f"HTTP {code}"
+        if code == 400:
+            return "rejected", message
+        return "failed", f"HTTP {code} {message}".strip()
+
+    async def bot_in_group(self, group_id: str, timeout: float = 5) -> bool | None:
+        """bot 在不在這個群組（群組摘要 API）：200 → True；404 → False；其他（逾時、5xx…）→ None（不確定）。"""
+        try:
+            resp = await self._client.get(SUMMARY_URL.format(group_id=quote(group_id, safe="")), timeout=timeout)
+        except httpx.HTTPError:
+            return None
+        return True if resp.status_code == 200 else False if resp.status_code == 404 else None
 
     async def leave_group(self, group_id: str, timeout: float = 8) -> bool:
         """機器人退出群組（管理員在啟用卡確認「退出群組」後）。失敗只記 log。"""

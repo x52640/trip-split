@@ -4,7 +4,9 @@
 - 主清單 groups：group_settings 每一列一個群組（含沒有用量、未啟用、暫停中的），gid＝hosts.group_ref。
 - 歸屬（誰開的）：owner_user_id → hosts；NULL 或屬於 ADMIN_USER_IDS → 擁有者（status owner、名稱「我」）；
   hosts 裡找不到 → status unknown。被撤銷的人照列（status revoked）。
-- unassigned：group_id 是 NULL（沒有群組情境）或沒有 group_settings 列的用量。
+- 已刪除的群組：llm_usage.group_id＝deleted:<代號>、deleted_groups 有墓碑 → 列成「已刪除的群組（M/D）」（deleted=True），
+  歸屬看墓碑的 owner_user_id。
+- unassigned：group_id 是 NULL（沒有群組情境、刪除後才寫的遲到用量）或找不到群組／墓碑的用量。
 - 不回 userId、groupId、rowid。日界線一律 TZ_DISPLAY（不用群組時區）。
 """
 
@@ -66,12 +68,28 @@ def build(conn: sqlite3.Connection, settings: Settings, now: datetime) -> dict:
         opener = _opener(settings, g["owner_user_id"], host_rows)
         gid = hosts.group_ref(settings, g["group_id"])
         groups.append({"gid": gid, "name": g["name"] or hosts.NO_GROUP_NAME, "enabled": bool(g["enabled"]),
-                       "suspended": g["suspended_at"] is not None, "opener": opener,
+                       "suspended": g["suspended_at"] is not None, "deleted": False, "opener": opener,
                        **{p: u[p] for p in _PER}, "last_used_at": u["last_used_at"]})
         key = (opener["status"] if opener["host_id"] is None else "host", opener["host_id"])
         person = people.setdefault(key, {**opener, "group_count": 0, "gids": [], **_empty_usage()})
         person["group_count"] += 1
         person["gids"].append(gid)
+        _merge(person, u)
+    # 已刪除的群組（settlement-report §5.5c）：用量列成「已刪除的群組（M/D）」、算進當初開的人；只列有用量的
+    tombs = usage_stats.deleted_groups(conn)
+    for ref, u in used.items():
+        if ref not in tombs:
+            continue
+        owner_uid, deleted_at = tombs[ref]
+        known.add(ref)
+        opener = _opener(settings, owner_uid, host_rows)
+        gid = hosts.group_ref(settings, ref)
+        groups.append({"gid": gid, "name": usage_stats.deleted_label(deleted_at, tz), "enabled": False,
+                       "suspended": False, "deleted": True, "opener": opener,
+                       **{p: u[p] for p in _PER}, "last_used_at": u["last_used_at"]})
+        key = (opener["status"] if opener["host_id"] is None else "host", opener["host_id"])
+        person = people.setdefault(key, {**opener, "group_count": 0, "gids": [], **_empty_usage()})
+        person["gids"].append(gid)               # 不算進 group_count（群組數＝現有的群組）
         _merge(person, u)
     unassigned = _empty_usage()
     for group_id, u in used.items():

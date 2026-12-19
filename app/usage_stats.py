@@ -17,6 +17,8 @@ import sqlite3
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+DELETED_PREFIX = "deleted:"      # 整群刪除後 llm_usage.group_id 的匿名代號前綴（app/deletion.py；settlement-report §5.5c）
+DELETED_LABEL = "已刪除的群組"
 WEEK_DAYS = 7          # 「近 7 天」＝今天往回 7 天（含今天，滾動）
 PERIODS = ("today", "yesterday", "week", "total")
 
@@ -170,3 +172,26 @@ def top_groups(conn: sqlite3.Connection, start: str | None, end: str | None, n: 
     rows = [(gid, d) for gid, d in by_group(conn, start, end).items() if gid is not None]
     rows.sort(key=lambda x: (-x[1]["calls"], x[0]))
     return rows[:n]
+
+
+# ---- 已刪除的群組（llm_usage.group_id＝deleted:<12 碼>，墓碑在 deleted_groups）----
+
+def is_deleted_ref(group_id) -> bool:
+    return isinstance(group_id, str) and group_id.startswith(DELETED_PREFIX)
+
+
+def deleted_groups(conn: sqlite3.Connection) -> dict[str, tuple[str | None, str]]:
+    """{ref: (owner_user_id, deleted_at)}；舊 DB 沒有這張表 → {}。"""
+    try:
+        return {r[0]: (r[1], r[2]) for r in conn.execute("SELECT ref, owner_user_id, deleted_at FROM deleted_groups")}
+    except sqlite3.OperationalError:
+        return {}
+
+
+def deleted_label(deleted_at: str | None, tz: str) -> str:
+    """「已刪除的群組（M/D）」；日期壞掉或沒有 → 「已刪除的群組」。"""
+    try:
+        d = local_day(deleted_at, tz)
+    except (TypeError, ValueError):
+        return DELETED_LABEL
+    return f"{DELETED_LABEL}（{d.month}/{d.day}）"

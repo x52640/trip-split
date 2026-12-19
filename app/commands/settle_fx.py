@@ -314,17 +314,19 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
         result["fx_unsafe"] = True
     explicit = target if isinstance(target, str) else None
     url = liff.ledger_url(settings, ctx.group_id)
+    report_url = liff.report_url(settings, ctx.group_id)                  # 〔⬇️ 下載報告〕（settlement-report §5.6）
     size = compact_size(conn, settings, ctx, base, rates, exps)          # ≥ flex.COMPACT_FROM＋有網頁帳本 → 精簡卡
     if detail:
         blocks = st.format_derivation(derivs, pending, names, rates)
         msg = flex.detail_message(derivs, pending, names, ledger.descriptions(conn, ctx.group_id), rates,
-                                  note=short, ledger_url=url, group_size=size) if settings.settle_flex else None
+                                  note=short, ledger_url=url, group_size=size, report_url=report_url) \
+            if settings.settle_flex else None
     else:
         reports = st.reports_of(derivs)
         blocks = st.report_blocks(reports, pending, names, rates, st.pending_amounts(exps))
         has_balance = any(any(d.balances.values()) for d in derivs)
         msg = flex.settle_message(derivs, pending, names, rates, ledger_url=url, note=short, target=explicit,
-                                  group_size=size) \
+                                  group_size=size, report_url=report_url) \
             if settings.settle_flex and has_balance else None
     if note:
         blocks.insert(0, "⚠ " + note)
@@ -336,7 +338,8 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
             result["mentions"] = True
     quick = flex.nav_quick() if detail else \
         flex.settle_quick(liff.form_url(settings, ctx.group_id), base is not None, base_currency(settings))
-    return Reply(blocks, result, messages=messages, quick=quick)
+    from .. import purge
+    return purge.with_reminder(conn, settings, ctx.group_id, Reply(blocks, result, messages=messages, quick=quick))
 
 
 MAX_MENTION_LINES = 6

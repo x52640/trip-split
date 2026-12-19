@@ -11,6 +11,7 @@ from .. import format as fmt
 from ..config import Settings
 from ..context import Ctx, Reply
 from ..db import Database
+from ..group_conf import trip_ref_of
 from ..text_parser import normalize
 
 from .common import _is_admin, _sender_ok, entry_card, write
@@ -92,10 +93,11 @@ def delete_ask(conn, settings: Settings, ctx: Ctx, seq: int) -> Reply:
     msg = None
     if settings.settle_flex:
         from .. import flex
-        msg = flex.delete_confirm_message(seq, summary)
-    from ..flex import postback_action
+        msg = flex.delete_confirm_message(seq, summary, trip_ref_of(settings))
+    from ..flex import postback_action, seq_data
     return Reply([text], {"command": "delete_ask", "seq_no": seq}, messages=[msg] if msg else None,
-                 quick=[postback_action("確定刪除", f"cmd=delete_yes&seq={seq}", f"（確定刪除 #{seq}）")])
+                 quick=[postback_action("確定刪除", seq_data("delete_yes", seq, trip_ref_of(settings)),
+                                        f"（確定刪除 #{seq}）")])
 
 
 def edit_expense(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:

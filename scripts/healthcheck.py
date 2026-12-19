@@ -267,11 +267,19 @@ def _usage_facts(conn: sqlite3.Connection, cfg: Config, now: datetime, facts: Db
 
 
 def _who(conn: sqlite3.Connection, cfg: Config, group_id: str) -> dict:
-    """群組名＋開的人（同後台：owner_user_id 是 NULL 或屬於 ADMIN_USER_IDS＝擁有者「我」）。"""
+    """群組名＋開的人（同後台：owner_user_id 是 NULL 或屬於 ADMIN_USER_IDS＝擁有者「我」）。
+    已刪除的群組（deleted:<代號>）：名稱「已刪除的群組（M/D）」、開的人看墓碑 deleted_groups.owner_user_id。"""
+    if group_id.startswith("deleted:"):
+        t = conn.execute("SELECT owner_user_id, deleted_at FROM deleted_groups WHERE ref=?", (group_id,)).fetchone()
+        name = usage_stats.deleted_label(t["deleted_at"] if t else None, cfg.tz)
+        return _opener(conn, cfg, name, t["owner_user_id"] if t else None)
     g = conn.execute("SELECT g.name, gs.owner_user_id FROM groups g LEFT JOIN group_settings gs "
                      "ON gs.group_id=g.group_id WHERE g.group_id=?", (group_id,)).fetchone()
     name = (g["name"] if g is not None else None) or NO_GROUP_NAME
-    owner = g["owner_user_id"] if g is not None else None
+    return _opener(conn, cfg, name, g["owner_user_id"] if g is not None else None)
+
+
+def _opener(conn: sqlite3.Connection, cfg: Config, name: str, owner: str | None) -> dict:
     if not owner or owner in cfg.admin_user_ids:
         return {"group": name, "opener": OWNER_NAME, "note": ""}
     h = conn.execute("SELECT display_name, note FROM hosts WHERE line_user_id=?", (owner,)).fetchone()

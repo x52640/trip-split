@@ -92,13 +92,14 @@ def entry_bubble(card: dict) -> dict:
         body.append(_t(note, "xxs", color=ORANGE if review else GREY, wrap=True, margin="sm"))
     if card.get("dup"):                  # 可能重複記帳的提醒（只提醒；要刪用下面的刪除按鈕）
         body.append(_t(card["dup"], "xxs", color=ORANGE, wrap=True, margin="sm"))
-    buttons = [seq_button("delete", seq)]
+    tr = card.get("tr")                  # 旅程記號（§5.7a）
+    buttons = [seq_button("delete", seq, tr=tr)]
     if card.get("edit_url"):
         buttons.insert(0, uri_button(EDIT_LABEL, card["edit_url"], "secondary"))
     rows = [buttons]
     if review:                     # kilo 一列放三顆會切字：有〔修改〕時〔確認〕自己一列放上面
-        rows = [[seq_button("confirm", seq, "primary")], buttons] if len(buttons) > 1 \
-            else [[seq_button("confirm", seq, "primary"), *buttons]]
+        rows = [[seq_button("confirm", seq, "primary", tr)], buttons] if len(buttons) > 1 \
+            else [[seq_button("confirm", seq, "primary", tr), *buttons]]
     return {
         "type": "bubble", "size": "kilo",
         "header": {"type": "box", "layout": "vertical", "contents": head},
@@ -113,14 +114,14 @@ def entry_message(cards: list[dict], alt: str) -> dict | None:
     return message([entry_bubble(c) for c in cards], alt) if cards else None
 
 
-def delete_confirm_message(seq: int, summary: str) -> dict | None:
+def delete_confirm_message(seq: int, summary: str, tr: str | None = None) -> dict | None:
     bubble = {
         "type": "bubble", "size": "kilo",
         "body": {"type": "box", "layout": "vertical", "contents": [
             _t(f"確定刪除 #{seq}？", "md", weight="bold", color=RED),
             _t(summary, "xs", color=GREY, wrap=True, margin="sm"),
             _t("刪除後不能復原（編號也不會再用）", "xxs", color=GREY, wrap=True, margin="sm")]},
-        "footer": {"type": "box", "layout": "horizontal", "contents": [seq_button("delete_yes", seq, "primary")]},
+        "footer": {"type": "box", "layout": "horizontal", "contents": [seq_button("delete_yes", seq, "primary", tr)]},
     }
     return message([bubble], f"確定刪除 #{seq}？請按「確定刪除」或打 @我 刪 #{seq}")
 

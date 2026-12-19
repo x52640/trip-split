@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 SCHEMA_V1 = """
 CREATE TABLE groups (
@@ -600,10 +603,51 @@ CREATE TABLE app_heartbeat (
 )
 """
 
+# v21（2026-12-18 最終報告＋到期自動刪除，settlement-report 規格 §5.1、§5.5、§5.5c、§5.7a）：一次加好整個功能要的欄位與表。
+# - group_settings.trip_started_at：這趟的起算時間（UTC）；「沒填回程日＝起算日＋60」用它（enabled_at 另有「啟用過沒」
+#   的用途，不動）。既有列回填＝enabled_at；〔結束這趟〕時改成當下。
+# - group_settings.delete_extended：〔延後 14 天〕用過沒（0／1，只能一次）。
+# - group_settings.delete_notice_at：刪除前 7 天的預告推播成功的時間（UTC）；NULL＝還沒預告（安全閥：bot 在群組就不刪）。
+# - group_settings.delete_announced_on：最近一次對使用者公告過的刪除日（群組當地日期）；實際刪除日不會早於它（只升不降）。
+# - group_settings.delete_requested_at：管理員按〔確定刪除〕的時間；worker 下一輪才真的刪，期間不收新事件。
+# - group_settings.delete_last_try_on：排程最近一次嘗試的群組當地日期（同一天成功一次就不再處理）。
+# - group_settings.bot_left_at：bot 已不在群組的時間（退群成功或被踢）；之後收到這群組任何事件就清掉。
+# - groups.trip_ref：旅程記號（隨機 6 碼；group_conf.new_trip_ref），放進記帳卡 postback、修改連結、刪除按鈕與簽章連結，
+#   換旅程或刪除重建後舊卡／舊連結對不上。既有列＝'legacy'（上線前沒帶記號的舊卡只在 legacy 群組有效）。
+# - pending_file_deletes：刪不掉、要重試的檔案。kind＝file：本機檔案的完整路徑；mirror：備份鏡像的收據，
+#   path 存 message_id 檔名（鏡像端目錄由 scripts/backup.py 決定）。
+# - deleted_groups：整群刪除的墓碑。ref＝llm_usage 改寫成的匿名代號（deleted:<12 碼>）；不存 groupId、不存群組名稱。
+# 升上 v21 時 migrate() 在 COMMIT 後另跑一次 VACUUM（交易內不能 VACUUM），清掉開 secure_delete 之前留下的歷史空頁。
+SCHEMA_V21 = """
+ALTER TABLE group_settings ADD COLUMN trip_started_at TEXT;
+ALTER TABLE group_settings ADD COLUMN delete_extended INTEGER NOT NULL DEFAULT 0 CHECK (delete_extended IN (0,1));
+ALTER TABLE group_settings ADD COLUMN delete_notice_at TEXT;
+ALTER TABLE group_settings ADD COLUMN delete_announced_on TEXT;
+ALTER TABLE group_settings ADD COLUMN delete_requested_at TEXT;
+ALTER TABLE group_settings ADD COLUMN delete_last_try_on TEXT;
+ALTER TABLE group_settings ADD COLUMN bot_left_at TEXT;
+UPDATE group_settings SET trip_started_at = enabled_at;
+ALTER TABLE groups ADD COLUMN trip_ref TEXT;
+UPDATE groups SET trip_ref = 'legacy';
+CREATE TABLE pending_file_deletes (
+  id INTEGER PRIMARY KEY,
+  path TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('file','mirror')),
+  at TEXT NOT NULL
+);
+CREATE TABLE deleted_groups (
+  ref TEXT PRIMARY KEY,
+  owner_user_id TEXT,
+  deleted_at TEXT NOT NULL,
+  reason TEXT NOT NULL
+)
+"""
+VACUUM_AT = 21          # 從這版以前升上來（含全新 DB）時，COMMIT 後 VACUUM 一次
+
 # 第 N 個元素把 user_version 從 N 升到 N+1；只能往後加，不改舊的。字串＝SQL（以 ; 分句），函式＝收 conn 的轉換。
 MIGRATIONS: list = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
                     SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, schema_v14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17,
-                    SCHEMA_V18, schema_v19, SCHEMA_V20]
+                    SCHEMA_V18, schema_v19, SCHEMA_V20, SCHEMA_V21]
 
 
 class MigrationError(RuntimeError):
@@ -656,7 +700,7 @@ def finish_job(conn: sqlite3.Connection, event_id: str, state: str, reply_status
 
 def save_understanding(conn: sqlite3.Connection, event_id: str, text: str) -> None:
     """模型對這則訊息的理解（TEXT_SCHEMA 的 understanding，含訊息內容）存在事件原文 payload_json 的
-    llm_understanding：保存期限到期時 retention 把 payload_json 換成 stub，跟原文一起清掉。app log 不記內容。"""
+    llm_understanding：到期整群刪除（app/deletion.py）時跟原文一起刪掉。app log 不記內容。"""
     conn.execute("UPDATE event_jobs SET payload_json=json_set(payload_json, '$.llm_understanding', ?) "
                  "WHERE webhook_event_id=?", (text, event_id))
 
@@ -668,7 +712,18 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
+    # 刪除的內容當場清零（不留在空頁、被每日備份帶走；settlement-report §5.5）
+    conn.execute("PRAGMA secure_delete = ON")
     return conn
+
+
+def _vacuum(conn: sqlite3.Connection) -> None:
+    conn.execute("VACUUM")
+
+
+def vacuum_marker(path: Path) -> Path:
+    """「VACUUM 還沒成功」的記號檔（DB 同目錄）；在就代表下次 migrate() 要再試。"""
+    return path.with_name(path.name + ".vacuum-pending")
 
 
 def migrate(path: Path) -> int:
@@ -690,8 +745,19 @@ def migrate(path: Path) -> int:
             conn.execute(f"PRAGMA user_version = {i + 1}")
         if version < len(MIGRATIONS) and (bad := conn.execute("PRAGMA foreign_key_check").fetchall()):
             raise MigrationError(f"外鍵檢查失敗（{len(bad)} 列），例：{tuple(bad[0])}")
+        pending = vacuum_marker(path)
+        if version < VACUUM_AT <= len(MIGRATIONS):
+            pending.touch()         # COMMIT 前先留記號：提交後、VACUUM 前當機，下次啟動照樣會補跑
         conn.execute("COMMIT")
-        return conn.execute("PRAGMA user_version").fetchone()[0]
+        final = conn.execute("PRAGMA user_version").fetchone()[0]
+        if pending.exists():
+            try:
+                _vacuum(conn)       # 交易外才能跑；升上來那次跑一次，失敗就留記號、下次啟動再試
+                pending.unlink(missing_ok=True)
+            except sqlite3.Error as e:      # 例：備份正在讀 → 忙碌。migration 已提交，不擋啟動
+                log.warning("v21 VACUUM 失敗（migration 已完成，下次啟動再試）：%s", e)
+                pending.touch()
+        return final
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
-from .. import entries, ledger
+from .. import entries, group_conf, ledger
 from .. import format as fmt
 from ..config import Settings
 from ..context import Ctx, Reply, local_date
@@ -71,7 +71,7 @@ def query_view(conn, settings: Settings, ctx: Ctx, view: str, scope_value: str |
     result = {"command": "query_view", "view": view, "scope": scope.label, "category": category}
     if view == "pending":
         items = summary.pending_rows(rows, scope)
-        text, msg = summary.pending_text(items, names), summary.pending_message(items, names)
+        text, msg = summary.pending_text(items, names), summary.pending_message(items, names, group_conf.trip_ref_of(settings))
         result["count"] = len(items)
     elif view == "personal":
         me = ledger.member_by_user(conn, ctx.group_id, ctx.user_id or "")

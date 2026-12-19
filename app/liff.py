@@ -42,7 +42,9 @@ VERIFY_URL = "https://api.line.me/oauth2/v2.1/verify"
 _BODY = (r"(?:(?P<desc>[^｜\r\n]+?) )?(?P<amount>\d+(?:\.\d+)?) (?P<cur>[A-Z]{3})"
          r"｜付：(?P<payer>[^｜\r\n]+)｜分：(?P<split>[^｜\r\n]+)｜日期：(?P<date>\d{4}-\d{2}-\d{2})$")
 _MESSAGE = re.compile(r"^📝 記帳：" + _BODY)
-_EDIT_MESSAGE = re.compile(r"^✏️ 修改 #(?P<seq>\d{1,9})：" + _BODY)
+TRIP_WORD = "｜旅程碼 "                            # 修改訊息尾端的旅程記號（§5.7a；舊表單沒帶）
+_TRIP = r"(?:｜旅程碼 (?P<tr>[0-9a-z]{1,16}))?"
+_EDIT_MESSAGE = re.compile(r"^✏️ 修改 #(?P<seq>\d{1,9})：" + _BODY.removesuffix("$") + _TRIP + "$")
 
 
 class FormatError(ValueError):
@@ -65,6 +67,7 @@ class EditEntry:
     seq: int
     entry: FormEntry                # entry.splitters 在 keep_split 時是 None（沒有意義）
     keep_split: bool = False
+    tr: str | None = None           # 旅程碼（開表單時群組的 trip_ref）；None＝舊表單沒帶（只在 legacy 群組有效）
 
 
 def is_form_message(text: str) -> bool:
@@ -94,7 +97,9 @@ def format_message(e: FormEntry) -> str:
 
 
 def format_edit(e: EditEntry) -> str:
-    return f"{EDIT_PREFIX}{e.seq}：" + _body(e.entry, e.keep_split)
+    if e.tr is not None and not re.fullmatch(r"[0-9a-z]{1,16}", e.tr):
+        raise FormatError("旅程碼不對，請重新按〔✏️ 修改〕")
+    return f"{EDIT_PREFIX}{e.seq}：" + _body(e.entry, e.keep_split) + (TRIP_WORD + e.tr if e.tr else "")
 
 
 def _entry(m: re.Match, keep_ok: bool = False) -> tuple[FormEntry, bool]:
@@ -127,7 +132,7 @@ def parse_edit(text: str) -> EditEntry:
     if not m:
         raise FormatError("修改訊息格式不對（請不要手動修改送出的文字），請重新按〔✏️ 修改〕")
     entry, keep = _entry(m, keep_ok=True)
-    return EditEntry(int(m["seq"]), entry, keep)
+    return EditEntry(int(m["seq"]), entry, keep, m["tr"])
 
 
 # ---- 加入網頁（2026-12-16）：「🙋 加入：Remus｜別名：R、林林」（沒別名就不帶「｜別名：」段）----
@@ -261,10 +266,11 @@ def group_code(settings: Settings, group_id: str) -> str:
 
 # ---- 連結 token：base64url(groupId | 到期 | HMAC) ----
 # purpose：form＝記帳表單（M4c）、ledger＝網頁帳本（M5）、invite＝群組管理者邀請連結（subject 是邀請 nonce，
-# 不是 groupId；hosts.py）、join＝加入網頁、setup＝設定網頁（2026-12-16）；金鑰不同，互相打不開。
+# 不是 groupId；hosts.py）、join＝加入網頁、setup＝設定網頁（2026-12-16）、report＝報告下載連結（settlement-report
+# §5.6，subject＝groupId:trip_ref，見 make_trip_token）；金鑰不同，互相打不開。
 # setup_code 不是 token：設定訊息的群組碼（group_code）。admin_group 也不是 token：後台的群組代號（hosts.group_ref）。
 _PURPOSES = {"form": b"liff-link-v1", "ledger": b"liff-ledger-v1", "invite": b"liff-host-invite-v1",
-             "join": b"liff-join-v1", "setup": b"liff-setup-v1",
+             "join": b"liff-join-v1", "setup": b"liff-setup-v1", "report": b"liff-report-v1",
              "setup_code": b"liff-setup-group-code-v1", "admin_group": b"admin-group-ref-v1"}
 
 
@@ -302,6 +308,28 @@ def check_token(settings: Settings, token: str, now: float | None = None, purpos
     return gid
 
 
+# ---- 帶旅程記號的簽章（settlement-report §5.7a）：subject＝groupId:trip_ref ----
+# 結束這趟或整群刪除重建後群組換了記號，舊連結就拿不到新旅程的資料。驗簽之後呼叫端要在讀資料的交易裡用
+# group_conf.trip_matches(conn, gid, tr) 比對群組「現在」的記號，不符一律 404。第 4 批的報告連結直接用。
+
+def make_trip_token(settings: Settings, group_id: str, trip_ref: str, ttl_sec: int, purpose: str,
+                    now: float | None = None) -> str:
+    if not trip_ref or ":" in group_id or "|" in trip_ref or ":" in trip_ref:
+        raise ValueError("bad trip token subject")
+    exp = int((now if now is not None else time.time()) + ttl_sec)
+    return sign_token(settings, f"{group_id}:{trip_ref}", exp, purpose)
+
+
+def check_trip_token(settings: Settings, token: str, purpose: str, now: float | None = None
+                     ) -> tuple[str, str] | None:
+    """(groupId, trip_ref)；簽章錯、過期、格式不對 → None。記號跟群組現在的對不對得上由呼叫端查。"""
+    subject = check_token(settings, token, now, purpose)
+    if subject is None or subject.count(":") != 1:
+        return None
+    gid, tr = subject.split(":")
+    return (gid, tr) if gid and tr else None
+
+
 def group_ok(settings: Settings, group_id: str) -> bool:
     """settings 已套群組設定 → 看該群組是否啟用；沒套（直接用 .env）→ ALLOWED_GROUP_IDS。"""
     conf = settings.group
@@ -320,7 +348,11 @@ def edit_url(settings: Settings, group_id: str, seq: int) -> str | None:
     """記帳卡〔✏️ 修改〕：同一個表單 LIFF，多帶 e=編號 → 表單預填這筆帳、送出「✏️ 修改 #N：…」。
     連結 token 跟記帳表單一樣 30 天有效；過期後表單頁提示打「@我 改 #N」拿新的按鈕。"""
     url = form_url(settings, group_id)
-    return f"{url}&e={int(seq)}" if url else None
+    if not url:
+        return None
+    from .group_conf import trip_ref_of
+    tr = trip_ref_of(settings)                         # 旅程記號（§5.7a）：開表單、送出時比對；legacy 群組不帶
+    return f"{url}&e={int(seq)}" + (f"&tr={tr}" if tr else "")
 
 
 def join_url(settings: Settings, group_id: str) -> str | None:
@@ -345,6 +377,17 @@ def ledger_url(settings: Settings, group_id: str) -> str | None:
     if not settings.ledger_enabled or not group_ok(settings, group_id):
         return None
     return f"https://liff.line.me/{settings.liff_ledger_id}?t={make_token(settings, group_id, purpose='ledger')}"
+
+
+def report_url(settings: Settings, group_id: str) -> str | None:
+    """〔⬇️ 下載報告〕：開網頁帳本 LIFF 帶 a=report（settlement-report §5.6）。未啟用（停用／暫停／撤銷）但啟用過的
+    群組也給（Q15：帳本頁只顯示下載按鈕）；沒設定網頁帳本、沒套群組設定、從沒啟用過 → None。"""
+    conf = settings.group
+    if not settings.ledger_enabled or conf is None or conf.group_id != group_id \
+            or not (conf.enabled or conf.enabled_at):
+        return None
+    return (f"https://liff.line.me/{settings.liff_ledger_id}"
+            f"?t={make_token(settings, group_id, purpose='ledger')}&a=report")
 
 
 # ---- 表單資料（唯讀；不回傳 LINE userId）----
@@ -391,10 +434,16 @@ def clean_description(text: str | None) -> str:
 REPAY_NO_FORM = "#{seq} 是還款，表單不能改。請長按那張卡片回覆，打 金額 350 或 收款人 Remus"
 
 
-def edit_data(db, settings: Settings, group_id: str, user_id: str, seq: int) -> dict | str:
-    """〔✏️ 修改〕預填用：只回這一筆要的欄位（不含 userId）；不能改 → 錯誤訊息字串。
+def edit_data(db, settings: Settings, group_id: str, user_id: str, seq: int, trip: str | None = None
+              ) -> dict | str | None:
+    """〔✏️ 修改〕預填用：只回這一筆要的欄位（不含 userId）；不能改 → 錯誤訊息字串；
+    連結的旅程記號（trip）跟群組現在的不符 → None（§5.7a）。回傳的 tr＝群組現在的記號，送出時帶回來再比對一次。
     權限先在這裡講清楚（建立者或管理員），送出時 webhook 那邊還會照舊再檢查一次。"""
-    with db.read() as conn:
+    from . import group_conf
+    with db.snapshot() as conn:     # 旅程記號與帳在同一個讀取交易：中間結束這趟又記新帳，舊連結也讀不到新帳
+        current = group_conf.current_trip_ref(conn, group_id)
+        if not group_conf.trip_ref_ok(current, trip):
+            return None
         exp = ledger.expense_by_seq(conn, group_id, seq)
         if exp is None:
             return f"找不到 #{seq}"
@@ -427,6 +476,7 @@ def edit_data(db, settings: Settings, group_id: str, user_id: str, seq: int) -> 
         "splitNote": note,
         "date": exp["occurred_on"],
         "needsReview": bool(exp["needs_review"]),
+        "tr": current,
     }
 
 

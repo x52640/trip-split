@@ -2,6 +2,7 @@
 以及同一個 LIFF app 子路徑的加入網頁 GET /liff/add/join、/liff/join.js、POST /liff/api/join，
 設定網頁 GET /liff/add/setup、/liff/setup.js、POST /liff/api/setup（都唯讀；2026-12-16）；
 設定網頁帳本（LIFF_LEDGER_ID）時另開 GET /liff/ledger(.js)、POST /liff/api/ledger、GET /liff/receipt/<簽章>（唯讀），
+最終報告 POST /liff/api/report-link、GET /liff/report/<簽章>（下載頁）與 /liff/report/<簽章>/html|xlsx（唯讀；report.py），
 以及同一個 LIFF app 子路徑的擁有者後台與群組管理者邀請頁：GET /liff/ledger/admin、/liff/ledger/invite、
 /liff/admin.js、/liff/invite.js，POST /liff/api/admin、/liff/api/invite（hosts.py；2026-12-16）。
 說明網頁一律開：GET /help、/help.js（公開靜態手冊，不含帳務或個人資料；help_page.py；2026-12-16）。
@@ -29,7 +30,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import admin_usage, group_conf, hosts, ledger, ledger_web, liff, system_status
+from . import admin_usage, group_conf, hosts, ledger, ledger_web, liff, report, system_status
 from .config import Settings
 from .db import Database, finish_job, migrate, utc_iso
 from .extractor import Extractor
@@ -53,14 +54,15 @@ def verify_signature(secret: str, body: bytes, signature: str | None) -> bool:
 
 def setup_event(settings: Settings, ev: dict) -> bool:
     """未啟用群組也要收的事件（SPEC §16-8；2026-12-16 起不分人）：bot 被邀進群組（join）、任何人 @我 的文字、
-    任何人按的 cmd=setup… 按鈕。誰能啟用由 worker 判斷（擁有者／已核准的群組管理者直接啟用，其他人＝申請）。"""
+    任何人按的 cmd=setup… 按鈕、到期刪除的 cmd=purge… 按鈕（settlement-report §5.4：停用、暫停、撤銷中也要能
+    延後／現在就刪）。誰能做什麼由 worker 判斷。"""
     if ev.get("type") == "join":
         return True
     if not (ev.get("source") or {}).get("userId"):
         return False
     if ev.get("type") == "postback":
         data = (ev.get("postback") or {}).get("data")
-        return isinstance(data, str) and data.startswith("cmd=setup")
+        return isinstance(data, str) and data.startswith(("cmd=setup", "cmd=purge"))
     msg = ev.get("message") or {}
     if ev.get("type") != "message" or msg.get("type") != "text":
         return False
@@ -89,6 +91,7 @@ def setup_payload(ev: dict) -> dict:
 
 def persist_events(db: Database, settings: Settings, events: list[dict]) -> int:
     """已啟用群組的事件以 webhookEventId 寫入 event_jobs（一個短交易）。回傳新增（排隊）筆數。
+    每個事件先更新 bot 在不在群組（_bot_presence）；刪除中的群組（delete_requested_at）一律不收。
     未啟用群組只收 setup_event()，而且只存 setup_payload()（不存訊息內容）；啟用過的群組的 memberLeft
     在這個交易裡直接生效（_left_while_disabled）；其他丟棄，只記 groupId、不記內容。"""
     received = datetime.now(UTC)
@@ -117,9 +120,18 @@ def persist_events(db: Database, settings: Settings, events: list[dict]) -> int:
     inserted = 0
     with db.write() as conn:
         enabled: dict[str, bool] = {}
+        deleting: dict[str, bool] = {}
         for eid, gid, etype, payload, event_at, setup, ev in rows:
             if gid not in enabled:
-                enabled[gid] = group_conf.is_enabled(conn, gid)
+                gs = conn.execute("SELECT enabled, delete_requested_at FROM group_settings WHERE group_id=?",
+                                  (gid,)).fetchone()
+                enabled[gid] = bool(gs and gs["enabled"])
+                deleting[gid] = bool(gs and gs["delete_requested_at"])
+            _bot_presence(conn, gid, eid, etype, event_at)
+            if deleting[gid]:
+                # 刪除中的群組（管理員已按〔確定刪除〕）：新事件一律不收（不排隊、不存內容；§5.5）
+                log.info("刪除中的群組，略過事件 type=%s", etype)
+                continue
             if not enabled[gid]:
                 if etype == "memberLeft" and _left_while_disabled(conn, ev, eid, gid, event_at, now):
                     continue
@@ -128,9 +140,7 @@ def persist_events(db: Database, settings: Settings, events: list[dict]) -> int:
                     log.warning("未啟用群組 groupId=%s", gid)
                     continue
                 payload = setup                     # 只存回啟用卡需要的欄位
-            conn.execute(
-                "INSERT OR IGNORE INTO groups (group_id, created_at) VALUES (?, ?)", (gid, now)
-            )
+            group_conf.ensure_group(conn, gid, now)
             # 重送：OR IGNORE，不重設 first_received_at、不延長時限
             inserted += conn.execute(
                 "INSERT OR IGNORE INTO event_jobs (webhook_event_id, group_id, event_type, "
@@ -139,6 +149,23 @@ def persist_events(db: Database, settings: Settings, events: list[dict]) -> int:
                 (eid, gid, etype, payload, event_at, now, deadline, now),
             ).rowcount
     return inserted
+
+
+def _bot_presence(conn, gid: str, eid: str, etype: str, event_at: str) -> None:
+    """bot 在不在群組（settlement-report §5.5a）：bot 被踢的 leave 事件 → bot_left_at＝事件時間；
+    這個群組其他的事件（代表 bot 還在）→ 清掉。只改已有的 group_settings 列（啟用、未啟用都算），不建新列。
+    LINE 重送的舊事件不能把狀態改回去：已經收過的事件（event_jobs 有這個 id）不看；leave 只在比這個群組收過的
+    所有事件都晚時才寫（重邀後的 join 早就排進 event_jobs）；清除只認比 bot_left_at 晚的事件。"""
+    if conn.execute("SELECT 1 FROM event_jobs WHERE webhook_event_id=?", (eid,)).fetchone():
+        return
+    if etype == "leave":
+        conn.execute(
+            "UPDATE group_settings SET bot_left_at=? WHERE group_id=? AND bot_left_at IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM event_jobs WHERE group_id=? AND event_at>?)",
+            (event_at, gid, gid, event_at))
+    else:
+        conn.execute("UPDATE group_settings SET bot_left_at=NULL WHERE group_id=? AND bot_left_at<?",
+                     (gid, event_at))
 
 
 def left_payload(ev: dict) -> dict:
@@ -160,7 +187,7 @@ def _left_while_disabled(conn, ev: dict, eid: str, gid: str, event_at: str, now:
     if row is None or row["enabled_at"] is None:
         return False
     payload = left_payload(ev)
-    conn.execute("INSERT OR IGNORE INTO groups (group_id, created_at) VALUES (?, ?)", (gid, now))
+    group_conf.ensure_group(conn, gid, now)
     took = conn.execute(
         "INSERT OR IGNORE INTO event_jobs (webhook_event_id, group_id, event_type, payload_json, event_at, "
         "first_received_at, deadline_at, state, reply_status, updated_at) "
@@ -210,6 +237,29 @@ def build_extractor(settings: Settings, db: Database | None = None) -> Extractor
                               notifier=notifier, usage=recorder, **fallback)
 
 
+_TOKEN_PATH = re.compile(r"(/liff/(?:report|receipt)/)[^/?#\s\"]+")
+
+
+class TokenPathFilter(logging.Filter):
+    """uvicorn access log 遮掉路徑裡的簽章（/liff/report/<token>…、/liff/receipt/<token>：30／15 分鐘內拿著就能下載
+    的 bearer 連結），換成 ***；路徑其餘部分、方法、狀態碼照留。不關掉 access log。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(_TOKEN_PATH.sub(r"\1***", a) if isinstance(a, str) else a for a in record.args)
+        elif isinstance(record.msg, str):
+            record.msg = _TOKEN_PATH.sub(r"\1***", record.msg)
+        return True
+
+
+def install_access_log_filter() -> None:
+    """掛在 uvicorn.access logger 上（冪等）。uvicorn --factory 先設定 logging 再呼叫 create_app，所以在
+    create_app 裡掛不會被 uvicorn 的 dictConfig 蓋掉（dictConfig 只會加 filter，不會清掉既有的）。"""
+    logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, TokenPathFilter) for f in logger.filters):
+        logger.addFilter(TokenPathFilter())
+
+
 def create_app(
     settings: Settings | None = None,
     line_client: LineClient | None = None,
@@ -222,6 +272,7 @@ def create_app(
     """liff_verifier：async (id_token) -> userId，失敗丟例外；測試注入假的，預設打 LINE verify API。
     ledger_dev：只給 scripts/ledger_preview.py（本機預覽）用——帳本頁不載入 LIFF SDK、直接用假 ID token；
     驗證照樣走 liff_verifier（預覽腳本注入只認假 token 的驗證器）。正式啟動（uvicorn --factory）不會設。"""
+    install_access_log_filter()
     settings = settings or Settings.load()
     db = Database(settings.db_path)
     migrate(settings.db_path)
@@ -384,6 +435,9 @@ def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=
                         or not 0 < int(seq) < 10**9:
                     raise ValueError
                 seq = int(seq)
+            trip = data.get("tr")                          # 〔✏️ 修改〕連結的旅程記號（§5.7a；舊連結沒帶）
+            if trip is not None and not (isinstance(trip, str) and len(trip) <= 32):
+                raise ValueError
         except (ValueError, KeyError, TypeError):
             return err(400, "格式不對，請回群組重新開啟表單")
         gid = liff.check_token(settings, token)
@@ -404,7 +458,10 @@ def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=
         if out is None:
             return err(403, "你還不是這個群組已登記的旅伴：先在群組 @我 我是 你的暱稱")
         if seq is not None:
-            edit = await asyncio.to_thread(liff.edit_data, db, gs, gid, user_id, seq)
+            edit = await asyncio.to_thread(liff.edit_data, db, gs, gid, user_id, seq, trip)
+            if edit is None:                               # 上一趟（或刪除重邀前）的按鈕：不給改新旅程的同號帳
+                return err(403, f"這個修改按鈕已過期或無效（可能是上一趟的帳）。\n"
+                                f"回群組打「@我 改 #{seq}」，我會給你一顆新的〔✏️ 修改〕按鈕。")
             if isinstance(edit, str):
                 return err(409, edit)
             out["edit"] = edit
@@ -519,12 +576,15 @@ def _ledger_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev
 
     def snapshot(gid: str, user_id: str) -> dict | None | str:
         with db.snapshot() as conn:                     # 同一個唯讀交易：群組、成員、帳、份額、audit 同一版本
-            if not group_conf.is_enabled(conn, gid):
-                return "disabled"
+            conf = group_conf.load(conn, gid, settings)
+            if not conf.exists or conf.delete_requested_at or not (conf.enabled or conf.enabled_at):
+                return "disabled"                       # 沒有設定、刪除中、從沒啟用過
             me = ledger_web.viewer(conn, gid, user_id)
             if me is None:
                 return None
-            gs = group_conf.apply(settings, group_conf.load(conn, gid, settings))
+            gs = group_conf.apply(settings, conf)
+            if not conf.enabled:                        # 停用／暫停／撤銷：只給〔⬇️ 下載報告〕（Q15），不回帳
+                return ledger_web.report_only(conn, gs, gid)
             return ledger_web.build(conn, gs, gid, me["member_id"])
 
     @app.post("/liff/api/ledger")
@@ -534,9 +594,7 @@ def _ledger_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev
         if isinstance(parsed[0], int):
             return err(*parsed)
         token, id_token = parsed
-        gid = liff.check_token(settings, token, purpose="ledger")
-        if gid is not None and not await asyncio.to_thread(group_conf.enabled_in, db, gid):
-            gid = None
+        gid = liff.check_token(settings, token, purpose="ledger")     # 群組狀態在 snapshot 的交易裡看
         if gid is None:
             return err(403, "連結無效或已過期，請回群組 @我 帳本 重新開啟")
         try:
@@ -551,9 +609,9 @@ def _ledger_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev
             return err(403, "只有這個群組已登記的旅伴能看帳本：先在群組 @我 我是 你的暱稱")
         return JSONResponse(out, headers=NO_STORE)
 
-    def receipt(gid: str, seq: int, idx: int):
+    def receipt(gid: str, seq: int, idx: int, trip: str):
         with db.snapshot() as conn:
-            return ledger_web.receipt_file(conn, settings, gid, seq, idx)
+            return ledger_web.receipt_file(conn, settings, gid, seq, idx, trip)
 
     @app.get("/liff/receipt/{token}")
     async def receipt_image(token: str) -> Response:
@@ -571,6 +629,69 @@ def _ledger_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev
         except OSError:
             return missing
         return Response(data, media_type=mime, headers={**RECEIPT_HEADERS, "Content-Disposition": "inline"})
+
+    # ---- 最終報告（settlement-report §5.6）----
+
+    def report_link(gid: str, user_id: str) -> dict | None | str:
+        with db.snapshot() as conn:
+            conf = group_conf.load(conn, gid, settings)
+            if not report.available(conf):               # 沒有設定、刪除中、從沒啟用過
+                return "disabled"
+            if ledger_web.viewer(conn, gid, user_id) is None:
+                return None
+            tr = group_conf.current_trip_ref(conn, gid)
+        return report.links(settings, gid, tr) if tr else "disabled"
+
+    @app.post("/liff/api/report-link")
+    async def report_link_api(request: Request) -> Response:
+        enabled()
+        parsed = await _token_body(request)
+        if isinstance(parsed[0], int):
+            return err(*parsed)
+        token, id_token = parsed
+        gid = liff.check_token(settings, token, purpose="ledger")
+        if gid is None:
+            return err(403, "連結無效或已過期，請回群組 @我 帳本 重新開啟")
+        try:
+            user_id = await verifier(id_token)
+        except Exception:
+            log.info("報告連結 ID token 驗證失敗")
+            return err(401, "LINE 登入驗證失敗或已過期，請關掉帳本重新開啟")
+        out = await asyncio.to_thread(report_link, gid, user_id)
+        if out == "disabled":
+            return err(403, "這個群組的帳本已經不能下載（可能已在刪除），請回群組 @我 看看")
+        if out is None:
+            return err(403, "只有這個群組已登記的旅伴能下載報告：先在群組 @我 我是 你的暱稱")
+        return JSONResponse(out, headers=NO_STORE)
+
+    def report_html(text: str, status: int) -> Response:
+        return Response(text, status_code=status, media_type="text/html; charset=utf-8",
+                        headers={**NO_STORE, "Content-Security-Policy": report.CSP})
+
+    @app.get("/liff/report/{token}")
+    async def report_page(token: str) -> Response:
+        enabled()
+        group = await asyncio.to_thread(report.group_name_for, db, settings, token)
+        if group is None:
+            return Response(status_code=404, headers=NO_STORE)      # 簽章、期限、旅程記號、群組狀態：一律 404
+        return report_html(report.download_page(token, group), 200)
+
+    @app.get("/liff/report/{token}/{kind}")
+    async def report_file(token: str, kind: str) -> Response:
+        enabled()
+        try:
+            out = await asyncio.to_thread(report.generate, db, settings, token, kind)
+        except Exception:
+            log.exception("報告產生失敗")
+            return report_html(report.message_page("報告產生失敗，請稍後再按一次；一直失敗請告訴管理員。",
+                                                   "報告產生失敗"), 500)
+        if out is None:
+            return Response(status_code=404, headers=NO_STORE)
+        if out == report.BUSY:
+            return report_html(report.message_page(report.BUSY), 429)
+        ext = report.KINDS[kind][1]
+        return Response(out.body, media_type=out.media_type,
+                        headers={**NO_STORE, "Content-Disposition": report.content_disposition(out.filename, ext)})
 
 
 ADMIN_ACTIONS = {"list", "approve", "reject", "revoke", "restore", "invite", "invite_cancel", "set_limit",
@@ -675,7 +796,8 @@ def _host_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev: 
                 return {"_status": 400, "error": "格式不對"}
             fn = {"approve": hosts.approve_request, "reject": hosts.reject_request, "revoke": hosts.revoke_host,
                   "restore": hosts.restore_host, "invite_cancel": hosts.cancel_invite}[action]
-            msg = fn(conn, target, uid)
+            msg = fn(conn, target, uid, settings.group_deletion == "on") if action == "revoke" \
+                else fn(conn, target, uid)
         elif action == "invite":
             note, req = data.get("note") or "", data.get("req")
             if not isinstance(note, str) or len(note) > 100 or not (isinstance(req, str) and _REQ_RE.fullmatch(req)):

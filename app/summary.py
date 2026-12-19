@@ -11,7 +11,7 @@ from datetime import date, timedelta
 
 from . import flex
 from . import settle as st
-from .flex import BLUE, DARK, GREEN, GREY, RED, _num, _row, _sep, _t, message, pb_button
+from .flex import BLUE, DARK, GREEN, GREY, RED, _num, _row, _sep, _t, message, pb_button, seq_data
 from .currency import format_amount, format_money
 from .currency import name as currency_name
 
@@ -332,7 +332,7 @@ def pending_text(items: list[dict], names: dict[int, str]) -> str:
     return "\n".join(out)
 
 
-def pending_message(items: list[dict], names: dict[int, str]) -> dict | None:
+def pending_message(items: list[dict], names: dict[int, str], tr: str | None = None) -> dict | None:
     if not items:
         return None
     body = []
@@ -343,7 +343,7 @@ def pending_message(items: list[dict], names: dict[int, str]) -> dict | None:
                 _t(f"#{r['seq_no']} {desc}", "sm", weight="bold", wrap=True),
                 _t(f"{r['occurred_on'][5:]}｜{format_money(r['currency'], r['amount_minor'])}｜"
                    f"{names.get(r['payer'], '?')} 付", "xxs", color=GREY, wrap=True)]},
-            {**pb_button("✅ 確認", f"cmd=confirm&seq={r['seq_no']}", f"（確認 #{r['seq_no']}）", "primary"),
+            {**pb_button("✅ 確認", seq_data("confirm", r["seq_no"], tr), f"（確認 #{r['seq_no']}）", "primary"),
              "flex": 3, "gravity": "center"}]})
     if len(items) > MAX_PENDING_ROWS:
         body.append(_t(f"還有 {len(items) - MAX_PENDING_ROWS} 筆（@我 明細 看全部）", "xxs", color=GREY, margin="md"))

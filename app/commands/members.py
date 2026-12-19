@@ -45,6 +45,35 @@ def _name_owner(conn, group_id: str, norm: str):
     return None
 
 
+def _release_name(conn, group_id: str, user_id: str, norm: str) -> None:
+    """未加入的人（例：〔結束這趟〕後沒再加入的舊成員）不佔暱稱：別人要用同名時，讓出對方的 nickname_norm
+    （設 NULL；UNIQUE(group_id, nickname_norm) 允許多個 NULL），nickname 文字保留當重新加入時的預填。
+    對方之後重新加入照一般撞名檢查（舊名被用走了 → 請他換一個）。"""
+    conn.execute("UPDATE members SET nickname_norm=NULL WHERE group_id=? AND nickname_norm=? AND registered=0 "
+                 "AND line_user_id<>?", (group_id, norm, user_id))
+
+
+def _drop_taken_aliases(conn, ctx: Ctx, row) -> None:
+    """重新加入（例：〔結束這趟〕後設回未加入、別名保留）：保留的別名裡，已被其他「已加入」成員拿去當暱稱或別名的
+    丟掉，不帶回來 —— 否則同一個名字對到兩個人，Roster.by_name 會默默對錯人。
+    （不改 _name_owner 讓未加入的人繼續佔著別名：離開很久的人會一直擋住新成員。）"""
+    import json
+    mine = entries.aliases_of(row)
+    if not mine:
+        return
+    taken: set[str] = set()
+    for r in conn.execute("SELECT * FROM members WHERE group_id=? AND registered=1 AND member_id<>?",
+                          (ctx.group_id, row["member_id"])):
+        taken.add(r["nickname_norm"])
+        taken.update(norm_name(a) for a in entries.aliases_of(r))
+    keep = [a for a in mine if norm_name(a) not in taken]
+    if keep != mine:
+        conn.execute("UPDATE members SET aliases=? WHERE member_id=?",
+                     (json.dumps(keep, ensure_ascii=False), row["member_id"]))
+        ledger.audit(conn, ctx.group_id, ctx.event_id, "member", ctx.user_id, None,
+                     {"member_id": row["member_id"], "aliases": mine}, {"member_id": row["member_id"], "aliases": keep})
+
+
 def register(conn, settings: Settings, ctx: Ctx, name: str, note: str = "") -> Reply:
     """登記／改暱稱。note：接在「✅ 已登記：名字」後面的一段（加入網頁一起設的別名，例「（別名：R）」）。"""
     if not ctx.user_id:
@@ -54,7 +83,7 @@ def register(conn, settings: Settings, ctx: Ctx, name: str, note: str = "") -> R
         return Reply([err], {"error": "nickname"})
     norm = norm_name(name)
     taken = conn.execute(
-        "SELECT line_user_id FROM members WHERE group_id=? AND nickname_norm=?", (ctx.group_id, norm)
+        "SELECT line_user_id FROM members WHERE group_id=? AND nickname_norm=? AND registered=1", (ctx.group_id, norm)
     ).fetchone()
     if taken and taken["line_user_id"] != ctx.user_id:
         return Reply([f"暱稱「{name}」已被使用，請換一個"], {"error": "nickname_taken"})
@@ -66,11 +95,13 @@ def register(conn, settings: Settings, ctx: Ctx, name: str, note: str = "") -> R
         "ON CONFLICT (group_id, line_user_id) DO NOTHING", (ctx.group_id, ctx.user_id))
     before = ledger.member_by_user(conn, ctx.group_id, ctx.user_id)
     new = not before["registered"]
+    _release_name(conn, ctx.group_id, ctx.user_id, norm)
     conn.execute(
         "UPDATE members SET nickname=?, nickname_norm=?, registered=1, active=CASE WHEN ? THEN 1 ELSE active END "
         "WHERE member_id=?", (name, norm, int(new), before["member_id"]))
     if new:  # 預設名單變動 → 撤銷名單確認
         conn.execute("UPDATE groups SET roster_ready=0 WHERE group_id=?", (ctx.group_id,))
+        _drop_taken_aliases(conn, ctx, before)
     ledger.audit(conn, ctx.group_id, ctx.event_id, "member", ctx.user_id, None,
                  {"nickname": before["nickname"], "registered": before["registered"]},
                  {"nickname": name, "registered": 1})
@@ -332,7 +363,7 @@ def welcome(conn, settings: Settings, ctx: Ctx, joined: list[tuple[str, str | No
 
 def _name_taken(conn, group_id: str, user_id: str, name: str) -> bool:
     norm = norm_name(name)
-    taken = conn.execute("SELECT line_user_id FROM members WHERE group_id=? AND nickname_norm=?",
+    taken = conn.execute("SELECT line_user_id FROM members WHERE group_id=? AND nickname_norm=? AND registered=1",
                          (group_id, norm)).fetchone()
     owner = _name_owner(conn, group_id, norm)
     return bool(taken and taken["line_user_id"] != user_id) or (owner is not None and owner["line_user_id"] != user_id)

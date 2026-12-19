@@ -43,7 +43,7 @@ def _taken_names(conn, group_id: str, user_id: str) -> list[str]:
     out: dict[str, str] = {}
     for r in conn.execute("SELECT * FROM members WHERE group_id=? AND line_user_id<>? ORDER BY member_id",
                           (group_id, user_id)):
-        names = ([r["nickname"]] if r["nickname"] and r["nickname_norm"] else []) \
+        names = ([r["nickname"]] if r["nickname"] and r["nickname_norm"] and r["registered"] else []) \
             + (entries.aliases_of(r) if r["registered"] else [])
         for n in names:
             out.setdefault(norm_name(n), n)
@@ -61,7 +61,9 @@ def join_data(db, group_id: str, user_id: str, line_name: str | None) -> dict | 
             return {"status": "joined" if row["active"] else "inactive", "name": ledger.label(row),
                     "aliases": entries.aliases_of(row)}
         taken = _taken_names(conn, group_id, user_id)
-    display = normalize(line_name or (row["display_name"] if row is not None else "") or "")
+    # 上一趟的成員（〔結束這趟〕後設回未加入、暱稱保留；settlement-report §5.7 Q13）→ 預填舊暱稱
+    old = normalize(row["nickname"] or "") if row is not None and row["nickname"] else ""
+    display = old or normalize(line_name or (row["display_name"] if row is not None else "") or "")
     return {
         "status": "new",
         "lineName": display,

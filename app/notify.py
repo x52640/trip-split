@@ -58,13 +58,22 @@ class Notifier:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    async def send_now(self, text: str) -> bool:
+        """同步送一則（等結果）：送成功回 True；沒設 Telegram 或失敗 → False（只寫 log）。
+        給「送成功才算發過」的通知用（到期刪除試跑清單）。"""
+        if not self.enabled:
+            log.info("通知（Telegram 未設定，只寫 log）：%s", text)
+            return False
+        log.info("通知：%s", text)
+        return await self._send(text)
+
     def _read_token(self) -> str:
         token = Path(self.token_file).read_text(encoding="utf-8").strip()
         if not token or any(c.isspace() for c in token):
             raise ValueError("Telegram token 檔內容不合法")
         return token
 
-    async def _send(self, text: str) -> None:
+    async def _send(self, text: str) -> bool:
         token = ""
         try:
             token = self._read_token()
@@ -73,11 +82,14 @@ class Notifier:
                                          json={"chat_id": self.chat_id, "text": text})
             if resp.status_code != 200:
                 log.warning("Telegram 通知失敗：HTTP %s", resp.status_code)
+                return False
+            return True
         except Exception as exc:   # noqa: BLE001 — 通知失敗只寫 log，不影響任何回覆
             msg = f"{type(exc).__name__}: {exc}"
             if token:
                 msg = msg.replace(token, "[masked-token]")
             log.warning("Telegram 通知失敗：%s", msg[:300])
+            return False
 
     async def drain(self) -> None:
         """等背景通知送完（測試、關機用）。"""

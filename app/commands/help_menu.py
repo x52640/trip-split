@@ -165,15 +165,20 @@ def liff_split_reply(settings: Settings, url: str) -> Reply:
 LEDGER_OFF = "網頁帳本還沒開放（管理員還沒設定）；先用 @我 結算 明細、@我 明細 看帳"
 
 
-def ledger_reply(settings: Settings, group_id: str | None) -> Reply:
-    """「@我 帳本」「@我 網頁帳本」（唯讀）：一張卡＋開啟按鈕；沒設定網頁帳本 → 一句話。"""
+def ledger_reply(settings: Settings, group_id: str | None, conn=None) -> Reply:
+    """「@我 帳本」「@我 網頁帳本」（唯讀）：一張卡＋開啟按鈕；沒設定網頁帳本 → 一句話。
+    conn：呼叫端的寫入交易 → GROUP_DELETION=on 時附刪除提醒並寫公告日（settlement-report §5.2）。"""
     from .. import flex
     url = liff.ledger_url(settings, group_id) if group_id else None
     if not url:
         return Reply([LEDGER_OFF], {"command": "ledger_open", "ledger": False})
     msg = flex.ledger_open_message(url) if settings.settle_flex else None
-    return Reply([f"📒 網頁帳本：{url}\n{flex.LEDGER_NOTE}"], {"command": "ledger_open"},
-                 messages=[msg] if msg else None)
+    reply = Reply([f"📒 網頁帳本：{url}\n{flex.LEDGER_NOTE}"], {"command": "ledger_open"},
+                  messages=[msg] if msg else None)
+    if conn is not None and group_id:
+        from .. import purge
+        reply = purge.with_reminder(conn, settings, group_id, reply)
+    return reply
 
 
 ADMIN_ALT = "🛠 擁有者後台"

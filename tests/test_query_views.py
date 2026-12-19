@@ -104,7 +104,7 @@ def test_pending_list_and_confirm_button(trip, fake_extractor, fake_line):
     out = ask(trip, fake_extractor, "pending", "還有哪些帳沒確認")
     assert out.startswith("⚠ 待確認 2 筆") and "#1" in out and "#2" in out
     data = [b["action"]["data"] for b in buttons(card(fake_line))]
-    assert data == ["cmd=confirm&seq=1", "cmd=confirm&seq=2"]
+    assert data == [f"cmd=confirm&seq=1&tr={trip.tr}", f"cmd=confirm&seq=2&tr={trip.tr}"]
     tap(trip, data[0])
     assert trip.rows("SELECT needs_review FROM expenses WHERE seq_no=1")[0][0] == 0
     assert "沒有待確認" in ask(trip, fake_extractor, "pending") or "待確認 1 筆" in trip.line.texts()[-1]

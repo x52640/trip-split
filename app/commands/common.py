@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .. import format as fmt
-from .. import ledger
+from .. import group_conf, ledger
 from ..config import Settings
 from ..context import Ctx, Reply, close_job, ensure_open
 from ..db import Database
@@ -111,6 +111,7 @@ def entry_card(conn, settings: Settings, ctx: Ctx, reply: Reply, seq: int, statu
             "repayment": v.get("kind") == "repayment", "custom": v.get("custom", False),
             "split_note": v.get("split_note"),
             "edit_url": edit_url(settings, ctx.group_id, seq, v.get("kind") == "repayment"),
+            "tr": group_conf.trip_ref_of(settings),
             **compact_info(conn, ctx.group_id, v["share_ids"])}
     msg = flex.entry_message([card], reply.texts[0][:MAX_ALT_TEXT])
     if msg is not None:

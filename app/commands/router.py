@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .. import entries, learn, liff
+from .. import entries, group_conf, learn, liff
 from ..config import Settings
 from ..context import Ctx, Reply, respond
 from ..db import Database
@@ -79,8 +79,8 @@ def run(db: Database, settings: Settings, ctx: Ctx, llm: bool = True) -> Reply |
         return write(db, settings, ctx, lambda conn: add_guide(conn, settings, ctx))
     if text in JOIN_WORDS and not ctx.quoted_id:        # 加入卡（〔🙋 我要加入記帳〕；唯讀，沒登記也能看）
         return write(db, settings, ctx, lambda conn: join_card(conn, settings, ctx))
-    if text in liff.LEDGER_WORDS and not ctx.quoted_id:  # 網頁帳本（M5）：卡片＋開啟按鈕（唯讀）
-        return respond(db, settings, ctx, ledger_reply(settings, ctx.group_id))
+    if text in liff.LEDGER_WORDS and not ctx.quoted_id:  # 網頁帳本（M5）：卡片＋開啟按鈕（唯讀；可能寫刪除公告日）
+        return write(db, settings, ctx, lambda conn: ledger_reply(settings, ctx.group_id, conn))
     if (url := liff.form_url(settings, ctx.group_id)) and not ctx.quoted_id:
         if text.lower() in liff.OPEN_WORDS:               # 「記帳」沒寫金額 → 表單卡片
             return respond(db, settings, ctx, liff_open_reply(settings, url))
@@ -162,6 +162,11 @@ POSTBACK_COMMANDS = {"settle": "結算", "settle_detail": "結算 明細", "toda
 # 可能要連網查牌價：用打字指令同一條路（回傳 Ctx 讓 worker 重跑）。結算幣別預設台幣，所以「結算」也算。
 RERUN_POSTBACKS = {"settle", "settle_detail", "settle_twd", "settle_orig", "fx"}
 SEQ_POSTBACKS = {"confirm", "delete", "delete_yes"}     # 這幾個要帶 seq=N
+# 會改資料、而且作用在「這一趟」的按鈕：帶 tr、比對旅程記號（§5.7a；legacy 群組沒帶 tr 才有效）。
+# tr 由 delivery.stamp_trip 在送出前統一補上（seq 系列在產卡時就帶了）。
+# 不帶的：choice（答案 token 存在 pending_choices，結束這趟會清掉 → 舊按鈕自然失效）、welcome／join（加入群組
+# 跟哪一趟無關）、forget（學到的說法跨旅程保留）、其他都是唯讀查詢（結算、明細、成員、選單…）。
+TRIP_POSTBACKS = SEQ_POSTBACKS | {"roster_fix", "fx_set"}
 DETAIL_ARGS = {"all": "", "today": "今天", "yesterday": "昨天"}
 
 
@@ -173,7 +178,11 @@ def run_postback(db: Database, settings: Settings, ctx: Ctx, cmd: str, seq: int 
     if cmd == "choice":
         return resolve_choice(db, settings, ctx, params["id"], params["opt"])
     if cmd == "roster_fix":                      # 人數改成 N 並確認名單：管理員才有效，其他人回「請管理員按」
-        return write(db, settings, ctx, lambda conn: fix_roster(conn, settings, ctx, params["n"]))
+        def fix(conn) -> Reply:
+            if not group_conf.trip_matches(conn, ctx.group_id, params.get("tr")):
+                return Reply([group_conf.STALE_BUTTON], {"postback": cmd, "error": "stale_trip"})
+            return fix_roster(conn, settings, ctx, params["n"])
+        return write(db, settings, ctx, fix)
     if cmd == "welcome":                         # 歡迎卡登記按鈕：新朋友本人按（還沒登記，不走 _sender_ok）
         return write(db, settings, ctx, lambda conn: welcome_register(conn, settings, ctx, params["u"]))
     if cmd == "join":                            # 加入卡〔🙋 我要加入記帳〕：任何人按（還沒登記，不走 _sender_ok）
@@ -193,6 +202,9 @@ def run_postback(db: Database, settings: Settings, ctx: Ctx, cmd: str, seq: int 
         if cmd in SEQ_POSTBACKS:
             if seq is None:
                 return Reply([], {"postback": cmd, "error": "format"})
+            if not group_conf.trip_matches(conn, ctx.group_id, params.get("tr")):
+                # 上一趟（或整群刪除重邀前）的卡：編號已重來，不能動到新旅程的同號帳（§5.7a）
+                return Reply([group_conf.STALE_BUTTON], {"postback": cmd, "error": "stale_trip"})
             if cmd == "confirm":
                 return confirm_seq(conn, settings, ctx, seq)
             if cmd == "delete":
@@ -206,6 +218,8 @@ def run_postback(db: Database, settings: Settings, ctx: Ctx, cmd: str, seq: int 
             page = params.get("page", 1)
             return details(conn, settings, ctx, DETAIL_ARGS.get(params["arg"], params["arg"]), page=page)
         if cmd == "fx_set":
+            if not group_conf.trip_matches(conn, ctx.group_id, params.get("tr")):
+                return Reply([group_conf.STALE_BUTTON], {"postback": cmd, "error": "stale_trip"})
             return set_fx_button(conn, settings, ctx, params)
         if cmd in ("spending", "pending"):
             return query_view(conn, settings, ctx, cmd)

@@ -1,4 +1,4 @@
-"""Worker 骨幹：喚醒與主迴圈、事件佇列交易、啟動恢復、逾時、LLM 名額、保存期限清理。"""
+"""Worker 骨幹：喚醒與主迴圈、事件佇列交易、啟動恢復、逾時、LLM 名額、到期刪除排程、未入帳圖片清理。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 import logging
 import sqlite3
 import time
+import uuid
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -18,14 +19,21 @@ from ..db import Database, finish_job, parse_iso, utc_iso
 from ..extractor import Extractor
 from ..fx_rates import FxClient
 from ..line_client import LineClient
-from .events import (_GROUP_SETTINGS, CLEANUP_INTERVAL_SEC, RETENTION_INTERVAL_SEC, TIMEOUT_TEXT,
-                     strip_self_mentions)
+from ..notify import Notifier
+from .events import _GROUP_SETTINGS, CLEANUP_INTERVAL_SEC, TIMEOUT_TEXT, strip_self_mentions
 
 log = logging.getLogger(__package__)       # 與拆檔前同名（app.worker）
 BOT_NAME_RETRY_SEC = 60                    # 查機器人名字失敗後，隔這麼久的下一個事件再試
 SHUTDOWN_WAIT_SEC = 5                      # 關機時等被取消的背景工作最多幾秒
 GROUP_NAME_REFRESH_SEC = 24 * 3600         # 群組名稱查成功後，隔這麼久的下一個事件再向 LINE 更新（改名）
 GROUP_NAME_RETRY_SEC = 600                 # 查失敗（或群組沒啟用）後，隔這麼久才再試
+# 到期預告推播的 X-Line-Retry-Key：uuid5(這個命名空間, "群組|旅程記號") → 同一趟固定一個 key。
+# 同一趟只會有一則預告（delete_notice_at 寫了就不再推；結束這趟會換 trip_ref）。不用公告日：過期群組的公告日
+# （今天＋7）每天往後一天，結果不明拖到隔天就換 key、會重複推。
+NOTICE_PUSH_TIMEOUT_SEC = 5               # 預告推播：主迴圈逐群組 await，LINE 逾時不能卡太久
+NOTICE_CHECK_TIMEOUT_SEC = 3              # push 400 後查 bot 在不在群組
+NOTICE_MAX_PER_TICK = 5                   # 每個整點最多處理幾個群組的預告（其餘下一小時；時段 10–20 點共 11 次）
+NOTICE_KEY_NS = uuid.UUID("6f2b8d0e-5c1a-4e7b-9a43-0d1e2f3a4b5c")
 
 
 class CoreMixin:
@@ -43,7 +51,9 @@ class CoreMixin:
         self._tasks: set[asyncio.Task] = set()      # LLM 記帳、成員名稱等背景工作
         self._images_in_use: set[str] = set()       # 正在抽取的圖片，清理時跳過
         self._last_cleanup = 0.0
-        self._last_retention: float | None = None
+        self._retention_hour: str | None = None     # 到期刪除排程上次跑的 UTC 小時（每小時一次；啟動當下不跑）
+        self._checkpoint_pending = False            # 刪除後的 wal_checkpoint 沒完成 → 下一小時再試
+        self.notifier = Notifier(settings.telegram_bot_token_file, settings.telegram_chat_id, settings.tz_display)
         self._bot_name_task: asyncio.Task | None = None
         self._bot_name_tried = float("-inf")
         self._heartbeat_at = float("-inf")         # 上次寫 worker 心跳（monotonic；30 秒節流）
@@ -132,9 +142,15 @@ class CoreMixin:
                 if loop.time() - self._last_cleanup >= CLEANUP_INTERVAL_SEC:
                     self._last_cleanup = loop.time()
                     await asyncio.to_thread(self.cleanup_unlinked_images)
-                if self._last_retention is None or loop.time() - self._last_retention >= RETENTION_INTERVAL_SEC:
-                    self._last_retention = loop.time()      # 啟動時跑一次，之後每 24 小時
-                    await asyncio.to_thread(self.run_retention)
+                # 到期刪除：手動刪除（delete_requested_at）每一輪都看；其他每到新的整點跑一次（啟動當下不跑，
+                # 狀態都在 DB，重啟不會多做；settlement-report §5.0）
+                hour = datetime.now(UTC).strftime("%Y%m%d%H")
+                if self._retention_hour is None:
+                    self._retention_hour = hour
+                hourly = hour != self._retention_hour
+                if hourly:
+                    self._retention_hour = hour
+                await self.deletion_tick(hourly=hourly)
             except Exception:
                 log.exception("worker 迴圈錯誤")
             try:
@@ -351,11 +367,185 @@ class CoreMixin:
             with self.db.write() as conn:
                 save_understanding(conn, event_id, text)
 
-    # ---- 保存期限、未入帳圖片清理 ----
+    # ---- 到期刪除（settlement-report §5.0、§5.5；判斷在 retention.py、刪除在 deletion.py）----
 
-    def run_retention(self, today: date | None = None) -> dict:
+    async def deletion_tick(self, now: datetime | None = None, hourly: bool = True) -> dict:
+        """跑一次排程（DB 部分在 thread）；刪完才退群（交易外、失敗不重試；bot 已不在的不退），試跑通知在這裡送。"""
+        out = await asyncio.to_thread(self.run_retention, now, hourly)
+        for d in out["deleted"]:
+            if d["leave"]:
+                await self.line.leave_group(d["group_id"])
+        if hourly and self._settings.base.group_deletion == "on":
+            out["notices"] = await self._push_notices(now or datetime.now(UTC))
+        if out["notice"]:
+            # 送成功才算今天發過（沒設 Telegram：只寫 log、不佔名額）
+            if await self.notifier.send_now(out["notice"]):
+                await asyncio.to_thread(self._claim_dry_run, now or datetime.now(UTC))
+            else:
+                out["notice_sent"] = False
+        return out
+
+    # ---- 刪除前 7 天預告推播（settlement-report §5.3；只在 GROUP_DELETION=on、群組當地 10–20 點）----
+
+    def _notice_jobs(self, now: datetime) -> list[dict]:
+        """今天該推預告、這小時在時段內、今天還沒試過（delete_last_try_on）的群組＋要送的訊息，最多
+        NOTICE_MAX_PER_TICK 個。組卡失敗的群組只影響自己：回 {"broken": True}（呼叫端記今天試過＋通知擁有者）。"""
+        from .. import purge, retention
+        env = self._settings.base
+        jobs = []
+        with self.db.read() as conn:
+            for t in retention.notice_targets(conn, env, now):
+                if len(jobs) >= NOTICE_MAX_PER_TICK:
+                    break
+                today = None
+                try:
+                    conf = group_conf.load(conn, t.group_id, env)
+                    today = retention.local_now(conf, now).date()
+                    if not retention.in_window(conf, now) or conf.delete_last_try_on == today:
+                        continue
+                    gs = group_conf.apply(env, conf)
+                    jobs.append({"group_id": t.group_id, "name": t.name, "day": t.day, "today": today,
+                                 "messages": purge.notice_message(gs, conf, t.day),
+                                 "key": str(uuid.uuid5(NOTICE_KEY_NS, f"{t.group_id}|{conf.trip_ref or '-'}"))})
+                except Exception:   # noqa: BLE001 — 一個群組組卡失敗不擋其他群組
+                    log.exception("預告卡組不出來")
+                    jobs.append({"group_id": t.group_id, "name": t.name, "day": t.day,
+                                 "today": today or now.date(), "broken": True})
+        return jobs
+
+    async def _push_notices(self, now: datetime) -> list[dict]:
+        """推播在交易外；結果才寫回 DB：
+        ok（含 409 已接受）→ delete_notice_at、delete_announced_on；額度用完、其他明確失敗 → log＋Telegram、
+        隔天再試（delete_last_try_on）；400 且群組摘要回 404（bot 不在群組，例：上線前就退群）→ 寫 bot_left_at
+        （到期直接刪、不再推），不通知；結果不明（逾時、5xx、速率限制）→ 什麼都不寫，下一小時用同一個 key 再試
+        （retry key 24 小時內有效；超過 24 小時 LINE 會當新請求，只有第一次其實送到了才會重複）。
+        409（同一個 key 先前已被接受）：寫入「這次算出的公告日」。先前那則卡上的日期一定 ≤ 這次的（公告日只升不降、
+        shown_delete_on 不會比前一天小），所以寫進去的只會比實際送出那則卡上的日期晚 —— 不會比使用者看到的日期早刪。"""
+        from ..notify import PREFIX
+        results = []
+        try:
+            jobs = await asyncio.to_thread(self._notice_jobs, now)
+        except Exception:   # noqa: BLE001
+            log.exception("讀預告推播清單失敗")
+            return results
+        for j in jobs:
+            gid = j["group_id"]
+            if j.get("broken"):                        # 記今天試過（同一群組一天只通知一次）、通知擁有者
+                try:
+                    await asyncio.to_thread(self._save_notice, gid, "failed", j["day"], j["today"], now)
+                except Exception:   # noqa: BLE001
+                    log.exception("記錄預告失敗")
+                await self.notifier.send_now(f"{PREFIX}到期刪除預告卡組不出來：「{j['name']}」；明天再試，請看 log。")
+                results.append({"group_id": gid, "status": "broken", "day": j["day"].isoformat()})
+                continue
+            try:
+                status, detail = await self.line.push_messages(gid, j["messages"], j["key"],
+                                                               timeout=NOTICE_PUSH_TIMEOUT_SEC)
+                asked = None
+                if status == "rejected":
+                    asked = utc_iso()                  # 查詢開始的時間：之後又有事件（被邀回來）就不寫退群
+                    inside = await self.line.bot_in_group(gid, timeout=NOTICE_CHECK_TIMEOUT_SEC)
+                    status = "left" if inside is False else "failed" if inside else "unknown"
+                status = await asyncio.to_thread(self._save_notice, gid, status, j["day"], j["today"], now, asked)
+            except Exception:   # noqa: BLE001 — 一個群組失敗不擋其他群組
+                log.exception("預告推播失敗")
+                status, detail = "error", "exception"
+            if status in ("quota", "failed"):
+                why = "本月推播額度用完" if status == "quota" else f"LINE 拒絕（{detail}）"
+                await self.notifier.send_now(f"{PREFIX}到期刪除預告沒推出去：「{j['name']}」，{why}；明天再試。")
+            results.append({"group_id": gid, "status": status, "day": j["day"].isoformat()})
+        return results
+
+    def _save_notice(self, group_id: str, status: str, day: date, today: date, now: datetime,
+                     asked: str | None = None) -> str:
+        """寫回推播結果；回傳最後的狀態（left 被守衛擋下 → unknown）。"""
+        if status == "unknown":
+            return status
+        with self.db.write() as conn:
+            if status == "ok":
+                conn.execute(
+                    "UPDATE group_settings SET delete_notice_at=COALESCE(delete_notice_at, ?), "
+                    "delete_announced_on=CASE WHEN delete_announced_on IS NULL OR delete_announced_on<? THEN ? "
+                    "ELSE delete_announced_on END, delete_last_try_on=?, updated_at=? WHERE group_id=?",
+                    (utc_iso(now), day.isoformat(), day.isoformat(), today.isoformat(), utc_iso(), group_id))
+            elif status == "left":
+                # 同 delivery._mark_left：查詢開始之後這個群組又有事件（剛被邀回來）→ 不寫，下一小時再推一次
+                hit = conn.execute(
+                    "UPDATE group_settings SET bot_left_at=COALESCE(bot_left_at, ?), delete_last_try_on=?, updated_at=? "
+                    "WHERE group_id=? AND NOT EXISTS (SELECT 1 FROM event_jobs WHERE group_id=? AND event_at>?)",
+                    (asked, today.isoformat(), utc_iso(), group_id, group_id, asked)).rowcount
+                if not hit:
+                    return "unknown"
+            else:
+                conn.execute("UPDATE group_settings SET delete_last_try_on=?, updated_at=? WHERE group_id=?",
+                             (today.isoformat(), utc_iso(), group_id))
+        return status
+
+    def _checkpoint_later(self) -> None:
+        """刪資料後的 wal_checkpoint 沒完成（有讀取者）→ 每小時的 deletion_tick 再試（同整群刪除）。"""
+        self._checkpoint_pending = True
+
+    def _claim_dry_run(self, now: datetime) -> None:
         from .. import retention
-        return retention.purge(self.settings.base, self.db, today, in_use=set(self._images_in_use))
+        with self.db.write() as conn:
+            retention.claim_dry_run(conn, self._settings.base, now)
+
+    def run_retention(self, now: datetime | None = None, hourly: bool = True) -> dict:
+        """手動刪除每次都看（不受 GROUP_DELETION 影響）；hourly 才做：待刪檔重試、checkpoint 重試、
+        dry_run 清單通知（一天一則）／on 的到期刪除與沒啟用過群組清理。off 不自動刪任何群組。"""
+        from .. import deletion, retention
+        env = self._settings.base
+        now = now or datetime.now(UTC)
+        out = {"mode": env.group_deletion, "deleted": [], "skipped": 0, "never_enabled": 0, "files_retried": 0,
+               "notice": None}
+        with self.db.read() as conn:
+            manual = retention.manual_targets(conn)
+        for gid in manual:                          # 有進行中事件 → 這輪跳過、下一輪再看
+            self._delete_group(gid, "manual", out, lambda c, g=gid: retention.still_manual(c, g))
+        if not hourly:
+            return out
+        out["files_retried"] = deletion.retry_files(self.db)
+        if self._checkpoint_pending:
+            self._checkpoint_pending = not deletion.checkpoint(self.db)
+        if env.group_deletion == "dry_run" and retention.owner_daytime(env, now):
+            with self.db.read() as conn:
+                if not retention.dry_run_sent(conn, env, now):
+                    out["notice"] = retention.dry_run_text(retention.auto_targets(conn, env, now, window=False),
+                                                           retention.notice_targets(conn, env, now),
+                                                           retention.never_enabled_targets(conn, now))
+        elif env.group_deletion == "on":
+            with self.db.read() as conn:
+                due = retention.auto_targets(conn, env, now)
+                never = retention.never_enabled_targets(conn, now)
+            for t in due:                           # 有進行中事件、或交易裡重驗不符 → 這小時跳過
+                self._delete_group(t.group_id, "expired", out,
+                                   lambda c, g=t.group_id: retention.still_due(c, env, g, now))
+            for t in never:
+                try:
+                    d = deletion.delete_group(env, self.db, t.group_id, "never_enabled", tombstone=False,
+                                              check=lambda c, g=t.group_id: retention.still_never_enabled(c, g, now))
+                except Exception:   # noqa: BLE001
+                    log.exception("清掉沒啟用過的群組失敗")
+                    continue
+                if d is not None:
+                    out["never_enabled"] += 1
+                    if not d["checkpoint_ok"]:
+                        self._checkpoint_pending = True
+        return out
+
+    def _delete_group(self, group_id: str, reason: str, out: dict, check) -> None:
+        from .. import deletion
+        try:
+            d = deletion.delete_group(self._settings.base, self.db, group_id, reason, check=check)
+        except Exception:   # noqa: BLE001 — 一個群組失敗不擋其他群組；下一輪／下一小時再試
+            log.exception("整群刪除失敗（%s）", reason)
+            d = None
+        if d is None:
+            out["skipped"] += 1
+            return
+        if not d["checkpoint_ok"]:
+            self._checkpoint_pending = True
+        out["deleted"].append({**d, "group_id": group_id, "leave": not d["bot_left"]})
 
     def cleanup_unlinked_images(self, now: datetime | None = None) -> int:
         """未入帳且超過 IMAGE_UNLINKED_TTL_MIN 的圖片刪檔並寫 purged_at；正在抽取的跳過。"""

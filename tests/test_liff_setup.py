@@ -657,12 +657,13 @@ def test_web_change_country_recomputes_retention_in_new_tz(bot):
     """沒有回程日：改國家 → 保存期限＝新時區的啟用日＋60 天（台北 12/17 23:30＝東京 12/18）。"""
     with bot.db() as conn:
         conn.execute("UPDATE group_settings SET country='TW', currency='TWD', tz='Asia/Taipei', trip_start=NULL, "
-                     "trip_end=NULL, enabled_at='2026-12-17T15:30:00.000Z', retention_until='2027-02-15'")
+                     "trip_end=NULL, enabled_at='2026-12-17T15:30:00.000Z', "
+                     "trip_started_at='2026-12-17T15:30:00.000Z', retention_until='2027-02-15'")
     out = all_text(say(bot, edit(country="日本"), group=GROUP))
     row = gconf(bot, GROUP)
     assert (row["country"], row["currency"], row["tz"], row["retention_until"]) == \
         ("JP", "JPY", "Asia/Tokyo", "2027-02-16")
-    assert "保存到 2027-02-16" in out
+    assert "2027-02-16" not in out and "2/16" not in out        # GROUP_DELETION=off：不公告日期（§5.0）
 
 
 def test_web_change_country_validates_dates_in_new_tz(bot):

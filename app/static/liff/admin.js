@@ -29,7 +29,7 @@ function groupSummary(groups) {
 
 function revokeWarning(host) {
   const n = (host.groups || []).filter((g) => g.enabled).length;
-  return "撤銷後：" + host.name + " 不能再啟用新群組" + (n ? "，他的 " + n + " 個群組會停用記帳（帳本保留）" : "") +
+  return "撤銷後：" + host.name + " 不能再啟用新群組" + (n ? "，他的 " + n + " 個群組會停用記帳（帳本保留；到期刪除開著時照原本的刪除日刪）" : "") +
     "。之後可以重新核准，他再回群組按〔✅ 啟用記帳〕就恢復。";
 }
 
@@ -94,7 +94,7 @@ function showUnassigned(u) { return !!(u && u.total && u.total.calls > 0); }
 function suspendWarning(g) {
   const st = g.opener ? g.opener.status : "unknown";
   const owner = st === "owner";
-  return "暫停後「" + g.name + "」的記帳全部停（含網頁帳本），帳本、成員都保留。" +
+  return "暫停後「" + g.name + "」的記帳全部停（網頁帳本只剩下載報告），帳本、成員都保留（到期刪除開著時照原本的刪除日刪）。" +
     (st === "approved" ? "暫停期間他還能在上限內另開新群組；要整個人停用請用撤銷。" : "") +
     "之後按〔▶️ 恢復〕：暫停前有在記帳" + (owner ? "" : "、管理者沒被撤銷") + "、機器人還在群組 → 直接開回來；" +
     "否則只解除暫停、不開" + (owner ? "（機器人被踢要重新邀請）" : "（被撤銷的要先重新核准他，機器人被踢要朋友重新邀請）") + "。";
@@ -308,12 +308,14 @@ if (typeof document !== "undefined") (function () {
   function groupRow(g, rate) {
     const head = [
       el("div", { cls: "name" }, g.name,
-        g.suspended ? el("span", { cls: "tag off", text: "⏸ 擁有者暫停" }) :
+        g.deleted ? null : g.suspended ? el("span", { cls: "tag off", text: "⏸ 擁有者暫停" }) :
           !g.enabled ? el("span", { cls: "tag", text: "未啟用" }) : null),
       el("div", { cls: "sub" }, "開的人：" + openerText(g.opener), openerTag(g.opener)),
       el("div", { cls: "nums", text: usageLine(g, rate) })];
     let actions;
-    if (g.suspended) {
+    if (g.deleted) {
+      actions = [];                       // 已刪除的群組：只看用量，沒有可按的
+    } else if (g.suspended) {
       actions = [el("div", { cls: "actions" }, el("button", { type: "button", text: "▶️ 恢復",
         onclick: () => act("group_resume", { gid: g.gid }, g.gid) }))];
     } else {

@@ -13,6 +13,7 @@ ROWS_PER_BUBBLE = 15
 MAX_PEOPLE_COLUMNS = 4
 WEB_NOTE = "帳目太多，完整逐筆表格請看網頁帳本（@我 帳本）"
 LEDGER_LABEL = "📒 網頁帳本（完整表格）"
+REPORT_LABEL = "⬇️ 下載報告"                  # 同 purge.REPORT_LABEL
 
 
 def _notes(d: Derivation, rate, pending: int) -> list[str]:
@@ -211,10 +212,17 @@ def alt_text(derivs: list[Derivation], names: dict[int, str], rate=None) -> str:
     return text if len(text) <= MAX_ALT else text[: MAX_ALT - 1] + "…"
 
 
-def _with_ledger(bubbles: list[dict], ledger_url: str | None) -> list[dict]:
-    """最後一張卡的 footer 加「📒 網頁帳本」按鈕（M5；有設定網頁帳本才有）。"""
+def _with_ledger(bubbles: list[dict], ledger_url: str | None, report_url: str | None = None) -> list[dict]:
+    """最後一張卡的 footer 加「📒 網頁帳本」按鈕（M5；有設定網頁帳本才有）與〔⬇️ 下載報告〕（settlement-report §5.6）。"""
     if ledger_url and bubbles:
         bubbles[-1]["footer"]["contents"].append({**uri_button(LEDGER_LABEL, ledger_url), "margin": "sm"})
+    return _with_report(bubbles, report_url)
+
+
+def _with_report(bubbles: list[dict], report_url: str | None) -> list[dict]:
+    if report_url and bubbles:
+        bubbles[-1]["footer"]["contents"].append({**uri_button(REPORT_LABEL, report_url, "secondary"),
+                                                  "margin": "sm"})
     return bubbles
 
 
@@ -254,7 +262,8 @@ def compact_detail_bubble(derivs: list[Derivation], names: dict[int, str], rate,
 
 def settle_message(derivs: list[Derivation], pending: int, names: dict[int, str],
                    rate=None, ledger_url: str | None = None, note: str | None = None,
-                   target: str | None = None, group_size: int | None = None) -> dict | None:
+                   target: str | None = None, group_size: int | None = None,
+                   report_url: str | None = None) -> dict | None:
     """note：例「台幣結算需要匯率…」（要台幣但沒有任何匯率，退回原幣分開時），放在每張卡的灰字說明最前面。
     group_size ≥ COMPACT_FROM 且有網頁帳本 → 精簡卡（只留轉帳＋開網頁）；沒有網頁帳本 → 照舊完整卡。"""
     if not derivs:
@@ -262,27 +271,29 @@ def settle_message(derivs: list[Derivation], pending: int, names: dict[int, str]
     alt = (note + "｜" if note else "") + alt_text(derivs, names, rate)
     alt = alt if len(alt) <= MAX_ALT else alt[: MAX_ALT - 1] + "…"
     if compact(group_size) and ledger_url:
-        return message([compact_summary_bubble(d, names, rate, pending, ledger_url, note) for d in derivs], alt)
+        return message(_with_report([compact_summary_bubble(d, names, rate, pending, ledger_url, note)
+                                     for d in derivs], report_url), alt)
     return message(_with_ledger([summary_bubble(d, names, rate, pending, note=note, target=target)
-                                 for d in derivs], ledger_url), alt)
+                                 for d in derivs], ledger_url, report_url), alt)
 
 
 def detail_message(derivs: list[Derivation], pending: int, names: dict[int, str], desc: dict[int, str],
                    rate=None, note: str | None = None, ledger_url: str | None = None,
-                   group_size: int | None = None) -> dict | None:
+                   group_size: int | None = None, report_url: str | None = None) -> dict | None:
     if not derivs:
         return None
     alt = (note or "") + "結算明細｜" + alt_text(derivs, names, rate)
     if compact(group_size) and ledger_url:        # 人多：一張小卡＋開網頁（同 settle_message 的規則）
-        return message([compact_detail_bubble(derivs, names, rate, pending, ledger_url, note)], alt)
+        return message(_with_report([compact_detail_bubble(derivs, names, rate, pending, ledger_url, note)],
+                                    report_url), alt)
     # 4 人以內：矩陣（每人一欄）；5–12 人欄位太窄 → 清單版（每筆兩行＋每人一列的 ①②③ 表）
     bubbles = [b for d in derivs for b in (matrix_bubbles(d, names, desc, rate, pending, note)
                                            if len(d.people) <= MAX_PEOPLE_COLUMNS
                                            else list_bubbles(d, names, desc, rate, pending, note))]
-    msg = message(_with_ledger(bubbles, ledger_url), alt)
+    msg = message(_with_ledger(bubbles, ledger_url, report_url), alt)
     if msg is not None:
         return msg
     # 太多帳目／人：只給摘要表（含驗算）＋提示
     extra = "｜".join(x for x in (note, WEB_NOTE) if x)
     return message(_with_ledger([summary_bubble(d, names, rate, pending, check=True, extra_note=extra)
-                                 for d in derivs], ledger_url), alt)
+                                 for d in derivs], ledger_url, report_url), alt)

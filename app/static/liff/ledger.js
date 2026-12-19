@@ -240,7 +240,7 @@ if (typeof document !== "undefined") (function () {
         kids.push(el("div", { cls: "receipt" }, img));
       });
     } else if (e.receipt === "purged") {
-      kids.push(el("div", { cls: "note", text: "🧾 收據已過保存期限（" + snap.retention_until + "）" }));
+      kids.push(el("div", { cls: "note", text: "🧾 收據已刪除" }));
     }
     kids.push(el("h2", { text: "修改紀錄", style: "margin-top:12px" }));
     kids.push(...(e.history.length ? e.history.map((h) => el("div", { cls: "hist" }, el("div", { cls: "t", text: h.at }), h.text))
@@ -339,8 +339,11 @@ if (typeof document !== "undefined") (function () {
     loading = false;
     $("refresh").disabled = false;
     $("refresh").textContent = "↻ 重新整理";
+    if (res && res.ok && body && body.reportOnly) { reportOnly(body); return; }
     if (res && res.ok) {
-      snap = body; banner(""); closeItem(); render(); return;
+      snap = body; banner(""); closeItem(); render();
+      $("report").hidden = false;           // 之前 403（還沒登記）藏起來的，登記後重新整理要回來
+      return;
     }
     const msg = res ? (body && body.error) || "讀不到帳本" : "連不上記帳機器人（機器人主機可能離線），請稍後再按重新整理。";
     if (res && (res.status === 401 || res.status === 403)) {
@@ -348,11 +351,67 @@ if (typeof document !== "undefined") (function () {
       ["overview", "list", "daily", "matrix"].forEach((s) => { $(s).hidden = true; });
       $("tabs").hidden = true; closeItem(); banner("");
       $("meta").textContent = "";
+      $("report").hidden = true;
       status(msg, res.status === 401);
       return;
     }
     if (snap) banner("更新失敗，目前顯示舊資料（" + snap.snapshot_local + "）。\n" + msg, true);
     else status(msg, true);
+  }
+
+  // 未啟用（停用／暫停／撤銷）的群組：帳本只留〔⬇️ 下載報告〕一條路（settlement-report Q15）
+  let reportOnlyShown = false;
+  function reportOnly(body) {
+    snap = null;
+    reportOnlyShown = true;
+    $("report").hidden = true;            // 下載按鈕放在說明下面，上面不重複
+    ["overview", "list", "daily", "matrix"].forEach((s) => { $(s).hidden = true; });
+    $("tabs").hidden = true; closeItem(); banner("");
+    $("refresh").hidden = true;
+    $("meta").textContent = body.group || "";
+    status(el("div", {},
+      el("p", { text: body.note }),
+      el("button", { type: "button", cls: "primary", text: "⬇️ 下載報告", onclick: downloadReport })));
+  }
+
+  // 〔⬇️ 下載報告〕（settlement-report §5.6）：POST /liff/api/report-link 拿 30 分鐘的下載頁連結 →
+  // 用外部瀏覽器開（LINE 內建瀏覽器存不了檔）；下載頁上有「網頁版」「Excel」兩顆按鈕。
+  let reporting = false;
+  async function downloadReport() {
+    if (reporting) return;
+    reporting = true;
+    $("report").disabled = true;
+    banner("正在準備下載連結…");
+    let res, body;
+    try {
+      res = await fetch("/liff/api/report-link", {
+        method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ t: token(), idToken }),
+      });
+      body = await res.json();
+    } catch (e) {
+      res = null;
+    }
+    reporting = false;
+    $("report").disabled = false;
+    if (!res || !res.ok || !body || !body.page) {
+      const msg = res ? (body && body.error) || "拿不到下載連結" : "連不上記帳機器人（機器人主機可能離線），請稍後再按。";
+      banner(msg, true);
+      return;
+    }
+    const url = new URL(body.page, location.href).href;
+    banner("已在外部瀏覽器開啟下載頁（" + (body.ttlMin || 30) + " 分鐘內有效，請不要轉傳）。沒有跳出來就再按一次〔⬇️ 下載報告〕。");
+    // 已在一般瀏覽器（不在 LINE 裡）：同一分頁開，避免非點擊觸發的新分頁被彈出視窗攔截（a=report 自動流程）
+    if (DEV || typeof liff === "undefined" || !liff.isInClient()) location.href = url;
+    else liff.openWindow({ url, external: true });
+  }
+
+  // 卡片上的〔⬇️ 下載報告〕開帳本時帶 a=report：載入後直接進下載流程
+  function action() {
+    const q = new URLSearchParams(location.search);
+    if (q.get("a")) return q.get("a");
+    const state = q.get("liff.state");
+    return state ? new URLSearchParams(state.replace(/^[^?]*\?/, "")).get("a") : null;
   }
 
   // 同一個 LIFF app 的子路徑（擁有者後台 /admin、群組管理者邀請 /invite）：liff.line.me/{id}/admin 會先開這頁並帶
@@ -383,8 +442,11 @@ if (typeof document !== "undefined") (function () {
     document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => show(b.dataset.tab)));
     ["q", "fDate", "fCat", "fWho"].forEach((id) => $(id).addEventListener("input", () => snap && renderList()));
     $("refresh").addEventListener("click", load);
+    $("report").addEventListener("click", downloadReport);
+    $("report").hidden = false;
     $("sheet").addEventListener("click", (e) => { if (e.target === $("sheet")) closeItem(); });
     await load();
+    if (action() === "report" && (snap || reportOnlyShown)) await downloadReport();
   }
   main();
 })();

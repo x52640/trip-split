@@ -11,6 +11,7 @@ from ..config import Settings
 from ..currency import is_supported
 from ..context import Ctx, Reply, close_job, ensure_open, local_date, respond
 from ..db import Database
+from ..group_conf import trip_ref_of
 from ..extractor import ExtractionResult, Receipt, arithmetic_check
 from ..ledger import AmountError, LedgerError, NewExpense
 from .asks import ask_reply, clarify_reply
@@ -66,7 +67,7 @@ def _split_note(roster: Roster, item: NewExpense) -> str | None:
 
 
 def _card(roster: Roster, seq: int, item: NewExpense, notes: list[str], dup: str | None = None,
-          edit_url: str | None = None, active: set[int] | None = None) -> dict:
+          edit_url: str | None = None, active: set[int] | None = None, tr: str | None = None) -> dict:
     """active：寫入交易內讀的啟用成員 id（記帳卡精簡版的群組人數、是不是全部的人）；沒給 → 用 roster。"""
     shares = ledger.item_shares(item)
     active = active if active is not None else {r["member_id"] for r in roster.active}
@@ -74,7 +75,7 @@ def _card(roster: Roster, seq: int, item: NewExpense, notes: list[str], dup: str
             "amount_minor": item.amount_minor, "payer": roster.label(item.payer_member_id),
             "shares": [(roster.label(m), s) for m, s in shares], "needs_review": item.needs_review,
             "notes": notes, "custom": bool(item.split), "split_note": _split_note(roster, item), "edit_url": edit_url,
-            "group_size": len(active), "everyone": {m for m, _ in shares} == active}
+            "tr": tr, "group_size": len(active), "everyone": {m for m, _ in shares} == active}
 
 
 def _edit_url(settings: Settings, ctx: Ctx, seq: int, item: NewExpense) -> str | None:
@@ -109,7 +110,7 @@ def commit_text(db: Database, settings: Settings, ctx: Ctx, roster: Roster, item
             reply = Reply([_created_text(roster, seq, item, [], dup)], {"seq_nos": [seq]})
             active = ledger.active_ids(conn, ctx.group_id)          # 交易內讀（roster 是交易前載入的）
             _with_cards(settings, reply, [_card(roster, seq, item, [], dup, _edit_url(settings, ctx, seq, item),
-                                                active)], [])
+                                                active, trip_ref_of(settings))], [])
             close_job(conn, ctx, reply)
             return reply
     except LedgerError as exc:
@@ -282,7 +283,8 @@ def commit_items(conn, settings: Settings, ctx: Ctx, planned: list[tuple[NewExpe
         seq_nos.append(seq)
         dup = _dup_note(conn, roster, ctx, item)
         created.append(_created_text(roster, seq, item, notes, dup))
-        cards.append(_card(roster, seq, item, notes, dup, _edit_url(settings, ctx, seq, item)))
+        cards.append(_card(roster, seq, item, notes, dup, _edit_url(settings, ctx, seq, item),
+                         tr=trip_ref_of(settings)))
     return created, cards, seq_nos, blocks
 
 

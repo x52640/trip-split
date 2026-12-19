@@ -32,6 +32,14 @@ from .test_fx_receipt import fxr
 from .test_fx_rates import board
 
 
+@pytest.fixture(autouse=True)
+def _legacy_trip(monkeypatch):
+    """這個檔測名單／匯率按鈕本身的邏輯：群組用 legacy 旅程記號（按鈕不帶 tr、格式同上線前）。
+    roster_fix／fx_set 的旅程記號比對另在 test_trip_purge 測。"""
+    from app import group_conf
+    monkeypatch.setattr(group_conf, "new_trip_ref", lambda: group_conf.LEGACY_TRIP_REF)
+
+
 @pytest.fixture
 def ready(bot):
     bot.setup_roster()

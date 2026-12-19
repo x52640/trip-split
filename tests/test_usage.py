@@ -134,7 +134,15 @@ class FakeNotifier(Notifier):
 def new_db(tmp_path: Path, name: str = "ledger.db") -> Database:
     path = tmp_path / name
     migrate(path)
+    _seed_groups(path)
     return Database(path)
+
+
+def _seed_groups(path: Path) -> None:
+    """測試用的群組（UsageRecorder 只把用量記在還存在的群組上；不存在＝已刪除，寫 NULL）。"""
+    with connect(path) as conn:
+        conn.executemany("INSERT OR IGNORE INTO groups (group_id, created_at, trip_ref) VALUES (?, 't', 'legacy')",
+                         [(g,) for g in ("Cg1", "Cg2", "Cg9")])
 
 
 def rows(db: Database) -> list[dict]:
@@ -505,6 +513,7 @@ def test_build_extractor_all_modes_record_and_notify(tmp_path, mode):
     s = _settings(tmp_path, cli.script, telegram_bot_token_file=str(tg), telegram_chat_id="42",
                   usage_alert_group_daily_calls=7, usage_usd_twd=31.5, **creds)
     migrate(s.db_path)
+    _seed_groups(s.db_path)
     ex = build_extractor(s, Database(s.db_path))
     assert isinstance(ex.usage, UsageRecorder)
     assert ex.usage.notifier.enabled and ex.notifier is ex.usage.notifier      # 只訂閱模式也接得到 Telegram
@@ -827,7 +836,7 @@ def test_no_group_row_only_counts_total(tmp_path):
 def test_schema_v20_tables(tmp_path):
     db = new_db(tmp_path)
     with db.read() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 20
+        assert conn.execute("PRAGMA user_version").fetchone()[0] >= 20
         idx = {r["name"] for r in conn.execute("PRAGMA index_list(llm_usage)")}
         assert {"llm_usage_by_group", "llm_usage_by_at"} <= idx
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(group_settings)")}

@@ -1,10 +1,9 @@
-"""按鈕選擇題（pending_choices）、打字回答、多日期清單、各種結果卡片、到期清除。"""
+"""按鈕選擇題（pending_choices）、打字回答、多日期清單、各種結果卡片、到期刪除。"""
 
 from __future__ import annotations
 
 import dataclasses
 import json
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -249,7 +248,7 @@ def test_result_cards(ready, fake_line):
     ready.send("晚餐 120 全部分")
     ready.send("改 #1 金額 100")
     msg = fake_line.replies[-1]["messages"][0]
-    assert "✏️ 已修改" in texts(msg) and [b["action"]["data"] for b in buttons(msg)] == ["cmd=delete&seq=1"]
+    assert "✏️ 已修改" in texts(msg) and [b["action"]["data"] for b in buttons(msg)] == [f"cmd=delete&seq=1&tr={ready.tr}"]
     ready.send("還款 阿明 給 Remus 10", user="Uming")
     assert "💸 已登記還款" in texts(fake_line.replies[-1]["messages"][0])
     ready.send("刪 #1")
@@ -269,7 +268,7 @@ def test_fx_receipt_card_set_rate_button_admin_only(ready, fake_line, fake_extra
     msg = fake_line.replies[-1]["messages"][0]
     valid(msg)
     (b,) = buttons(msg)
-    assert b["action"]["data"] == "cmd=fx_set&c=MYR&b=TWD&n=500&d=59"     # 新格式帶幣別對＋精確分數（§5.3.3）
+    assert b["action"]["data"] == f"cmd=fx_set&c=MYR&b=TWD&n=500&d=59&tr={ready.tr}"   # 新格式＋旅程記號（§5.7a）
     assert tap(ready, b["action"]["data"]) == "只有管理員可以設定匯率"
     assert ready.rows("SELECT COUNT(*) FROM fx_rates_set")[0][0] == 0
     tap(ready, b["action"]["data"], user=ADMIN)
@@ -278,7 +277,11 @@ def test_fx_receipt_card_set_rate_button_admin_only(ready, fake_line, fake_extra
 
 
 def test_old_fx_set_rate_button_means_myr_twd(ready):
-    """舊卡的 cmd=fx_set&rate=… 一律當 (MYR, TWD)（§5.9），不套用「匯率 <數字>」的推斷。"""
+    """舊卡的 cmd=fx_set&rate=… 一律當 (MYR, TWD)（§5.9），不套用「匯率 <數字>」的推斷。
+    舊卡沒帶旅程記號 → 只在上線前就有的（legacy）群組有效（§5.7a）。"""
+    assert tap(ready, "cmd=fx_set&rate=8.4746", user=ADMIN) == "這個按鈕已經停用了。打「@我 選單」看現在能做的事"
+    with ready.db() as c:
+        c.execute("UPDATE groups SET trip_ref='legacy'")
     assert "1 MYR = 8.4746 TWD" in tap(ready, "cmd=fx_set&rate=8.4746", user=ADMIN)
     assert ready.rows("SELECT code, base, num, den FROM fx_rates_set")[0][:] == ("MYR", "TWD", "8.4746", "1")
 
@@ -318,10 +321,10 @@ def test_line_items_parsing():
         parse_result(result(list_receipt(items=[{"date": None, "merchant": None, "amount": "-1"}])), 1)
 
 
-# ---- 到期清除 ----
+# ---- 到期刪除（settlement-report §5.5：整群刪除取代「只刪圖片／原文」）----
 
 def test_retention_before_and_after(ready, fake_line, fake_extractor):
-    worker = ready.client.app_state.worker
+    from .test_group_deletion import make_due, set_mode, tick
     settings = ready.client.app_state.settings
     send_image(ready, fake_extractor, result(receipt()))                     # 入帳圖片 500
     post_events(ready.client, [image_at("I501", "501")])                    # 未入帳圖片 501
@@ -331,32 +334,31 @@ def test_retention_before_and_after(ready, fake_line, fake_extractor):
     (backups / "img").mkdir(parents=True)
     (backups / "img" / "500.jpg").write_bytes(b"x")
     (backups / "ledger-1.db").write_bytes(b"db")
-    before = expenses(ready)
-    audit = ready.rows("SELECT count(*) FROM audit_log")[0][0]
-
-    assert worker.run_retention(date(2027, 1, 30))["due"] is False
+    set_mode(ready, "on")
+    make_due(ready)
+    with ready.db() as c:
+        c.execute("UPDATE group_settings SET delete_announced_on='2027-03-02' WHERE group_id=?", (GROUP,))
+    assert tick(ready)["deleted"] == []                                      # 還沒到（公告的是 3/2）
     assert paths["500"].exists() and (backups / "img" / "500.jpg").exists()
 
-    out = worker.run_retention(date(2027, 1, 31))
-    assert out["images"] == 1 and out["backup_files"] == 1 and out["payloads"] > 0
-    assert not paths["500"].exists() and paths["501"].exists()               # 未入帳的交給 TTL 清理
-    assert ready.rows("SELECT purged_at IS NOT NULL FROM images WHERE message_id='500'")[0][0] == 1
+    with ready.db() as c:
+        c.execute("UPDATE group_settings SET delete_announced_on=NULL WHERE group_id=?", (GROUP,))
+    (d,) = tick(ready)["deleted"]
+    assert (d["images"], d["files"], d["pending_files"]) == (2, 3, 0)        # 兩張收據＋一張備份圖
+    assert not paths["500"].exists() and not paths["501"].exists()
     assert not (backups / "img" / "500.jpg").exists() and (backups / "ledger-1.db").exists()
-    jobs = ready.rows("SELECT webhook_event_id, event_type, state, payload_json, result_json FROM event_jobs")
-    assert all(j["payload_json"] == json.dumps({"purged": True}) for j in jobs if j["state"] == "completed")
-    assert all(j["webhook_event_id"] and j["event_type"] for j in jobs)
-    assert expenses(ready) == before and ready.rows("SELECT count(*) FROM audit_log")[0][0] == audit
-    again = worker.run_retention(date(2027, 2, 1))                           # 可重複執行
-    assert (again["images"], again["backup_files"], again["payloads"]) == (0, 0, 0)
-    n = len(fake_line.replies)                                               # 重送舊事件：仍去重、不回覆
+    assert ready.rows("SELECT COUNT(*) FROM images")[0][0] == 0 and expenses(ready) == []
+    assert ready.rows("SELECT COUNT(*) FROM event_jobs WHERE group_id=?", (GROUP,))[0][0] == 0
+    assert tick(ready)["deleted"] == []                                      # 可重複執行
+    n = len(fake_line.replies)                                               # 重送舊事件：群組已不在、不回覆
     post_events(ready.client, [image_at("I500", "500")])
     ready.drain()
     assert len(fake_line.replies) == n
 
 
 def test_retention_unlink_failure_retried_next_day(ready, fake_extractor, monkeypatch):
-    """刪檔失敗（權限）不能先標 purged_at：留空、不中斷其他清除，隔天再跑才刪掉並標記。"""
-    worker = ready.client.app_state.worker
+    """刪檔失敗（權限）：資料照刪，檔案路徑記進 pending_file_deletes，下一小時重試。"""
+    from .test_group_deletion import make_due, set_mode, tick
     settings = ready.client.app_state.settings
     send_image(ready, fake_extractor, result(receipt()))
     path = Path(ready.rows("SELECT path FROM images WHERE message_id='500'")[0][0])
@@ -371,24 +373,27 @@ def test_retention_unlink_failure_retried_next_day(ready, fake_extractor, monkey
         return real_unlink(self, missing_ok=missing_ok)
 
     monkeypatch.setattr(Path, "unlink", flaky)
-    out = worker.run_retention(date(2027, 1, 31))
-    assert (out["images"], out["backup_files"]) == (0, 0) and out["payloads"] > 0     # 其他清除照做
+    set_mode(ready, "on")
+    make_due(ready)
+    (d,) = tick(ready)["deleted"]
+    assert d["pending_files"] == 2 and expenses(ready) == []                 # 資料照刪
     assert path.exists() and (backups / "500.jpg").exists()
-    assert ready.rows("SELECT purged_at FROM images WHERE message_id='500'")[0][0] is None
     monkeypatch.setattr(Path, "unlink", real_unlink)
-    again = worker.run_retention(date(2027, 2, 1))
-    assert (again["images"], again["backup_files"]) == (1, 1)
+    assert tick(ready)["files_retried"] == 2
     assert not path.exists() and not (backups / "500.jpg").exists()
-    assert ready.rows("SELECT purged_at IS NOT NULL FROM images WHERE message_id='500'")[0][0] == 1
+    assert ready.rows("SELECT COUNT(*) FROM pending_file_deletes WHERE kind='file'")[0][0] == 0
 
 
 def test_retention_missing_file_still_marked(ready, fake_extractor):
-    """檔案本來就不在＝當作已刪，照樣標 purged_at（不會每天卡著重試）。"""
-    worker = ready.client.app_state.worker
+    """檔案本來就不在＝當作已刪（不會留待刪紀錄每小時卡著重試）。"""
+    from .test_group_deletion import make_due, set_mode, tick
     send_image(ready, fake_extractor, result(receipt()))
     Path(ready.rows("SELECT path FROM images WHERE message_id='500'")[0][0]).unlink()
-    assert worker.run_retention(date(2027, 1, 31))["images"] == 1
-    assert ready.rows("SELECT purged_at IS NOT NULL FROM images WHERE message_id='500'")[0][0] == 1
+    set_mode(ready, "on")
+    make_due(ready)
+    (d,) = tick(ready)["deleted"]
+    assert d["images"] == 1 and d["pending_files"] == 0
+    assert ready.rows("SELECT COUNT(*) FROM pending_file_deletes WHERE kind='file'")[0][0] == 0
 
 
 # ---- 版面：數字不截斷 ----
@@ -406,7 +411,7 @@ def test_number_cells_fit_or_shrink():
     out = subprocess.run([sys.executable, "scripts/flex_preview.py", "--stress"], capture_output=True, text=True,
                          check=True)
     cases = json.loads(out.stdout)
-    assert len(cases) == 103                    # 34（含還款卡 4 張、沒 LIFF 的記帳卡 1 張）＋ 自我介紹 2 張 ＋ 8 人版 10 張 ＋ 12 人版 16 張（2026-12-17；群組設定卡的大版本改成 12 人；人多精簡卡＋記帳卡部分人平分／全部不同） ＋ 每人表最壞 3 張 ＋ 驗算摘要／多筆記帳 2 張 ＋ 群組設定 13 張（多幣別：更多國家、結算幣別、其他幣別） ＋ 指定金額分攤 2 張 ＋ 網頁帳本 2 張 ＋ 新朋友入群 9 張 ＋ 加入卡 6 張＋開始使用 2 張 ＋ 擁有者後台 1 張（2026-12-16）＋ 說明「怎麼用」卡 1 張（有說明網頁時）
+    assert len(cases) == 107                    # ＋到期刪除 4 張（settlement-report §5.3–§5.7）＋ 34（含還款卡 4 張、沒 LIFF 的記帳卡 1 張）＋ 自我介紹 2 張 ＋ 8 人版 10 張 ＋ 12 人版 16 張（2026-12-17；群組設定卡的大版本改成 12 人；人多精簡卡＋記帳卡部分人平分／全部不同） ＋ 每人表最壞 3 張 ＋ 驗算摘要／多筆記帳 2 張 ＋ 群組設定 13 張（多幣別：更多國家、結算幣別、其他幣別） ＋ 指定金額分攤 2 張 ＋ 網頁帳本 2 張 ＋ 新朋友入群 9 張 ＋ 加入卡 6 張＋開始使用 2 張 ＋ 擁有者後台 1 張（2026-12-16）＋ 說明「怎麼用」卡 1 張（有說明網頁時）
     wide = next(c["message"] for c in cases if c["name"] == "settle_detail_wide")
     wide_texts = [n["text"] for n in _walk(wide) if n.get("type") == "text"]
     assert "付" in wide_texts and "還" in wide_texts and "收" in wide_texts

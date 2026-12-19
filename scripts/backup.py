@@ -3,12 +3,17 @@
 
 用 SQLite backup API 做一致性備份（WAL 開著、服務在跑也安全，不直接 cp），
 輸出 data/backups/daily/ledger-YYYYMMDD-HHMM.db，備份後跑 integrity_check，
-再刪掉 daily/ 裡超過 14 天的 ledger-*.db。只碰 daily/，data/backups/ 其他檔案不動。
+再刪掉 daily/ 裡超過 14 天的 ledger-*.db；部署前手動做的 data/backups/ledger-pre-*.db 依檔案修改時間
+併入同一個保留天數輪替（settlement-report §5.8）。data/backups/ 其他檔案不動。
+
+整群刪除的鏡像收據（settlement-report §5.5、§5.8）：正式 DB 的 pending_file_deletes(kind=mirror) 記著被刪收據的檔名。
+有鏡像時刪 <鏡像>/images/ 對應的檔並刪掉那些列；沒設鏡像時超過 90 天的列直接清掉。這一步會**寫正式 DB**
+（短交易、busy timeout）；失敗只寫 stderr，不影響備份結果、狀態檔與結束碼。
 
 鏡像（選配，預設關閉）：設了 BACKUP_MIRROR_DIR 時，本機備份成功後再
   1. 把當天的 DB 備份複製到 <鏡像>/daily/，並清掉 <鏡像>/daily/ 超過保留天數的檔；
   2. 把已入帳、還沒到期的收據圖片增量複製到 <鏡像>/images/（已有且大小相同就跳過）；
-  3. 鏡像裡的圖片，只有在「剛做好的 DB 備份」記錄該圖 purged_at 已寫入（retention／未入帳清理刪的）
+  3. 鏡像裡的圖片，只有在「剛做好的 DB 備份」記錄該圖 purged_at 已寫入（未入帳清理刪的）
      時才刪；來源檔不見但 DB 沒標 purged → 一律保留並警告（可能是硬碟出事）。
 鏡像根目錄必須已存在（不自動建立：外接硬碟沒掛載時不會誤寫到內建硬碟的 /Volumes/...）。
 鏡像失敗不影響本機備份：本機備份照常完成，stderr 記一行「[backup] 鏡像失敗：…」，結束碼 2。
@@ -53,6 +58,9 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 NAME_RE = re.compile(r"^ledger-(\d{8}-\d{4})\.db$")
+PRE_GLOB = "ledger-pre-*.db"            # 部署前手動的 migration 備份（data/backups/ 底下）
+MIRROR_PENDING_MAX_DAYS = 90            # 沒設鏡像時，mirror 待刪列留這麼久就清掉
+DB_BUSY_MS = 5000
 NAME_FMT = "%Y%m%d-%H%M"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 MIRROR_DB_DIR = "daily"
@@ -186,6 +194,75 @@ def prune(backup_dir: Path, keep_days: int, now: datetime | None = None) -> list
     return removed
 
 
+def prune_pre(backups_root: Path, keep_days: int, now: datetime | None = None) -> list[Path]:
+    """刪 backups_root 底下修改時間超過 keep_days 天的 ledger-pre-*.db（不往子目錄找）。"""
+    cutoff = (now or datetime.now()).timestamp() - keep_days * 86400
+    removed: list[Path] = []
+    if not backups_root.is_dir():
+        return removed
+    for path in sorted(backups_root.glob(PRE_GLOB)):
+        if path.is_file() and path.stat().st_mtime < cutoff:
+            path.unlink()
+            removed.append(path)
+    return removed
+
+
+# ---- 整群刪除的鏡像收據（pending_file_deletes kind=mirror）----
+
+def _safe_name(name) -> bool:
+    return isinstance(name, str) and bool(name) and Path(name).name == name and name not in (".", "..")
+
+
+def mirror_deletes(db: Path, mirror_dir: Path | None, now: datetime | None = None) -> tuple[int, int]:
+    """有鏡像：刪 <鏡像>/images/<檔名> 並刪列；沒鏡像：刪超過 90 天的列。回傳 (刪掉的鏡像檔, 清掉的列)。
+    每段都是短交易＋busy timeout；失敗丟例外，呼叫端只寫 stderr。"""
+    conn = sqlite3.connect(db, timeout=DB_BUSY_MS / 1000, isolation_level=None)
+    try:
+        conn.execute(f"PRAGMA busy_timeout = {DB_BUSY_MS}")
+        conn.execute("PRAGMA secure_delete = ON")
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_file_deletes'").fetchone():
+            return 0, 0                 # 還沒升到 v21 的 DB
+        if mirror_dir is None:
+            cutoff = utc_iso((now or datetime.now(UTC)) - timedelta(days=MIRROR_PENDING_MAX_DAYS))
+            conn.execute("BEGIN IMMEDIATE")
+            n = conn.execute("DELETE FROM pending_file_deletes WHERE kind='mirror' AND at<?", (cutoff,)).rowcount
+            conn.execute("COMMIT")
+            return 0, n
+        rows = conn.execute("SELECT id, path FROM pending_file_deletes WHERE kind='mirror'").fetchall()
+        images = mirror_dir / MIRROR_IMAGES_DIR
+        files, done = 0, []
+        for rid, name in rows:
+            if _safe_name(name):
+                target = images / name
+                try:
+                    if target.is_file():
+                        target.unlink()
+                        files += 1
+                except OSError as exc:  # 這一檔刪不掉：列留著下次再試，其他照做
+                    print(f"[backup] 鏡像收據刪不掉（下次再試）：{name}：{type(exc).__name__}", file=sys.stderr)
+                    continue
+            done.append(rid)            # 刪掉了、本來就不在、或檔名不合法（不可能在鏡像裡）→ 列都清掉
+        if done:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.executemany("DELETE FROM pending_file_deletes WHERE id=?", [(i,) for i in done])
+            conn.execute("COMMIT")
+        return files, len(done)
+    finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        conn.close()
+
+
+def run_mirror_deletes(db: Path, mirror_dir: Path | None) -> None:
+    try:
+        files, rows = mirror_deletes(db, mirror_dir)
+    except (OSError, sqlite3.Error) as exc:
+        print(f"[backup] 鏡像收據待刪處理失敗（不影響備份）：{type(exc).__name__}: {exc}", file=sys.stderr)
+        return
+    if files or rows:
+        print(f"[backup] 整群刪除的鏡像收據：刪檔 {files}、清掉待刪紀錄 {rows}")
+
+
 # ---- 鏡像 ----
 
 def copy_atomic(src: Path, dst: Path) -> None:
@@ -242,9 +319,9 @@ def sync_images(images_dir: Path, mirror_images: Path, rows: dict[str, tuple[boo
                 result: MirrorResult) -> None:
     """增量複製已入帳、未 purged 的圖片；只刪 DB 標了 purged 的鏡像圖片。
 
-    安全判斷：刪鏡像的唯一依據是 DB 備份裡該圖 purged_at 有值（retention 與未入帳清理都是
+    安全判斷：刪鏡像的唯一依據是 DB 備份裡該圖 purged_at 有值（未入帳清理是
     「先寫 purged_at 再刪檔」）。來源檔不見、來源資料夾空了或不見、DB 換成空的（查無此圖）
-    都不刪鏡像——那些情況鏡像正是要拿來救的。"""
+    都不刪鏡像——那些情況鏡像正是要拿來救的。整群刪除的收據另走 pending_file_deletes（mirror_deletes）。"""
     _mkdir_private(mirror_images)
     missing: list[str] = []
     for name, (linked, purged) in sorted(rows.items()):
@@ -398,7 +475,13 @@ def run(args: argparse.Namespace, db: Path, status: dict) -> int:
           f"；清除舊備份 {len(removed)} 份")
     for path in removed:
         print(f"[backup]   已刪 {path.name}")
+    try:
+        for path in prune_pre(Path(db).parent / "backups", keep_days):
+            print(f"[backup]   已刪部署前備份 {path.name}")
+    except OSError as exc:
+        print(f"[backup] 清部署前備份失敗（不影響備份）：{type(exc).__name__}", file=sys.stderr)
     if mirror_dir is None:
+        run_mirror_deletes(db, None)
         return 0
     # 鏡像真的完成前先記成失敗：Ctrl-C 或非預期例外中斷時，finally 寫的狀態檔不會把它記成成功（例外照往外丟）
     status.update(exit=2, mirror="failed", error="mirror_interrupted")
@@ -408,6 +491,7 @@ def run(args: argparse.Namespace, db: Path, status: dict) -> int:
         print(f"[backup] {stamp} 鏡像失敗（本機備份已完成）：{exc}", file=sys.stderr)
         status.update(exit=2, mirror="failed", error=exc.code)
         return 2
+    run_mirror_deletes(db, mirror_dir)
     print(f"[backup] 鏡像 ok {res.db_copy}；清除鏡像舊備份 {len(res.db_pruned)} 份；"
           f"收據新增 {res.images_copied}、已有 {res.images_skipped}、到期刪除 {res.images_deleted}")
     for msg in res.notes:

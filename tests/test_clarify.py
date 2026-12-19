@@ -267,13 +267,16 @@ def test_only_asker_can_press(ready, fake_extractor, fake_line):
     assert expenses(ready) == []
 
 
-def test_retention_purges_questions(ready, fake_extractor):
+def test_group_deletion_purges_questions(ready, fake_extractor):
+    """到期改成整群刪除（settlement-report §5.5）：問題（含原句）跟群組一起刪。"""
+    from .test_group_deletion import make_due, set_mode, tick
     fake_extractor.text_results = [intent(description="晚餐")]
     ready.send("晚餐")
-    worker = ready.client.app_state.worker
-    assert worker.run_retention(date(2027, 1, 30))["due"] is False and len(clarify_rows(ready)) == 1
-    assert worker.run_retention(date(2027, 1, 31))["clarify_messages"] == 1
-    assert clarify_rows(ready) == []
+    set_mode(ready, "on")
+    make_due(ready, notice=False)
+    assert tick(ready)["deleted"] == [] and len(clarify_rows(ready)) == 1        # 還沒預告：不刪
+    make_due(ready)
+    assert len(tick(ready)["deleted"]) == 1 and clarify_rows(ready) == []
 
 
 def test_question_not_stored_in_event_result(ready, fake_extractor):

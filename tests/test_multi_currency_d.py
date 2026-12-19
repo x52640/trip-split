@@ -122,10 +122,11 @@ def _set(bot, **values):
 def test_change_country_without_trip_end_recomputes_retention(bot, tap):
     enable(bot, tap)
     tap("cmd=setup&step=country&v=TW&w=1")
-    _set(bot, enabled_at=LATE_UTC, retention_until="2027-02-15", setup_step="done")   # 台北啟用日 12/17＋60
+    _set(bot, enabled_at=LATE_UTC, trip_started_at=LATE_UTC, retention_until="2027-02-15",
+         setup_step="done")                                             # 台北起算日 12/17＋60
     out = tap("cmd=setup&step=country&v=JP")
-    assert conf(bot)["retention_until"] == "2027-02-16"                 # 東京啟用日 12/18＋60
-    assert "保存到 2027-02-16" in out
+    assert conf(bot)["retention_until"] == "2027-02-16"                 # 東京起算日 12/18＋60
+    assert "2027-02-16" not in out and "2/16" not in out        # GROUP_DELETION=off：不公告日期（§5.0）
     tap("cmd=setup&step=country&v=US-W")
     assert conf(bot)["retention_until"] == "2027-02-15"                 # 洛杉磯 12/17＋60
 

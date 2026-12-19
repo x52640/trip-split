@@ -169,10 +169,15 @@ def postback_action(label: str, data: str, display: str) -> dict:
     return {"type": "postback", "label": label[:20], "data": data, "displayText": display}
 
 
-def seq_button(cmd: str, seq: int, style: str = "secondary") -> dict:
+def seq_data(cmd: str, seq: int, tr: str | None = None) -> str:
+    """記帳卡 seq postback 的 data；tr＝群組的旅程記號（settlement-report §5.7a，伺服器比對；None＝不帶）。"""
+    return f"cmd={cmd}&seq={seq}" + (f"&tr={tr}" if tr else "")
+
+
+def seq_button(cmd: str, seq: int, style: str = "secondary", tr: str | None = None) -> dict:
     label, display = POSTBACKS[cmd]
     return {"type": "button", "style": style, "height": "sm", "flex": 1,
-            "action": {"type": "postback", "label": label, "data": f"cmd={cmd}&seq={seq}",
+            "action": {"type": "postback", "label": label, "data": seq_data(cmd, seq, tr),
                        "displayText": display.format(seq=seq)}}
 
 

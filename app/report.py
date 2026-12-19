@@ -1,0 +1,702 @@
+"""最終報告（settlement-report §5.6）：離線可開的單一檔案 HTML＋Excel（.xlsx）。
+
+- 內容同網頁帳本但不以任何人為視角：數字全部來自 ledger_web.build(me_id=None)（＝settle.derive()、currency 的
+  格式），這裡只負責排版，不另算一套。
+- HTML：伺服器直接輸出靜態頁，沒有 <script>、不載任何外部資源（CSP meta 再擋一次）；互動只用 <details> 與頁內錨點；
+  CSS 內嵌；收據轉 WebP（長邊 1600 px、品質 75）用 data: 內嵌。原圖不在 →「沒有收據檔」；轉檔失敗 → 嵌原圖。
+  所有使用者字串一律 html.escape。
+- Excel：標準函式庫 zipfile 手寫最小 OOXML（inlineStr，不用 sharedStrings）；分頁 明細／結算／成員；
+  金額存數值（主單位），依幣別小數位套 #,##0 或 #,##0.00。
+- 連結（§5.6、§5.7a、Q6）：purpose report 的簽章，subject＝groupId:trip_ref，30 分鐘（bearer）。下載時在唯讀
+  snapshot 交易裡比對群組「現在」的旅程記號；不符、過期、偽造、群組刪除中、從沒啟用過 → 呼叫端一律 404。
+- 每次即時產生、不存檔；同時只產生一份（全程序一把鎖，非阻塞取；忙碌 → BUSY）。
+"""
+
+from __future__ import annotations
+
+import base64
+import html
+import io
+import re
+import threading
+import zipfile
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import quote
+
+from . import currency, group_conf, ledger_web, liff
+from .config import Settings
+
+REPORT_TTL_SEC = 30 * 60
+RECEIPT_LONG_EDGE = 1600
+WEBP_QUALITY = 75
+BUSY = "有人正在下載，請稍後再按"
+LINK_NOTE = "連結 30 分鐘內有效，請不要轉傳（拿到連結的人都能下載）"
+NO_RECEIPT = "沒有收據檔"
+KINDS = {"html": ("text/html; charset=utf-8", "html"),
+         "xlsx": ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx")}
+
+_LOCK = threading.Lock()
+
+
+# ---- 連結 ----
+
+def make_link_token(settings: Settings, group_id: str, trip_ref: str, now: float | None = None) -> str:
+    return liff.make_trip_token(settings, group_id, trip_ref, REPORT_TTL_SEC, "report", now)
+
+
+def links(settings: Settings, group_id: str, trip_ref: str, now: float | None = None) -> dict:
+    """report-link API 回的相對網址（下載頁＋兩個檔）；LIFF 頁用 location 補成絕對網址再 openWindow。"""
+    tok = make_link_token(settings, group_id, trip_ref, now)
+    return {"page": f"/liff/report/{tok}", "html": f"/liff/report/{tok}/html",
+            "xlsx": f"/liff/report/{tok}/xlsx", "ttlMin": REPORT_TTL_SEC // 60}
+
+
+def available(conf) -> bool:
+    """群組在、沒在刪除中、啟用中或啟用過（停用／暫停／撤銷也可，Q15）。"""
+    return bool(conf.exists and not conf.delete_requested_at and (conf.enabled or conf.enabled_at))
+
+
+# ---- 讀資料（唯讀 snapshot 交易）----
+
+@dataclass
+class ReportData:
+    group_name: str
+    trip_start: date | None
+    trip_end: date | None
+    snap: dict                     # ledger_web.build(me_id=None, receipt_files=True)
+    generated: datetime
+
+
+def collect(db, settings: Settings, group_id: str, trip_ref: str, now: datetime | None = None
+            ) -> ReportData | None:
+    """同一個唯讀交易：群組狀態、旅程記號、帳、份額、audit。不可下載 → None。"""
+    now = now or datetime.now(UTC)
+    with db.snapshot() as conn:
+        conf = group_conf.load(conn, group_id, settings)
+        if not available(conf) or not group_conf.trip_matches(conn, group_id, trip_ref):
+            return None
+        gs = group_conf.apply(settings, conf)
+        row = conn.execute("SELECT name FROM groups WHERE group_id=?", (group_id,)).fetchone()
+        snap = ledger_web.build(conn, gs, group_id, None, now, receipt_files=True)
+    return ReportData((row["name"] if row else None) or "", conf.trip_start, conf.trip_end, snap, now)
+
+
+def group_name_for(db, settings: Settings, token: str) -> str | None:
+    """連結有效（簽章、期限、旅程記號、群組狀態）→ 群組名稱（可能是空字串）；否則 None。
+    下載頁與下載檔（取鎖之前）都先用它驗：舊旅程／刪除中的連結不論忙不忙一律 404。"""
+    parsed = liff.check_trip_token(settings, token, "report")
+    if parsed is None:
+        return None
+    gid, tr = parsed
+    with db.snapshot() as conn:
+        conf = group_conf.load(conn, gid, settings)
+        if not available(conf) or not group_conf.trip_matches(conn, gid, tr):
+            return None
+        row = conn.execute("SELECT name FROM groups WHERE group_id=?", (gid,)).fetchone()
+    return (row["name"] if row else None) or ""
+
+
+@dataclass
+class Output:
+    body: bytes
+    media_type: str
+    filename: str
+
+
+def generate(db, settings: Settings, token: str, kind: str, now: datetime | None = None) -> Output | str | None:
+    """下載：有效 → Output；忙碌 → BUSY；其他（簽章、期限、記號、群組狀態、kind）→ None（呼叫端 404）。"""
+    if kind not in KINDS:
+        return None
+    parsed = liff.check_trip_token(settings, token, "report")
+    if parsed is None or group_name_for(db, settings, token) is None:     # 先驗再取鎖（忙碌也不透露連結有效）
+        return None
+    if not _LOCK.acquire(blocking=False):
+        return BUSY
+    try:
+        data = collect(db, settings, *parsed, now)      # 取鎖後在讀資料的交易裡再驗一次（中間可能結束這趟）
+        if data is None:
+            return None
+        body = render_html(data, embed_receipts(data.snap)) if kind == "html" else render_xlsx(data)
+    finally:
+        _LOCK.release()
+    media, ext = KINDS[kind]
+    return Output(body, media, filename(data.group_name, data.snap["today"], ext))
+
+
+# ---- 檔名 ----
+
+_BAD_NAME = re.compile(r"[\x00-\x1f\x7f-\x9f\"'`\\/:*?<>|;%\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def safe_name(text: str, limit: int = 40) -> str:
+    """檔名片段：濾掉換行、引號、路徑字元、控制字元、方向控制字元；空白收成一格；最多 limit 字。"""
+    clean = " ".join(_BAD_NAME.sub(" ", text or "").split()).strip(" .")
+    return clean[:limit].strip(" .")
+
+
+def filename(group_name: str, day: str, ext: str) -> str:
+    """day：群組當地的產生日期（YYYY-MM-DD，快照的 today）。"""
+    base = safe_name(group_name) or "旅程帳本"
+    return f"{base}_報告_{day}.{ext}"
+
+
+def content_disposition(name: str, ext: str) -> str:
+    return f"attachment; filename=\"report.{ext}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
+# ---- 收據（交易外轉檔）----
+
+def _to_webp(raw: bytes) -> bytes:
+    from PIL import Image, ImageOps
+    with Image.open(io.BytesIO(raw)) as im:
+        im = ImageOps.exif_transpose(im)
+        im.thumbnail((RECEIPT_LONG_EDGE, RECEIPT_LONG_EDGE))
+        if im.mode not in ("RGB", "RGBA"):
+            im = im.convert("RGBA" if "A" in im.mode or "transparency" in im.info else "RGB")
+        out = io.BytesIO()
+        im.save(out, "WEBP", quality=WEBP_QUALITY, method=4)
+    return out.getvalue()
+
+
+def embed_one(path: Path, mime: str | None) -> str | None:
+    """收據檔 → data: 網址；檔案讀不到 → None（顯示「沒有收據檔」）；轉檔失敗 → 嵌原圖（MIME 不明就當沒有）。"""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    try:
+        return "data:image/webp;base64," + base64.b64encode(_to_webp(raw)).decode()
+    except Exception:   # noqa: BLE001 — 壞圖、格式不支援、Pillow 沒裝：退回原圖，不讓整份失敗
+        if mime not in ledger_web.RECEIPT_MIMES:
+            return None
+        return f"data:{mime};base64," + base64.b64encode(raw).decode()
+
+
+def embed_receipts(snap: dict) -> dict[int, list[str | None]]:
+    """#編號 → 每張收據的 data: 網址（None＝沒有收據檔）。"""
+    return {e["seq"]: [embed_one(Path(p), m) for p, m in e.get("receipt_files") or []]
+            for e in snap["expenses"] if e["receipt"] == "available"}
+
+
+# ---- 共用小工具 ----
+
+def _e(text) -> str:
+    return html.escape("" if text is None else str(text), quote=True)
+
+
+def _one_line(text: str | None) -> str:
+    return " ".join((text or "").split())
+
+
+def _amt(cur: str | None, minor: int) -> str:
+    return currency.format_amount(cur, minor)
+
+
+def _money(cur: str, minor: int) -> str:
+    return f"{cur} {_amt(cur, minor)}"
+
+
+def _signed(cur: str, minor: int) -> str:
+    return ("+" if minor > 0 else "") + _amt(cur, minor)
+
+
+def _names(snap: dict) -> dict[int, str]:
+    return {m["id"]: m["name"] for m in snap["members"]}
+
+
+def rate_line(merged: dict) -> str:
+    """同 ledger.js rateLine。"""
+    rates = merged.get("rates") or []
+    notes = list(dict.fromkeys(r["note"] for r in rates if r.get("note")))
+    return ("；".join(r["label"] for r in rates) + "；" + "、".join(r["code"] for r in rates) + " 逐筆換算"
+            + ("。" + "。".join(notes) if notes else ""))
+
+
+def no_fx_text(snap: dict) -> str:
+    """同 ledger.js noFxText（報告裡不叫人去群組操作：快照已固定）。"""
+    if snap.get("fx_unsafe"):
+        return snap["fx_unsafe"] + "。"
+    codes = snap.get("fx_missing_codes") or ["外幣"]
+    return f"結算成 {snap['settle_currency']} 需要匯率（缺 {'、'.join(codes)}），下面用原幣分開結算。"
+
+
+ORIG_TITLE = "💰 原幣分開結算（參考）"
+
+
+def sections(snap: dict) -> list[tuple[str, dict | None, str | None]]:
+    """結算區塊順序（同 ledger.js sectionsInOrder）：(標題, 推演 JSON, 匯率說明)；推演 None＝提示列。"""
+    merged = [(f"💱 合併成 {d['currency']} 結算（{d['count']} 筆）", d, rate_line(snap["merged"]))
+              for d in (snap["merged"] or {}).get("settlements", [])]
+    orig = [(f"💰 結算 {d['currency']}（{d['count']} 筆" + (f"，含 {d['repayments']} 筆還款" if d["repayments"]
+                                                            else "") + "）", d, None) for d in snap["settlements"]]
+    if snap["settle_currency"] != "original" and merged:
+        return merged + ([(ORIG_TITLE, None, None)] if orig else []) + orig
+    if snap["settle_currency"] != "original":
+        hint = [(no_fx_text(snap), None, None)] if snap.get("fx_missing") or snap.get("fx_unsafe") else []
+        return hint + orig
+    return orig + merged
+
+
+def matrix_cell(row: dict, member: int, cur: str) -> tuple[str, bool]:
+    """同 ledger.js matrixCell。"""
+    share = next((v for m, v in row["shares"] if m == member), None)
+    payer = row["payer"] == member
+    if row["kind"] == "repayment":
+        if payer:
+            return f"還 {_amt(cur, row['amount'])}", True
+        return (f"收 {_amt(cur, share)}", False) if share is not None else ("—", False)
+    if share is not None:
+        return _amt(cur, share), payer
+    return ("付" if payer else "—"), payer
+
+
+def _md(d: datetime | date) -> str:
+    return f"{d.month}/{d.day}"
+
+
+def _trip_text(data: ReportData) -> str:
+    if data.trip_start is None and data.trip_end is None:
+        return "旅程日期未填"
+    return f"旅程 {data.trip_start.isoformat() if data.trip_start else '未定'} ～ " \
+           f"{data.trip_end.isoformat() if data.trip_end else '未定'}"
+
+
+# ---- HTML ----
+
+CSS = """
+:root{--green:#06C755;--text:#111;--grey:#8c8c8c;--line:#e5e5e5;--bg:#f5f6f7;--red:#e5383b;--blue:#2F6FED;
+--amber:#b26a00;--chip:#f0f2f4}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 -apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;color:var(--text);
+background:var(--bg)}
+main{max-width:760px;margin:0 auto;padding:12px 12px 40px}
+h1{font-size:20px;margin:4px 0}
+h2{font-size:16px;margin:22px 4px 8px}
+h3{font-size:14px;margin:12px 0 6px}
+.card{background:#fff;border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.sub{font-size:12px;color:var(--grey)}
+.big{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pos{color:var(--green)}.neg{color:var(--red)}
+table{border-collapse:collapse;width:100%}
+th,td{padding:5px 4px;border-bottom:1px solid var(--line);font-size:14px;vertical-align:top}
+th{font-weight:500;color:var(--grey);font-size:12px;text-align:left}
+th.num{text-align:right}
+.banner{background:#fff4e5;color:var(--amber);border-radius:10px;padding:8px 12px;margin:8px 0;font-size:13px}
+nav.toc{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+nav.toc a{background:var(--chip);color:var(--text);text-decoration:none;border-radius:8px;padding:4px 10px;font-size:13px}
+.transfer{padding:4px 0}
+.scroll{overflow-x:auto}
+table.matrix{width:max-content;min-width:100%}
+table.matrix th,table.matrix td{font-size:12px;white-space:nowrap}
+table.matrix td.payer{color:var(--blue);font-weight:600}
+table.matrix tr.foot td{font-weight:600;background:#fafafa}
+details.item{background:#fff;border-radius:10px;padding:8px 12px;margin-bottom:8px}
+details.item summary{cursor:pointer;list-style-position:outside}
+.l1{display:flex;gap:8px}.l1 .d{flex:1;font-weight:600;overflow-wrap:anywhere}
+.l2{font-size:12px;color:var(--grey);overflow-wrap:anywhere}
+.kv{display:flex;gap:8px;font-size:14px;padding:2px 0}.kv .k{color:var(--grey);width:64px;flex:none}
+.kv span{overflow-wrap:anywhere}
+.tag{display:inline-block;font-size:11px;border-radius:6px;padding:0 6px;background:var(--chip);color:var(--grey);
+margin-left:4px;font-weight:400}
+.tag.pending{background:#fff4e5;color:var(--amber)}
+.hist{font-size:13px;padding:4px 0;border-bottom:1px solid var(--line)}.hist .t{color:var(--grey);font-size:12px}
+img.receipt{display:block;max-width:100%;height:auto;border-radius:8px;margin-top:8px;background:var(--chip)}
+.note{font-size:12px;color:var(--grey);margin-top:6px}
+.empty{color:var(--grey);text-align:center;padding:16px 0}
+@media print{details.item{break-inside:avoid}}
+"""
+
+CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+
+
+def _people_table(d: dict, name) -> str:
+    cur = d["currency"]
+    rows = "".join(
+        f"<tr><td>{_e(name(p['id']))}</td><td class=num>{_amt(cur, p['paid'])}</td>"
+        f"<td class=num>{_amt(cur, p['owed'])}</td>"
+        f"<td class=\"num {'pos' if p['net'] > 0 else 'neg' if p['net'] < 0 else ''}\">{_signed(cur, p['net'])}</td></tr>"
+        for p in d["people"])
+    return ("<table><tr><th></th><th class=num>實際付出</th><th class=num>應負擔</th><th class=num>淨額</th></tr>"
+            + rows + "</table>")
+
+
+def _transfers(d: dict, name) -> str:
+    if not d["transfers"]:
+        text = f"換算成 {d['currency']} 後不用轉帳" if d.get("offset") else "已結清 🎉"
+        return f"<div class=\"transfer pos\">{_e(text)}</div>"
+    return "".join(f"<div class=transfer>👉 {_e(name(t['from']))} → {_e(name(t['to']))} "
+                   f"<b>{_money(d['currency'], t['amount'])}</b></div>" for t in d["transfers"])
+
+
+def _matrix(d: dict, name, desc: dict[int, str]) -> str:
+    cur, people = d["currency"], [p["id"] for p in d["people"]]
+    head = "<tr><th>項目</th><th class=num>金額</th>" + "".join(
+        f"<th class=num>{_e(name(m))}</th>" for m in people) + "</tr>"
+    body = []
+    for r in d["rows"]:
+        label = "💸還款" if r["kind"] == "repayment" else (desc.get(r["seq"]) or "—")
+        cells = "".join(
+            f"<td class=\"num{' payer' if payer else ''}\">{_e(text)}</td>"
+            for text, payer in (matrix_cell(r, m, cur) for m in people))
+        body.append(f"<tr><td>#{r['seq']} {_e(label)}</td><td class=num>{_amt(cur, r['amount'])}</td>{cells}</tr>")
+
+    def foot(label, vals):
+        return f"<tr class=foot><td>{label}</td><td></td>" + "".join(f"<td class=num>{v}</td>" for v in vals) + "</tr>"
+    by_id = {p["id"]: p for p in d["people"]}
+    feet = (foot("① 應負擔", [_amt(cur, by_id[m]["owed"]) for m in people])
+            + foot("② 實際付出", [_amt(cur, by_id[m]["paid"]) for m in people])
+            + foot("③ 淨額", [_signed(cur, by_id[m]["net"]) for m in people]))
+    check = f"④ 驗算：淨額加總 = {_amt(cur, d['check'])} " + ("✅" if d["check"] == 0 else "❌")
+    return (f"<details><summary>🧮 逐筆推演表</summary><div class=sub>藍字＝付款人；— 沒分攤</div>"
+            f"<div class=scroll><table class=matrix>{head}{''.join(body)}{feet}</table></div>"
+            f"<div class=note>{check}</div></details>")
+
+
+def _share_line(e: dict, name) -> str:
+    if e["kind"] == "repayment":
+        return f"{name(e['payer'])} 還給 " + "、".join(name(m) for m, _ in e["shares"])
+    vals = {v for _, v in e["shares"]}
+    if len(vals) == 1:
+        return "分：" + "、".join(name(m) for m, _ in e["shares"]) + f"（每人 {_amt(e['currency'], e['shares'][0][1])}）"
+    return "分：" + "、".join(f"{name(m)} {_amt(e['currency'], v)}" for m, v in e["shares"])
+
+
+def _expense(e: dict, snap: dict, name, receipts: dict[int, list[str | None]]) -> str:
+    cat = snap["categories"].get(e["category"], "")
+    tags = (" <span class=\"tag pending\">待確認</span>" if e["pending"] else "") + \
+        (" <span class=tag>🧾</span>" if e["receipt"] == "available" else "")
+    summary = (f"<summary><div class=l1><span class=d>#{e['seq']} {_e(e['description'] or '—')}{tags}</span>"
+               f"<span class=num>{_money(e['currency'], e['amount'])}</span></div>"
+               f"<div class=l2>{_e(e['date'])}｜{_e(cat)}｜付：{_e(name(e['payer']))}</div>"
+               f"<div class=l2>{_e(_share_line(e, name))}</div></summary>")
+
+    def kv(k, v):
+        return f"<div class=kv><span class=k>{k}</span><span>{_e(v)}</span></div>"
+    parts = [kv("金額", _money(e["currency"], e["amount"])), kv("日期", e["date"]), kv("分類", cat)]
+    if e.get("merchant"):
+        parts.append(kv("商家", e["merchant"]))
+    parts.append(kv("付款人", name(e["payer"])))
+    parts.append("<h3>每人份額</h3><table>" + "".join(
+        f"<tr><td>{_e(name(m))}</td><td class=num>{_amt(e['currency'], v)}</td></tr>" for m, v in e["shares"])
+        + "</table>")
+    if e.get("split_note"):
+        parts.append(f"<div class=note>分攤說明：{_e(e['split_note'])}</div>")
+    if e["receipt"] == "available":
+        parts.append("<h3>收據</h3>")
+        for k, url in enumerate(receipts.get(e["seq"]) or [None]):
+            if url is None:
+                parts.append(f"<div class=note>🧾 {NO_RECEIPT}</div>")
+            else:
+                parts.append(f"<img class=receipt alt=\"收據 #{e['seq']}（第 {k + 1} 張）\" src=\"{_e(url)}\">")
+    elif e["receipt"] == "purged":
+        parts.append(f"<div class=note>🧾 {NO_RECEIPT}</div>")
+    parts.append("<h3>修改紀錄</h3>")
+    parts += [f"<div class=hist><div class=t>{_e(h['at'])}</div>{_e(h['text'])}</div>" for h in e["history"]] \
+        or ["<div class=note>沒有紀錄</div>"]
+    return f"<details class=item id=\"e{e['seq']}\">{summary}{''.join(parts)}</details>"
+
+
+def render_html(data: ReportData, receipts: dict[int, list[str | None]] | None = None) -> bytes:
+    snap, receipts = data.snap, receipts or {}
+    names = _names(snap)
+
+    def name(mid) -> str:
+        return names.get(mid, f"成員{mid}") if mid is not None else "?"
+    group = _one_line(data.group_name) or "旅程帳本"
+    day = datetime.fromisoformat(snap["today"])
+    pending_n = snap["pending"]["count"]
+    out = ["<!DOCTYPE html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\">",
+           f"<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">",
+           "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+           "<meta name=\"referrer\" content=\"no-referrer\">",
+           f"<title>{_e(group)}｜旅程帳本報告 {_md(day)}</title><style>{CSS}</style></head><body><main>",
+           f"<div class=card id=top><h1>📒 {_e(group)}</h1>",
+           f"<div class=sub>{_e(_trip_text(data))}</div>",
+           f"<div class=sub>產生時間 {_e(snap['snapshot_local'])}（{_e(snap['timezone'])}）｜"
+           f"待確認 {pending_n} 筆｜共 {len(snap['expenses'])} 筆帳</div>",
+           f"<div class=banner>這是 {_md(day)} 產生的快照：之後在群組改的帳不會出現在這份檔案。</div>",
+           "<nav class=toc><a href=\"#overview\">總覽</a><a href=\"#settle\">結算</a><a href=\"#daily\">每日</a>"
+           "<a href=\"#list\">明細</a><a href=\"#pending\">待確認</a><a href=\"#members\">成員</a></nav></div>"]
+
+    # 總覽
+    out.append("<h2 id=overview>總覽</h2>")
+    if not snap["expenses"]:
+        out.append("<div class=\"card empty\">這趟沒有記任何帳。</div>")
+    for s in snap["spending"]:
+        cats = "".join(f"<tr><td>{_e(snap['categories'].get(c, c))}</td><td class=num>{_amt(s['currency'], v)}</td></tr>"
+                       for c, v in s["by_category"])
+        out.append(f"<div class=card><div class=sub>總支出（已確認，不含還款）</div>"
+                   f"<div class=big>{_money(s['currency'], s['total'])}</div><div class=sub>{s['count']} 筆</div>"
+                   f"<table>{cats}</table></div>")
+    if pending_n:
+        amounts = "、".join(_money(c, v) for c, v in snap["pending"]["amounts"])
+        out.append(f"<div class=banner>⚠ 另有 {pending_n} 筆待確認（{amounts}）沒算進總支出與結算，"
+                   f"列在<a href=\"#pending\">待確認</a>。</div>")
+
+    # 結算
+    out.append("<h2 id=settle>結算</h2>")
+    desc = {e["seq"]: e["description"] for e in snap["expenses"]}
+    secs = sections(snap)
+    if not secs:
+        out.append("<div class=\"card empty\">沒有已確認的帳可以結算。</div>")
+    for title, d, rates in secs:
+        if d is None:                       # 原幣分開的小標，或缺匯率／金額過大的提示
+            out.append(f"<h3>{_e(title)}</h3>" if title == ORIG_TITLE else f"<div class=banner>{_e(title)}</div>")
+            continue
+        out.append(f"<div class=card><h3>{_e(title)}</h3>" + (f"<div class=sub>{_e(rates)}</div>" if rates else "")
+                   + _people_table(d, name)
+                   + ("<div class=note>實際付出＝付的帳＋還出去的錢−收到的還款</div>" if d["repayments"] else "")
+                   + "<h3>最少轉帳</h3>" + _transfers(d, name) + _matrix(d, name, desc) + "</div>")
+    if snap["settlements"]:
+        out.append("<div class=note>結算只是報表，不代表已付款。</div>")
+
+    # 每日
+    out.append("<h2 id=daily>每日</h2>")
+    for s in snap["spending"]:
+        rows = "".join(f"<tr><td>{_e(day_)}</td><td class=num>{_amt(s['currency'], v)}</td></tr>"
+                       for day_, v in s["daily"])
+        out.append(f"<div class=card><h3>📅 每日花費 {_e(s['currency'])}</h3><table>{rows}</table>"
+                   "<div class=note>已確認的消費，不含還款與待確認。</div></div>")
+    if not snap["spending"]:
+        out.append("<div class=\"card empty\">沒有已確認的消費。</div>")
+
+    # 明細、待確認
+    confirmed = [e for e in snap["expenses"] if not e["pending"]]
+    pending = [e for e in snap["expenses"] if e["pending"]]
+    out.append(f"<h2 id=list>明細（{len(confirmed)} 筆）</h2><div class=note>點一筆看份額、分攤說明、收據、修改紀錄。</div>")
+    out += [_expense(e, snap, name, receipts) for e in confirmed] or ["<div class=\"card empty\">沒有已確認的帳。</div>"]
+    out.append(f"<h2 id=pending>待確認（{len(pending)} 筆，沒算進結算）</h2>")
+    out += [_expense(e, snap, name, receipts) for e in pending] or ["<div class=\"card empty\">沒有待確認的帳。</div>"]
+
+    # 成員
+    out.append("<h2 id=members>成員</h2><div class=card><table>" + "".join(
+        f"<tr><td>{_e(m['name'])}</td><td class=sub>{'' if m['active'] else '已停用'}</td></tr>"
+        for m in snap["members"]) + "</table></div>")
+    out.append(f"<div class=note><a href=\"#top\">回到最上面</a>｜產生時間 {_e(snap['snapshot_local'])}"
+               f"（{_e(snap['timezone'])}）</div></main></body></html>")
+    return "".join(out).encode("utf-8")
+
+
+# ---- Excel（.xlsx，手寫 OOXML）----
+
+_XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+MAX_CELL = 32767
+S_TEXT, S_INT, S_DEC, S_HEAD, S_WRAP = 0, 1, 2, 3, 4      # styles.xml 的 cellXfs 索引
+
+
+_ESCAPE_LIKE = re.compile(r"_(?=x[0-9A-Fa-f]{4}_)")
+
+
+def _x(text) -> str:
+    """XML 字串：去掉 XML 不允許的字元；字面的 _xHHHH_ 依 OOXML 規則把開頭底線編成 _x005F_（否則 Excel 會解碼，
+    例 _x0041_ 變 A）；escape & < > " '。"""
+    raw = _XML_BAD.sub("", "" if text is None else str(text))[:MAX_CELL]
+    return html.escape(_ESCAPE_LIKE.sub("_x005F_", raw), quote=True)
+
+
+def _col(i: int) -> str:
+    """0 → A、25 → Z、26 → AA。"""
+    s = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+@dataclass(frozen=True)
+class Num:
+    """金額：minor（最小單位整數）＋幣別 → 存主單位數值、依幣別小數位套格式。"""
+    minor: int
+    cur: str | None
+
+
+@dataclass(frozen=True)
+class Wrap:
+    """多行文字（儲存格自動換行、靠上對齊）：明細的修改紀錄。"""
+    text: str
+
+
+def _cell(ref: str, value, style: int | None = None) -> str:
+    if value is None or value == "" or value == Wrap(""):
+        return ""
+    if isinstance(value, Wrap):
+        value, style = value.text, S_WRAP
+    if isinstance(value, Num):
+        v = str(Decimal(value.minor).scaleb(-2))
+        s = S_INT if currency.unit(value.cur) == 100 and value.minor % 100 == 0 else S_DEC
+        return f"<c r=\"{ref}\" s=\"{s}\"><v>{v}</v></c>"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"<c r=\"{ref}\"><v>{value}</v></c>"
+    st = f" s=\"{style}\"" if style else ""
+    return f"<c r=\"{ref}\" t=\"inlineStr\"{st}><is><t xml:space=\"preserve\">{_x(value)}</t></is></c>"
+
+
+def _sheet(rows: list[list], widths: list[int] | None = None, head_rows: set[int] = frozenset(),
+           freeze: bool = False) -> str:
+    out = ["<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+           "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"]
+    if freeze:
+        out.append("<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" "
+                   "activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>")
+    if widths:
+        out.append("<cols>" + "".join(f"<col min=\"{i + 1}\" max=\"{i + 1}\" width=\"{w}\" customWidth=\"1\"/>"
+                                      for i, w in enumerate(widths)) + "</cols>")
+    out.append("<sheetData>")
+    for r, row in enumerate(rows, 1):
+        style = S_HEAD if r in head_rows else None
+        cells = "".join(_cell(f"{_col(c)}{r}", v, style) for c, v in enumerate(row))
+        out.append(f"<row r=\"{r}\">{cells}</row>")
+    out.append("</sheetData></worksheet>")
+    return "".join(out)
+
+
+_STYLES = (
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+    "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+    "<numFmts count=\"2\"><numFmt numFmtId=\"164\" formatCode=\"#,##0\"/>"
+    "<numFmt numFmtId=\"165\" formatCode=\"#,##0.00\"/></numFmts>"
+    "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font>"
+    "<font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>"
+    "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill>"
+    "<fill><patternFill patternType=\"gray125\"/></fill></fills>"
+    "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"
+    "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
+    "<cellXfs count=\"5\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
+    "<xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
+    "<xf numFmtId=\"165\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
+    "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/>"
+    "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyAlignment=\"1\">"
+    "<alignment wrapText=\"1\" vertical=\"top\"/></xf></cellXfs>"
+    "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>"
+    "</styleSheet>")
+
+SHEET_NAMES = ("明細", "結算", "成員")
+
+
+def _workbook_files(sheets: list[str]) -> dict[str, str]:
+    ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    ct = ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+          "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+          "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+          "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+          "<Override PartName=\"/xl/workbook.xml\" "
+          "ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>"
+          "<Override PartName=\"/xl/styles.xml\" "
+          "ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>"
+          + "".join(f"<Override PartName=\"/xl/worksheets/sheet{i}.xml\" "
+                    "ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
+                    for i in range(1, len(sheets) + 1)) + "</Types>")
+    rels = ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+            f"<Relationship Id=\"rId1\" Type=\"{ns}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
+    wb = ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+          "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
+          f"xmlns:r=\"{ns}\"><sheets>"
+          + "".join(f"<sheet name=\"{_x(n)}\" sheetId=\"{i}\" r:id=\"rId{i}\"/>"
+                    for i, n in enumerate(SHEET_NAMES[:len(sheets)], 1)) + "</sheets></workbook>")
+    wb_rels = ("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+               "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+               + "".join(f"<Relationship Id=\"rId{i}\" Type=\"{ns}/worksheet\" Target=\"worksheets/sheet{i}.xml\"/>"
+                         for i in range(1, len(sheets) + 1))
+               + f"<Relationship Id=\"rId{len(sheets) + 1}\" Type=\"{ns}/styles\" Target=\"styles.xml\"/>"
+               "</Relationships>")
+    files = {"[Content_Types].xml": ct, "_rels/.rels": rels, "xl/workbook.xml": wb,
+             "xl/_rels/workbook.xml.rels": wb_rels, "xl/styles.xml": _STYLES}
+    files.update({f"xl/worksheets/sheet{i}.xml": s for i, s in enumerate(sheets, 1)})
+    return files
+
+
+def xlsx_rows(data: ReportData) -> tuple[list[list], list[list], list[list]]:
+    """(明細, 結算, 成員) 的列；金額是 Num。測試直接驗這些數字跟 settle.derive() 一致。"""
+    snap = data.snap
+    names = _names(snap)
+
+    def name(mid) -> str:
+        return names.get(mid, f"成員{mid}") if mid is not None else "?"
+    members = snap["members"]
+
+    detail = [["編號", "日期", "狀態", "分類", "說明", "商家", "幣別", "金額", "付款人", "分攤說明",
+               *[f"{m['name']} 份額" for m in members], "修改紀錄"]]
+    for e in snap["expenses"]:
+        share = dict((m, v) for m, v in e["shares"])
+        detail.append([e["seq"], e["date"], "待確認（未計入結算）" if e["pending"] else "已確認",
+                       snap["categories"].get(e["category"], e["category"]), e["description"], e.get("merchant"),
+                       e["currency"], Num(e["amount"], e["currency"]), name(e["payer"]), e.get("split_note"),
+                       *[Num(share[m["id"]], e["currency"]) if m["id"] in share else None for m in members],
+                       Wrap("\n".join(f"{h['at']} {h['text']}" for h in e["history"]))])
+
+    settle: list[list] = [[f"{_one_line(data.group_name) or '旅程帳本'}｜產生時間 {snap['snapshot_local']}（{snap['timezone']}）"
+                           f"｜這是 {_md(datetime.fromisoformat(snap['today']))} 產生的快照"]]
+    if snap["pending"]["count"]:
+        settle.append([f"另有 {snap['pending']['count']} 筆待確認沒算進結算"])
+    for title, d, rates in sections(snap):
+        settle.append([])
+        settle.append([title])
+        if d is None:
+            continue
+        if rates:
+            settle.append([rates])
+        cur = d["currency"]
+        settle.append(["成員", "幣別", "實際付出", "應負擔", "淨額"])
+        for p in d["people"]:
+            settle.append([name(p["id"]), cur, Num(p["paid"], cur), Num(p["owed"], cur), Num(p["net"], cur)])
+        settle.append(["轉帳：付款的人", "幣別", "金額", "收款的人"])
+        if not d["transfers"]:
+            settle.append([f"換算成 {cur} 後不用轉帳" if d.get("offset") else "已結清"])
+        for t in d["transfers"]:
+            settle.append([name(t["from"]), cur, Num(t["amount"], cur), name(t["to"])])
+    if not snap["settlements"]:
+        settle.append(["沒有已確認的帳可以結算"])
+
+    roster = [["成員", "狀態"]] + [[m["name"], "啟用" if m["active"] else "已停用"] for m in members]
+    return detail, settle, roster
+
+
+def render_xlsx(data: ReportData) -> bytes:
+    detail, settle, roster = xlsx_rows(data)
+    settle_heads = {i for i, row in enumerate(settle, 1) if row and row[0] in ("成員", "轉帳：付款的人")}
+    sheets = [_sheet(detail, [6, 11, 10, 10, 24, 18, 6, 12, 10, 24] + [12] * (len(detail[0]) - 11) + [60],
+                     {1}, True),
+              _sheet(settle, [20, 8, 14, 14, 14], settle_heads),
+              _sheet(roster, [20, 10], {1})]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for path, text in _workbook_files(sheets).items():      # [Content_Types].xml 第一個
+            z.writestr(zipfile.ZipInfo(path, (1980, 1, 1, 0, 0, 0)), text.encode("utf-8"),
+                       compress_type=zipfile.ZIP_DEFLATED)
+    return buf.getvalue()
+
+
+# ---- 下載頁（外部瀏覽器開；不需要 JS）----
+
+def download_page(token: str, group_name: str) -> str:
+    tok = _e(token)
+    group = _e(_one_line(group_name) or "旅程帳本")
+    return ("<!DOCTYPE html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            "<meta name=\"referrer\" content=\"no-referrer\">"
+            f"<meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">"
+            f"<title>下載報告｜{group}</title><style>{CSS}"
+            "a.btn{display:block;text-align:center;text-decoration:none;border-radius:10px;padding:12px;"
+            "margin:10px 0;font-weight:600;background:var(--green);color:#fff}a.btn.alt{background:var(--chip);"
+            "color:var(--text)}</style></head><body><main><div class=card>"
+            f"<h1>⬇️ 下載報告</h1><div class=sub>{group}</div>"
+            f"<a class=btn href=\"/liff/report/{tok}/html\">下載網頁版（含收據照片）</a>"
+            f"<a class=\"btn alt\" href=\"/liff/report/{tok}/xlsx\">下載 Excel</a>"
+            f"<div class=banner>{_e(LINK_NOTE)}。</div>"
+            "<div class=note>網頁版是一個 .html 檔，沒網路也能開（iPhone 在「檔案」App、Android 在「下載」裡）；"
+            "收據照片都在裡面。過期了就回 LINE 再按一次〔⬇️ 下載報告〕。</div>"
+            "</div></main></body></html>")
+
+
+def message_page(text: str, status_title: str = "請稍後再試") -> str:
+    return ("<!DOCTYPE html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            f"<title>{_e(status_title)}</title><style>{CSS}</style></head><body><main><div class=card>"
+            f"<h1>{_e(status_title)}</h1><p>{_e(text)}</p>"
+            "<div class=note>按瀏覽器的「上一頁」回到下載頁再按一次。</div></div></main></body></html>")

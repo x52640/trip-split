@@ -9,8 +9,9 @@
   檔案路徑、訊息原文。
 - 結算、推演、每人已付／應負擔／淨額一律來自 settle.derive()（跟 LINE 的「結算」同一套數字）。
 - 待確認帳另列，不算進總支出、每日、結算。
-- 收據：來源是圖片、還在保存期限內、檔案沒刪 → 短效簽章網址（/liff/receipt/<payload>.<sig>）；
-  否則 purged（頁面顯示「收據已過保存期限」）；文字記帳 none。
+- 收據：來源是圖片、images 列在、purged_at 是 NULL、檔案在 → 短效簽章網址（/liff/receipt/<payload>.<sig>）；
+  否則 purged（頁面顯示「收據已刪除」）；文字記帳 none。不看日期：資料在就看得到，到期整群刪除時一起消失
+  （settlement-report §5.1）。
 - 不寫 audit、不呼叫 LLM、不連網。合併結算（`merged`：base、每幣別的匯率來源、推演）的匯率同 LINE（choose_rates）：
   管理員匯率 → 換匯收據平均 → bot 最近一次查到的兆豐牌價（fx_live_quotes，標查詢時間）；有幣別選不到 → 只有原幣，
   `fx_missing`／`fx_missing_codes` 提示設定匯率；換算後超過 2^53 → 只有原幣＋`fx_unsafe`。
@@ -42,7 +43,8 @@ RECEIPT_MIMES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 SHORT_NAME_PX = 56                 # 推演表欄位（手機）放得下的名字寬度；放不下改用別名（同 flex.measure.cell_name）
 
 
-# ---- 收據短效簽章網址：base64url(groupId|seq|index|到期).base64url(HMAC) ----
+# ---- 收據短效簽章網址：base64url(groupId|seq|index|到期|旅程記號).base64url(HMAC) ----
+# 旅程記號（settlement-report §5.7a）：結束這趟或整群刪除重建後，舊網址拿不到新旅程同號帳的收據（receipt_file 比對）。
 
 def _receipt_key(settings: Settings) -> bytes:
     secret = settings.ledger_signing_key or settings.line_channel_secret
@@ -57,15 +59,20 @@ def _unb64(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
-def make_receipt_token(settings: Settings, group_id: str, seq: int, index: int, now: float | None = None) -> str:
+def make_receipt_token(settings: Settings, group_id: str, seq: int, index: int, trip_ref: str,
+                       now: float | None = None) -> str:
+    if not trip_ref or "|" in trip_ref:
+        raise ValueError("bad trip_ref")
     exp = int((now if now is not None else time.time()) + RECEIPT_TTL_SEC)
-    payload = f"{group_id}|{seq}|{index}|{exp}".encode()
+    payload = f"{group_id}|{seq}|{index}|{exp}|{trip_ref}".encode()
     sig = hmac.new(_receipt_key(settings), payload, hashlib.sha256).digest()
     return f"{_b64(payload)}.{_b64(sig)}"
 
 
-def check_receipt_token(settings: Settings, token: str, now: float | None = None) -> tuple[str, int, int] | None:
-    """(groupId, seq, index)；格式、簽章、期限任何不符 → None（呼叫端一律回 404）。"""
+def check_receipt_token(settings: Settings, token: str, now: float | None = None
+                        ) -> tuple[str, int, int, str] | None:
+    """(groupId, seq, index, 旅程記號)；格式、簽章、期限任何不符 → None（呼叫端一律回 404）。
+    記號跟群組現在的對不對得上由 receipt_file 在讀資料的交易裡比對。"""
     if not isinstance(token, str) or not 10 <= len(token) <= 400 or token.count(".") != 1:
         return None
     try:
@@ -74,27 +81,36 @@ def check_receipt_token(settings: Settings, token: str, now: float | None = None
         good = hmac.new(_receipt_key(settings), payload, hashlib.sha256).digest()
         if not hmac.compare_digest(good, sig):
             return None
-        gid, seq, idx, exp = payload.decode().split("|")
+        gid, seq, idx, exp, trip = payload.decode().split("|")
         seq_i, idx_i, exp_i = int(seq), int(idx), int(exp)
     except (ValueError, UnicodeDecodeError):
         return None
-    if exp_i < (now if now is not None else time.time()) or seq_i <= 0 or idx_i < 0:
+    if exp_i < (now if now is not None else time.time()) or seq_i <= 0 or idx_i < 0 or not trip:
         return None
-    return gid, seq_i, idx_i
+    return gid, seq_i, idx_i, trip
 
 
-def retention_due(gs: Settings, now: datetime | None = None) -> bool:
-    today = (now or datetime.now(UTC)).astimezone(tz(gs)).date()
-    return today >= gs.image_retention_until
-
-
-def receipt_file(conn, settings: Settings, group_id: str, seq: int, index: int,
-                 now: datetime | None = None) -> tuple[Path, str] | None:
-    """簽章已驗過的 (群組, #, 第幾張) → (檔案, MIME)。群組停用、帳已刪、過保存期限、已刪檔、路徑不在 images/ → None。"""
-    if not group_conf.is_enabled(conn, group_id):
+def _receipt_path(settings: Settings, path: str | None) -> Path | None:
+    """收據檔案在、而且在 images/ 底下 → 驗過的實際路徑（呼叫端直接用它，不再 resolve 一次）；否則 None。"""
+    if not path:
         return None
-    gs = group_conf.apply(settings, group_conf.load(conn, group_id, settings))
-    if retention_due(gs, now):
+    try:
+        root = settings.images_dir.resolve()
+        p = Path(path).resolve()
+        return p if root in p.parents and p.is_file() else None
+    except (OSError, ValueError, RuntimeError):       # 權限、路徑壞掉、symlink 迴圈（3.12 的 resolve） → 當作收據不在，不讓整本帳本失敗
+        return None
+
+
+def _receipt_ok(settings: Settings, path: str | None) -> bool:
+    return _receipt_path(settings, path) is not None
+
+
+def receipt_file(conn, settings: Settings, group_id: str, seq: int, index: int, trip_ref: str
+                 ) -> tuple[Path, str] | None:
+    """簽章已驗過的 (群組, #, 第幾張, 旅程記號) → (檔案, MIME)。群組停用、旅程記號不符（上一趟的網址）、帳已刪、
+    已刪檔、檔案不在、路徑不在 images/ → None。不看保存期限（settlement-report §5.1）。"""
+    if not group_conf.is_enabled(conn, group_id) or not group_conf.trip_matches(conn, group_id, trip_ref):
         return None
     rows = conn.execute(
         "SELECT i.path, i.content_type, i.purged_at FROM images i JOIN expenses e ON e.expense_id=i.expense_id "
@@ -105,11 +121,22 @@ def receipt_file(conn, settings: Settings, group_id: str, seq: int, index: int,
     row = rows[index]
     if row["content_type"] not in RECEIPT_MIMES:
         return None
-    root = settings.images_dir.resolve()
-    path = Path(row["path"]).resolve()
-    if root not in path.parents or not path.is_file():
+    if (path := _receipt_path(settings, row["path"])) is None:
         return None
     return path, row["content_type"]
+
+
+# ---- 未啟用群組：只給下載報告（settlement-report Q15）----
+
+def report_only(conn, gs: Settings, group_id: str) -> dict:
+    """停用／暫停／撤銷中的群組：帳本頁只顯示說明＋〔⬇️ 下載報告〕；不回任何帳、成員、收據。
+    呼叫端已確認看的人是這個群組已登記、啟用的成員。"""
+    from . import purge
+    row = conn.execute("SELECT name FROM groups WHERE group_id=?", (group_id,)).fetchone()
+    keep = purge.keep_phrase(gs, gs.group)
+    return {"schema_version": SCHEMA_VERSION, "reportOnly": True, "group": (row["name"] if row else None) or "",
+            "note": f"這個群組的記帳目前停用中（{keep}）。帳本頁只剩下載報告：按下面按鈕，"
+                    "把整趟的帳和收據存成檔案。"}
 
 
 # ---- 誰能看 ----
@@ -205,8 +232,12 @@ def _derivation_json(d: st.Derivation) -> dict:
             "transfers": [{"from": a, "to": b, "amount": v} for a, b, v in d.transfers], "offset": d.offset}
 
 
-def build(conn, gs: Settings, group_id: str, me_id: int, now: datetime | None = None) -> dict:
-    """整份快照。呼叫端要在同一個唯讀交易內呼叫（Database.snapshot()）。gs：套過群組設定的 Settings。"""
+def build(conn, gs: Settings, group_id: str, me_id: int | None, now: datetime | None = None,
+          receipt_files: bool = False) -> dict:
+    """整份快照。呼叫端要在同一個唯讀交易內呼叫（Database.snapshot()）。gs：套過群組設定的 Settings。
+    me_id：看的人（網頁帳本）；None＝不以任何人為視角（最終報告，settlement-report §5.6）。
+    receipt_files＝True（只給報告用，不能送進 JSON 回應）：收據不簽網址，改在每筆帳多帶 `receipt_files`
+    ＝[(驗過的檔案路徑, MIME)]，由報告在交易外轉檔內嵌；呼叫端已比對過旅程記號。"""
     from .commands.settle_fx import TOO_BIG, lead_of, settle_rates, target_code   # 網頁不連網：兆豐只用 bot 最近查到的
     now = now or datetime.now(UTC)
     tzinfo = tz(gs)
@@ -255,7 +286,8 @@ def build(conn, gs: Settings, group_id: str, me_id: int, now: datetime | None = 
                           "ON e.expense_id=s.expense_id WHERE e.group_id=? AND e.status='active'", (group_id,)):
         shares.setdefault(s["expense_id"], []).append((s["member_id"], s["share_minor"]))
     images: dict[int, list] = {}
-    for i in conn.execute("SELECT expense_id, purged_at FROM images WHERE group_id=? AND expense_id IS NOT NULL "
+    for i in conn.execute("SELECT expense_id, path, content_type, purged_at FROM images WHERE group_id=? "
+                          "AND expense_id IS NOT NULL "
                           "ORDER BY event_at, message_id", (group_id,)):
         images.setdefault(i["expense_id"], []).append(i)
     history: dict[int, list[dict]] = {}
@@ -266,19 +298,25 @@ def build(conn, gs: Settings, group_id: str, me_id: int, now: datetime | None = 
         history.setdefault(a["expense_id"], []).append(
             {"at": _local(a["at"], tzinfo), "text": audit_sentence(a["action"], before, after, who(a["by_user"]), name)})
 
-    due = retention_due(gs, now)
     epoch = now.timestamp()
+    trip = group_conf.current_trip_ref(conn, group_id)      # 收據網址簽進旅程記號（§5.7a）；沒有記號 → 不給網址
     expenses = []
     for r in raw:
         mine = sorted(shares.get(r["expense_id"], []), key=lambda s: (s[0] != r["payer_member_id"], s[0]))
         spec = ledger.load_split(r["split_spec"])
-        receipt, urls = "none", []
+        receipt, urls, files = "none", [], []
         if r["source"] == "image":
             imgs = images.get(r["expense_id"], [])
-            live = [k for k, i in enumerate(imgs) if i["purged_at"] is None]
-            if live and not due:
+            live = [k for k, i in enumerate(imgs) if i["purged_at"] is None and _receipt_ok(gs, i["path"])] \
+                if trip or receipt_files else []
+            if live:
                 receipt = "available"
-                urls = [f"/liff/receipt/{make_receipt_token(gs, group_id, r['seq_no'], k, epoch)}" for k in live]
+                if receipt_files:
+                    files = [(path, imgs[k]["content_type"]) for k in live
+                             if (path := _receipt_path(gs, imgs[k]["path"])) is not None]
+                else:
+                    urls = [f"/liff/receipt/{make_receipt_token(gs, group_id, r['seq_no'], k, trip, epoch)}"
+                            for k in live]
             else:
                 receipt = "purged"
         desc = r["description"] or r["merchant"] or ("還款" if r["kind"] == "repayment" else "")
@@ -292,6 +330,7 @@ def build(conn, gs: Settings, group_id: str, me_id: int, now: datetime | None = 
             "split_note": ledger.split_note(spec, r["amount_minor"], name, r["currency"]) if spec else None,
             "receipt": receipt, "receipt_urls": urls,
             "history": history.get(r["expense_id"], []),
+            **({"receipt_files": files} if receipt_files else {}),
         })
 
     used = {e["payer"] for e in expenses} | {m for e in expenses for m, _ in e["shares"]}
@@ -315,8 +354,6 @@ def build(conn, gs: Settings, group_id: str, me_id: int, now: datetime | None = 
         "me": me_id,
         "members": members,
         "categories": categories,
-        "retention_until": gs.image_retention_until.isoformat(),
-        "receipts_expired": due,
         "spending": [{"currency": s.currency, "total": s.total, "count": s.count,
                       "by_category": sorted(s.by_cat.items(), key=lambda kv: -kv[1]),
                       "daily": sorted(s.by_day.items()),

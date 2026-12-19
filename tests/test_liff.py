@@ -457,9 +457,9 @@ def test_entry_card_has_edit_button_flex_on(bot, fake_line, settings):
     edit = [a for a in actions if a["type"] == "uri"]
     assert len(edit) == 1 and edit[0]["label"] == "✏️ 修改"
     url = edit[0]["uri"]
-    assert url.startswith(f"https://liff.line.me/{LIFF_ID}?t=") and url.endswith("&e=1")
+    assert url.startswith(f"https://liff.line.me/{LIFF_ID}?t=") and url.endswith(f"&e=1&tr={bot.tr}")
     assert liff.check_token(settings, url.split("?t=")[1].split("&")[0]) == GROUP
-    assert [a["data"] for a in actions if a["type"] == "postback"] == ["cmd=delete&seq=1"]
+    assert [a["data"] for a in actions if a["type"] == "postback"] == [f"cmd=delete&seq=1&tr={bot.tr}"]
 
 
 def test_entry_card_no_edit_button_liff_off_flex_on(bot, fake_line):
@@ -476,9 +476,18 @@ def test_repayment_card_no_edit_button_flex_on(bot, fake_line):
     assert "liff.line.me" not in json.dumps(fake_line.replies[-1], ensure_ascii=False)
 
 
-def edit_api(client, settings, seq, id_token="tok-remus", token=None):
-    return client.post("/liff/api/form", json={"t": token or liff.make_token(settings, GROUP),
-                                               "idToken": id_token, "e": str(seq)})
+def current_tr(settings) -> str:
+    import sqlite3
+    with sqlite3.connect(settings.db_path) as conn:
+        return conn.execute("SELECT trip_ref FROM groups WHERE group_id=?", (GROUP,)).fetchone()[0]
+
+
+def edit_api(client, settings, seq, id_token="tok-remus", token=None, tr="current"):
+    """tr＝〔✏️ 修改〕連結帶的旅程記號；預設＝群組現在的（None＝舊連結沒帶）。"""
+    body = {"t": token or liff.make_token(settings, GROUP), "idToken": id_token, "e": str(seq)}
+    if tr is not None:
+        body["tr"] = current_tr(settings) if tr == "current" else tr
+    return client.post("/liff/api/form", json=body)
 
 
 def test_edit_api_prefill(bot, client, settings):
@@ -521,7 +530,8 @@ def test_edit_api_repayment_refused(bot, client, settings, verifier):
     bot.setup_roster()
     verifier.users["tok-ming"] = "Uming"
     bot.send("還款 阿明 給 Remus 10", user="Uming")
-    r = client.post("/liff/api/form", json={"t": liff.make_token(settings, GROUP), "idToken": "tok-ming", "e": 1})
+    r = client.post("/liff/api/form", json={"t": liff.make_token(settings, GROUP), "idToken": "tok-ming", "e": 1,
+                                            "tr": current_tr(settings)})
     assert r.status_code == 409 and "還款" in r.json()["error"] and "收款人" in r.json()["error"]
 
 
@@ -542,7 +552,10 @@ def test_edit_api_custom_split_locked(bot, client, settings):
     assert ed["splitLocked"] is True and "自訂分攤" in ed["splitNote"] and "阿明" in ed["splitNote"]
 
 
-def edit_msg(bot, text, eid, user="Uuser1"):
+def edit_msg(bot, text, eid, user="Uuser1", tr="current"):
+    """修改表單送出的訊息；tr＝表單帶的旅程碼（預設＝群組現在的；None＝舊表單沒帶）。"""
+    if tr is not None:
+        text += f"｜旅程碼 {bot.tr if tr == 'current' else tr}"
     form(bot, text, eid, user)
 
 
@@ -569,7 +582,7 @@ def test_edit_message_card_flex_on(bot, fake_line):
     edit_msg(bot, f"✏️ 修改 #1：晚餐 130 MYR｜付：Remus｜分：全部｜日期：{TODAY}", "F1")
     card = last_card(fake_line)
     assert "✏️ 已修改" in json.dumps(card, ensure_ascii=False)
-    assert any(a["type"] == "uri" and a["uri"].endswith("&e=1") for a in _footer_actions(card))
+    assert any(a["type"] == "uri" and "&e=1&" in a["uri"] for a in _footer_actions(card))
 
 
 def test_edit_message_unchanged(bot, fake_line):
@@ -660,7 +673,7 @@ def test_bare_edit_command_gives_fresh_button_flex_on(bot, fake_line):
     bot.send("晚餐 120 全部分")
     bot.send("改 #1")
     actions = _footer_actions(last_card(fake_line))
-    assert any(a["type"] == "uri" and a["uri"].endswith("&e=1") for a in actions)
+    assert any(a["type"] == "uri" and "&e=1&tr=" in a["uri"] for a in actions)
     assert expenses(bot)[0]["amount_minor"] == 12000
     assert "只有建立者或管理員" in bot.send("改 #1", user="Uming")
     assert "找不到 #5" in bot.send("改 #5")
@@ -711,3 +724,41 @@ def test_form_message_any_supported_currency_and_yen_decimals(bot, fake_line):
     assert [(e["amount_minor"], e["currency"]) for e in expenses(bot)] == [(120000, "JPY")]
     form(bot, f"📝 記帳：拉麵 1200.5 JPY｜付：Remus｜分：全部｜日期：{TODAY}", "F2")
     assert "日圓沒有小數" in fake_line.texts()[-1] and len(expenses(bot)) == 1
+
+
+# ---- 旅程記號（settlement-report §5.7a）：上一趟的〔✏️ 修改〕不能動到新旅程的同號帳 ----
+
+def test_edit_link_from_other_trip_refused(bot, client, settings, fake_line):
+    bot.setup_roster()
+    bot.send("晚餐 120 全部分")
+    r = edit_api(client, settings, 1, tr="abc123")                    # 別趟的記號
+    assert r.status_code == 403 and "過期" in r.json()["error"] and "@我 改 #1" in r.json()["error"]
+    r = edit_api(client, settings, 1, tr=None)                         # 沒帶記號：只有 legacy 群組有效
+    assert r.status_code == 403
+    assert edit_api(client, settings, 1).json()["edit"]["tr"] == bot.tr
+    edit_msg(bot, f"✏️ 修改 #1：晚餐 999 MYR｜付：Remus｜分：全部｜日期：{TODAY}", "F1", tr="abc123")
+    assert fake_line.texts()[-1].startswith("這個按鈕已經停用了")
+    edit_msg(bot, f"✏️ 修改 #1：晚餐 999 MYR｜付：Remus｜分：全部｜日期：{TODAY}", "F2", tr=None)
+    assert expenses(bot)[0]["amount_minor"] == 12000
+
+
+def test_legacy_group_old_edit_links_still_work(bot, client, settings, fake_line):
+    bot.setup_roster()
+    bot.send("晚餐 120 全部分")
+    with bot.db() as conn:
+        conn.execute("UPDATE groups SET trip_ref='legacy'")
+        conn.commit()
+    assert edit_api(client, settings, 1, tr=None).status_code == 200
+    out = bot.send("改 #1")
+    assert "&e=1\n" in out and "tr=" not in out                                        # legacy 群組不帶 tr（格式同上線前）
+    edit_msg(bot, f"✏️ 修改 #1：晚餐 130 MYR｜付：Remus｜分：全部｜日期：{TODAY}", "F1", tr=None)
+    assert expenses(bot)[0]["amount_minor"] == 13000
+
+
+def test_edit_message_trip_code_roundtrip():
+    from app.liff import EditEntry, FormEntry, format_edit, parse_edit
+    e = EditEntry(3, FormEntry("10", "MYR", "Remus", None, "2026-12-01", "午餐"), tr="a1b2c3")
+    text = format_edit(e)
+    assert text.endswith("｜旅程碼 a1b2c3") and parse_edit(text) == e
+    with pytest.raises(liff.FormatError):
+        format_edit(EditEntry(3, e.entry, tr="BAD!"))
