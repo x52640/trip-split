@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from .. import learn, ledger
+from .. import inline_add, learn, ledger
 from ..config import Settings
 from ..context import Ctx, Reply, close_job, ensure_open, respond
 from ..db import Database
 
+from .common import _sender_ok
 from .repayment import record_repay
 from .command_lines import run_lines
+from . import family
 
 
 def typed_choice(db: Database, settings: Settings, ctx: Ctx, text: str) -> Reply | Ctx | None:
@@ -23,8 +25,9 @@ def typed_choice(db: Database, settings: Settings, ctx: Ctx, text: str) -> Reply
     return resolve_choice(db, settings, ctx, row["choice_id"], opt)
 
 
-def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: str) -> Reply | Ctx:
-    """選了之後：取消／合併／分開／幣別 → 交易內記帳並結束事件；成員 → 回傳換好名字的 Ctx 讓呼叫端重跑。"""
+def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: str):
+    """選了之後：取消／合併／分開／幣別 → 交易內記帳並結束事件；成員（規則路徑的新增卡）→ 回傳要重跑的 Ctx
+    （是名單上的某某、照現在的名單記這筆）或 inline_add.RuleRerun（加入之後重跑原句）；模型路徑 → learn.Resolved。"""
     import dataclasses
     import json
     from .. import choices
@@ -33,7 +36,19 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
         with db.write() as conn:
             ensure_open(conn, ctx, settings)
             row = choices.get(conn, ctx.group_id, token)
-            err = choices.check(row, settings, ctx, opt)
+            if row is not None and row["kind"] == inline_add.GO_KIND:
+                # 「接著記這筆」（記帳當下加人的第二段；含第一段做完就重啟、同一個按鈕事件重新排到）
+                out = inline_add.go_press(conn, settings, ctx, row, opt)
+                if isinstance(out, Reply):
+                    close_job(conn, ctx, out)
+                return out
+            if row is not None and row["kind"] == family.ASK_KIND and row["user_id"] != (ctx.user_id or ""):
+                err = family.ONLY_SENDER          # 新增卡：按的人會成為負責人 → 只有發的人能按（管理員也不行）
+            elif row is not None and row["kind"] in (inline_add.KIND, inline_add.RULE_KIND) \
+                    and row["user_id"] != (ctx.user_id or ""):
+                err = inline_add.ONLY_ASKER       # 記帳當下的新增卡（模型／規則路徑）：同上（不沿用管理員可代選）
+            else:
+                err = choices.check(row, settings, ctx, opt)
             if err:
                 reply = Reply([err], {"choice": row["kind"] if row else None, "error": "choice"})
                 close_job(conn, ctx, reply)
@@ -42,9 +57,22 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
             kind = row["kind"]
             if opt == "cancel":
                 choices.close(conn, row, "cancelled")
-                reply = Reply(["好，已取消" + ("" if kind == "command" else "，沒有記帳")], {"choice": kind, "opt": opt})
+                reply = Reply(["好，已取消" + ("" if kind in ("command", family.ASK_KIND) else "，沒有記帳")],
+                              {"choice": kind, "opt": opt})
                 close_job(conn, ctx, reply)
                 return reply
+            if kind == inline_add.KIND:                   # 記帳當下的新增卡：第一段／是名單上的某某／一個一個問
+                out = inline_add.press(conn, settings, ctx, row, payload, opt)
+                if isinstance(out, Reply):
+                    out.result.update(choice=kind, opt=opt)
+                    close_job(conn, ctx, out)
+                return out
+            if kind == inline_add.RULE_KIND:              # 規則路徑的新增卡：加入／是名單上的某某／照現在的名單記這筆
+                out = inline_add.rule_press(conn, settings, ctx, row, payload, opt)
+                if isinstance(out, Reply):
+                    out.result.update(choice=kind, opt=opt)
+                    close_job(conn, ctx, out)
+                return out
             if kind == "list" and opt == "merge" and (block := _merge_blocked(conn, settings, ctx, payload)):
                 reply = Reply([block], {"choice": kind, "error": "merge_too_large"})   # 不關題：還能選「分開記」
                 close_job(conn, ctx, reply)
@@ -55,6 +83,11 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 return reply
             if kind == "multi":
                 return _resolve_multi(conn, settings, ctx, row, payload, opt)
+            if kind == family.ASK_KIND:                   # 新增卡〔加入…〕：照現況重驗（權限、名字、上限）再加
+                reply = family.press(conn, settings, ctx, payload, opt)
+                reply.result.update(choice=kind, opt=opt)
+                close_job(conn, ctx, reply)
+                return reply
             if kind == "repay":
                 reply = _resolve_repay(conn, settings, ctx, row, payload, opt)
                 close_job(conn, ctx, reply)
@@ -69,24 +102,20 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 learn.log_event(settings, "chosen", text=payload["llm_text"], choice=label,
                                 resolved=learn.describe(full), learned=learned is not None)
                 return learn.Resolved(learn.resolved_ctx(ctx, payload["text"], row["user_id"], payload["mentions"]),
-                                      full)
+                                      full, said_at=payload.get("said_at"))
             if kind == "ask":                             # 記帳提問的答案按鈕（§7.5）：用原句跑一般記帳路徑（不學習）
                 from .. import clarify
                 clarify.forget_text(conn, ctx.group_id, row["user_id"], payload["text"])
                 return learn.Resolved(learn.resolved_ctx(ctx, payload["text"], row["user_id"], payload["mentions"]),
                                       payload["resolved"][opt],
-                                      amount_confirmed=opt in (payload.get("confirmed") or []))
+                                      amount_confirmed=opt in (payload.get("confirmed") or []),
+                                      said_at=payload.get("said_at"))
             if kind == "command":                         # 執行：用發問者身分、同一套指令函式（權限、驗證照舊）
                 as_creator = dataclasses.replace(ctx, user_id=row["user_id"], mentions=payload["mentions"],
                                                  quoted_id=None)
-                reply = run_lines(conn, settings, as_creator, payload["lines"])
+                reply = run_lines(conn, settings, as_creator, payload["lines"], model=bool(payload.get("model")))
                 close_job(conn, ctx, reply)
                 return reply
-            if kind == "member":
-                name = next(c["name"] for c in payload["candidates"] if f"m{c['id']}" == opt)
-                text = payload["text"].replace(payload["name"], name, 1)
-                return dataclasses.replace(ctx, text=text, user_id=row["user_id"], mentions=payload["mentions"],
-                                           quoted_id=payload["quoted"])
             if kind == "list":
                 planned = choices.list_items(payload, opt)
                 if not payload["currency"]:
@@ -149,7 +178,12 @@ def _resolve_multi(conn, settings: Settings, ctx: Ctx, row, payload: dict, opt: 
     roster = Roster(conn, ctx.group_id)
     item, item_notes = choices.item_from(payload["items"][k])
     if opt.startswith("all_"):
-        ids = [r["member_id"] for r in roster.active]
+        # 〔全部分〕＝預設名單；按下時重驗名單確認（出卡之後名單可能被撤銷確認）：沒確認 → 整個交易 rollback，
+        # 題目留著（確認名單後可以再按，或改按〔只有我〕）
+        if not roster.ready:
+            from ..entries import ROSTER_NOT_READY, _Abort
+            raise _Abort(ROSTER_NOT_READY)
+        ids = [r["member_id"] for r in roster.default]
     else:
         ids = [payload["sender"]]
     payload["items"][k] = choices.item_dict(dataclasses.replace(item, participant_ids=ids), item_notes)
@@ -164,7 +198,7 @@ def _resolve_repay(conn, settings: Settings, ctx: Ctx, row, payload: dict, opt: 
     """還款卡：ok／repay → 跟打字「還款 X 給 Y N」同一個寫入函式（用發問者身分）；expense → 一般記帳（代墊）；
     p<id>／q<id> → 補上還錢／收錢的人：都齊了就直接登記（還款或記帳不確定 → 再出二選一卡）。"""
     import dataclasses
-    from ..entries import commit_items, items_reply
+    from ..entries import NOT_REGISTERED, commit_items, items_reply
     from ..intent import repay_card
     as_creator = dataclasses.replace(ctx, user_id=row["user_id"], mentions=[], quoted_id=None)
     if opt.startswith("cur_"):                      # 幣別（§5.5）：選了之後金額照該幣別驗；不合 → rollback、題目留著
@@ -184,6 +218,8 @@ def _resolve_repay(conn, settings: Settings, ctx: Ctx, row, payload: dict, opt: 
             return repay_card(conn, settings, as_creator, payload)
         opt = "ok"
     if opt == "expense":
+        if not _sender_ok(conn, settings, as_creator):
+            return Reply([NOT_REGISTERED], {"error": "not_registered"})
         item = ledger.NewExpense(payload["payer"], [payload["payee"]], payload["amount_minor"], payload["currency"],
                                  payload["date"], "text", 0, description=payload.get("description"))
         created, cards, seq_nos, blocks = commit_items(conn, settings, as_creator, [(item, [])])

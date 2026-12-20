@@ -11,12 +11,13 @@ from ..config import Settings
 from ..currency import is_supported
 from ..context import Ctx, Reply, close_job, ensure_open, local_date, respond
 from ..db import Database
+from .. import group_conf
 from ..group_conf import trip_ref_of
 from ..extractor import ExtractionResult, Receipt, arithmetic_check
 from ..ledger import AmountError, LedgerError, NewExpense
 from .asks import ask_reply, clarify_reply
 from .foreign import foreign_label
-from .images import _owner_text
+from .images import _owner_text, pinned_images
 from .model import DATE_PAST_DAYS, Ask, EntryError, EntryPlan, ImageRef, _Abort
 from .roster import Roster
 
@@ -67,15 +68,18 @@ def _split_note(roster: Roster, item: NewExpense) -> str | None:
 
 
 def _card(roster: Roster, seq: int, item: NewExpense, notes: list[str], dup: str | None = None,
-          edit_url: str | None = None, active: set[int] | None = None, tr: str | None = None) -> dict:
-    """active：寫入交易內讀的啟用成員 id（記帳卡精簡版的群組人數、是不是全部的人）；沒給 → 用 roster。"""
+          edit_url: str | None = None, active: set[int] | None = None, tr: str | None = None,
+          default: set[int] | None = None) -> dict:
+    """active／default：寫入交易內讀的啟用成員、預設名單 id；沒給 → 用 roster。
+    記帳卡精簡版的群組人數看啟用成員；「是不是全部的人」比的是預設名單（virtual-members §5.5）。"""
     shares = ledger.item_shares(item)
     active = active if active is not None else {r["member_id"] for r in roster.active}
+    default = default if default is not None else {r["member_id"] for r in roster.default}
     return {"dup": dup, "seq_no": seq, "description": item.description, "merchant": item.merchant, "currency": item.currency,
             "amount_minor": item.amount_minor, "payer": roster.label(item.payer_member_id),
             "shares": [(roster.label(m), s) for m, s in shares], "needs_review": item.needs_review,
             "notes": notes, "custom": bool(item.split), "split_note": _split_note(roster, item), "edit_url": edit_url,
-            "tr": tr, "group_size": len(active), "everyone": {m for m, _ in shares} == active}
+            "tr": tr, "group_size": len(active), "everyone": {m for m, _ in shares} == default}
 
 
 def _edit_url(settings: Settings, ctx: Ctx, seq: int, item: NewExpense) -> str | None:
@@ -104,13 +108,15 @@ def commit_text(db: Database, settings: Settings, ctx: Ctx, roster: Roster, item
     try:
         with db.write() as conn:
             ensure_open(conn, ctx, settings)
-            seq = ledger.create_expense(conn, ctx.group_id, ctx.event_id, ctx.user_id, item, settings.max_split,
-                                      max_amount_minor=settings.max_amount_minor)
+            seq = ledger.create_expense(conn, ctx.group_id, ctx.event_id, ctx.user_id, item,
+                                        group_conf.max_split(conn, settings, ctx.group_id),
+                                        max_amount_minor=settings.max_amount_minor)
             dup = _dup_note(conn, roster, ctx, item)
             reply = Reply([_created_text(roster, seq, item, [], dup)], {"seq_nos": [seq]})
             active = ledger.active_ids(conn, ctx.group_id)          # 交易內讀（roster 是交易前載入的）
             _with_cards(settings, reply, [_card(roster, seq, item, [], dup, _edit_url(settings, ctx, seq, item),
-                                                active, trip_ref_of(settings))], [])
+                                                active, trip_ref_of(settings),
+                                                ledger.default_ids(conn, ctx.group_id))], [])
             close_job(conn, ctx, reply)
             return reply
     except LedgerError as exc:
@@ -119,7 +125,7 @@ def commit_text(db: Database, settings: Settings, ctx: Ctx, roster: Roster, item
 
 def _llm_split(p: EntryPlan, result: ExtractionResult, max_split: int = ledger.MAX_SPLIT) -> tuple[int, list[int]]:
     """規則沒指定時才採用 LLM 的付款人／分攤者；key 必須是本群組可用成員。"""
-    valid = {f"m{i}": i for i in p.roster_ids}
+    valid = {f"m{i}": i for i in p.roster_ids}        # key 合法性：啟用成員
 
     def key(k: str) -> int:
         if k not in valid:
@@ -133,7 +139,7 @@ def _llm_split(p: EntryPlan, result: ExtractionResult, max_split: int = ledger.M
             ids = [key(k) for k in result.participant_keys]
         elif result.exclude_keys:
             excluded = {key(k) for k in result.exclude_keys}
-            ids = [i for i in p.roster_ids if i not in excluded]
+            ids = [i for i in p.default_ids if i not in excluded]     # 「除了某人」：從預設名單扣
     if not ids or len(set(ids)) != len(ids) or len(ids) > max_split:
         raise EntryError("分攤者不正確，請用文字指定（例：我跟阿明分）")
     return payer, ids
@@ -268,16 +274,19 @@ def commit_items(conn, settings: Settings, ctx: Ctx, planned: list[tuple[NewExpe
                  ) -> tuple[list[str], list[dict], list[int], list[str]]:
     """交易內寫入（呼叫端持有交易）。回傳 (文字, 卡片, 編號, 被擋下的說明)。"""
     roster = Roster(conn, ctx.group_id)
+    max_split = group_conf.max_split(conn, settings, ctx.group_id)     # 當下資料庫的上限（不用事件開始時的舊值）
     created, cards, seq_nos, blocks = [], [], [], []
     for item, notes in planned:
         if item.image_message_id is not None:
             owner = ledger.image_owner(conn, ctx.group_id, item.image_message_id)
             if owner is not None:  # 另一個命令已先記這張（交易內再次檢查）
+                if ctx.images is not None:     # 規則路徑選定的那幾張：任何一張用不了整筆不記（§5.4-F）
+                    raise _Abort(_owner_text(owner))
                 blocks.append(_owner_text(owner))
                 continue
         try:
-            seq = ledger.create_expense(conn, ctx.group_id, ctx.event_id, ctx.user_id, item, settings.max_split,
-                                      max_amount_minor=settings.max_amount_minor)
+            seq = ledger.create_expense(conn, ctx.group_id, ctx.event_id, ctx.user_id, item, max_split,
+                                        max_amount_minor=settings.max_amount_minor)
         except LedgerError as exc:
             raise _Abort(str(exc)) from None
         seq_nos.append(seq)
@@ -294,6 +303,13 @@ def items_reply(settings: Settings, created, cards, seq_nos, blocks) -> Reply:
     return _with_cards(settings, reply, cards, blocks)
 
 
+def _pinned_still_usable(conn, ctx: Ctx) -> None:
+    """規則路徑選定的那幾張（ctx.images）：寫入或出題的交易內再驗一次每一張都還能用（沒被記走、沒清掉）；
+    任何一張不行 → 整批不記、也不出題（virtual-members §5.4-F；不只看進了 planned 的那幾張）。"""
+    if ctx.images is not None and isinstance(bad := pinned_images(conn, ctx, ctx.images), str):
+        raise _Abort(bad)
+
+
 IMAGE_EXAMPLE = "長按照片回覆：@我 金額 MYR 86.40 全部分"
 TEXT_EXAMPLE = "@我 晚餐 120 全部分"
 
@@ -305,11 +321,14 @@ def commit_extraction(db: Database, settings: Settings, ctx: Ctx, p: EntryPlan,
         reason = "需要確認：" + (result.clarification_reason or "看不懂這則記帳")
         with db.write() as conn:
             ensure_open(conn, ctx, settings)
+            _pinned_still_usable(conn, ctx)
             reply = clarify_reply(conn, settings, ctx, reason, IMAGE_EXAMPLE if images else TEXT_EXAMPLE)
             close_job(conn, ctx, reply)
             return reply
+    with db.read() as conn:
+        max_split = group_conf.max_split(conn, settings, ctx.group_id)
     try:
-        payer, ids = _llm_split(p, result, settings.max_split)
+        payer, ids = _llm_split(p, result, max_split)
     except EntryError as exc:
         return Reply([str(exc)], {"error": "entry"})
     description = p.description or result.description
@@ -328,6 +347,7 @@ def commit_extraction(db: Database, settings: Settings, ctx: Ctx, p: EntryPlan,
 
     with db.write() as conn:
         ensure_open(conn, ctx, settings)
+        _pinned_still_usable(conn, ctx)
         if asks and not planned:
             reply = ask_reply(conn, settings, ctx, asks[0])
             if len(asks) > 1:

@@ -178,6 +178,10 @@ if (typeof document !== "undefined") (function () {
     if (data.status === "joined") {
       const al = data.aliases && data.aliases.length ? `別名：${data.aliases.join("、")}。` : "";
       done(`你已經加入了（${data.name}）`, `${al}可以直接回群組記帳。`);
+      if (data.family) {                    // 〔👪 幫家人或朋友加入〕（VM-06）：同一個 LIFF app 的家人朋友頁
+        $("familyLink").href = data.family;
+        $("familyLink").hidden = false;
+      }
       return;
     }
     if (data.status === "inactive") {

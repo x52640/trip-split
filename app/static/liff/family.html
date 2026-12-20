@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>家人朋友</title>
+<style>
+  :root { --green: #06C755; --text: #111; --grey: #8c8c8c; --line: #e5e5e5; --bg: #f5f6f7; --red: #e5383b; --orange: #e8890c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; color: var(--text); background: var(--bg); }
+  main { max-width: 480px; margin: 0 auto; padding: 16px 16px calc(32px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 20px; margin: 4px 0 16px; }
+  h2 { font-size: 17px; margin: 0 0 6px; }
+  h3 { font-size: 13px; color: var(--grey); font-weight: 600; margin: 12px 0 6px; }
+  .card { background: #fff; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+  label.field { display: block; font-size: 13px; color: var(--grey); margin: 10px 0 6px; }
+  input[type=text], input:not([type]) { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--text); }
+  input.bad { border-color: var(--red); }
+  .namerow { margin-bottom: 8px; }
+  .namerow input { font-size: 18px; font-weight: 600; }
+  button { font: inherit; border: 0; border-radius: 8px; padding: 10px 14px; cursor: pointer; }
+  button.primary { display: block; width: 100%; background: var(--green); color: #fff; font-size: 17px; font-weight: 600; padding: 14px; margin-top: 10px; }
+  button.primary:disabled { opacity: .5; }
+  button.plain { background: var(--bg); color: var(--text); }
+  .radio { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+  .radio input { width: 20px; height: 20px; }
+  .radio .pnote { margin-left: auto; }
+  .hint { font-size: 13px; color: var(--grey); margin: 6px 0 0; }
+  .error { color: var(--red); font-size: 14px; margin: 4px 0 0; white-space: pre-line; }
+  .preview { font-size: 14px; background: var(--bg); border-radius: 8px; padding: 8px 10px; margin: 6px 0 0; word-break: break-all; white-space: pre-line; }
+  .person { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; text-align: left; background: var(--bg); margin-bottom: 6px; }
+  .person.open { outline: 2px solid var(--green); }
+  .pname { font-weight: 600; }
+  .pnote { font-size: 13px; color: var(--grey); text-align: right; }
+  .pnote.changed { color: var(--orange); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; background: var(--bg); border-radius: 16px; padding: 4px 4px 4px 10px; font-size: 14px; }
+  .chip .x { background: transparent; padding: 2px 6px; color: var(--grey); }
+  .aliasrow { display: flex; gap: 8px; margin-top: 8px; }
+  .aliasrow input { flex: 1; }
+  #editor { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+  .edhead { display: flex; justify-content: space-between; align-items: center; }
+  #status { text-align: center; color: var(--grey); padding: 48px 16px; white-space: pre-line; }
+  a.btn { display: block; margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--green); color: #fff; text-align: center; font-weight: 600; text-decoration: none; }
+  #fallback textarea { width: 100%; font: inherit; font-size: 14px; min-height: 96px; resize: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+  #fallback .copy { background: var(--green); color: #fff; margin-top: 8px; width: 100%; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body data-liff-id="{{LIFF_ID}}">
+<main>
+  <h1>👪 家人朋友</h1>
+  <div id="status">載入中…</div>
+
+  <section id="joinFirst" class="card" hidden>
+    <h2>先加入自己</h2>
+    <p class="hint" style="margin:0">幫家人或朋友加入的人，會負責處理他們的帳款，所以要先加入記帳。</p>
+    <a id="joinLink" class="btn" href="#">🙋 我要加入記帳</a>
+  </section>
+
+  <div id="main" hidden>
+    <section class="card" id="lastCard" hidden>
+      <h2>上次同行的人</h2>
+      <p class="hint" style="margin:0" id="lastHint"></p>
+      <div id="lastList"></div>
+      <p class="error" id="lastErr" role="alert"></p>
+      <label class="field">按下去後，會用你的名義在群組送出這句：</label>
+      <p class="preview" id="lastPreview"></p>
+      <button type="button" class="primary" id="lastSubmit" disabled>加回</button>
+    </section>
+
+    <section class="card" id="addCard">
+      <h2>幫家人或朋友加入</h2>
+      <p class="hint" style="margin:0">沒有 LINE 或不在這個群組的人（小孩、長輩、另一半），加入後由你負責：幫他們處理帳款，不代表替他們付錢。</p>
+      <label class="field">名字（一次最多 4 位）</label>
+      <div id="nameRows"></div>
+      <button type="button" class="plain" id="moreName">＋ 再加一位</button>
+      <p class="hint">名字寫得出是誰比較好，例：阿明的老婆、小宇</p>
+      <label class="field">「全部分」要不要算</label>
+      <label class="radio"><input type="radio" name="inall" id="inAll" checked> 之後全部分也算</label>
+      <label class="radio"><input type="radio" name="inall" id="inNamed"> 只在指定時才算</label>
+      <p class="error" id="addErr" role="alert"></p>
+      <label class="field">按送出後，會用你的名義在群組送出這句：</label>
+      <p class="preview" id="addPreview"></p>
+      <button type="button" class="primary" id="addSubmit" disabled>送出，加入</button>
+    </section>
+
+    <section class="card" id="editCard">
+      <h2 id="editTitle">我負責的人</h2>
+      <p class="hint" id="editHint" style="margin:0"></p>
+      <div id="people"></div>
+      <div id="editor" hidden>
+        <div class="edhead"><b id="edTitle"></b><button type="button" class="plain" id="edClose">收起來</button></div>
+        <label class="field" for="edName">名字（舊帳也會顯示新名字）</label>
+        <input id="edName" type="text" autocomplete="off">
+        <label class="field">別名（兩種叫法都找得到）</label>
+        <div class="chips" id="edAliases"></div>
+        <div class="aliasrow">
+          <input id="edAlias" type="text" autocomplete="off" placeholder="例：阿嬤">
+          <button type="button" class="plain" id="edAliasAdd">加別名</button>
+        </div>
+        <label class="radio" style="margin-top:8px"><input type="checkbox" id="edInAll"> <span id="edAllLabel"></span></label>
+        <p class="error" id="edErr" role="alert"></p>
+        <p class="hint">某一筆記錯人：改那一筆的付款人／分攤者，不用改這裡。</p>
+      </div>
+      <p class="error" id="editErr" role="alert"></p>
+      <label class="field">按儲存後，會用你的名義在群組送出這段：</label>
+      <p class="preview" id="editPreview"></p>
+      <button type="button" class="primary" id="editSubmit" disabled>儲存修改</button>
+    </section>
+  </div>
+
+  <div id="fallback" class="card" hidden>
+    <p id="fallbackReason" class="hint" style="margin-top:0"></p>
+    <p><b>請複製下面這段，貼到群組送出：</b></p>
+    <textarea id="fallbackText" readonly></textarea>
+    <button type="button" class="copy" id="copy">複製</button>
+    <p class="hint">貼到群組送出就會生效（不用 @ 機器人）。</p>
+  </div>
+</main>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="/liff/family.js"></script>
+</body>
+</html>

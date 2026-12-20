@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .config import Settings
-from .db import Database, finish_job, parse_iso
+from .db import Database, finish_job, parse_iso, utc_iso
 
 
 class JobClosed(Exception):
@@ -16,6 +16,10 @@ class JobClosed(Exception):
 
 class BudgetExceeded(Exception):
     """總預算（扣除回覆預留）已用完；不得再新增帳目。"""
+
+
+class ResumeGone(Exception):
+    """「接著記這筆」的題目已經不是開著的（別的按鈕事件已經記好或關掉）：這次不得寫帳（virtual-members §5.4-D）。"""
 
 
 @dataclass
@@ -28,6 +32,15 @@ class Ctx:
     quoted_id: str | None = None
     event_at: str = ""                 # 事件 timestamp（UTC ISO）
     deadline_at: str | None = None
+    # 「接著記這筆」的題目編號（virtual-members §5.4-D 第二段）：每個寫入交易開頭驗它還開著（ensure_open），
+    # 入帳或出下一題的同一個交易裡關掉（close_job）——重按、重送、兩人同時按只會記一筆
+    resume: str | None = None
+    # 原句那則訊息的時間（UTC ISO）：記帳當下加人的第二段與它出的下一題，「今天」照原句算（不照按鈕當下）。
+    # choices.create 記進題目 payload（said_at），按下時 learn.Resolved／重跑原句帶回來；None＝照 event_at
+    said_at: str | None = None
+    # 規則路徑「名單上沒有這個人」的卡出卡前選定的圖片訊息編號（virtual-members §5.4-F）：按下任何一顆後重跑
+    # 原句只用這幾張（entries.pinned_images），不再用時間窗找圖。None＝照一般規則選圖
+    images: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -69,11 +82,70 @@ def ensure_open(conn, ctx: Ctx, settings: Settings, check_budget: bool = True) -
         raise JobClosed(ctx.event_id)
     if check_budget and work_left(settings, ctx.deadline_at) <= 0:
         raise BudgetExceeded(ctx.event_id)
+    if ctx.resume is not None:
+        choice = conn.execute("SELECT state, payload FROM pending_choices WHERE choice_id=?", (ctx.resume,)).fetchone()
+        if choice is None or (choice["state"] != "open" and not closed_by_next(choice, ctx)):
+            raise ResumeGone(ctx.resume)
+
+
+RESUME_CLOSED_BY = "closed_by_event"     # 舊版：「接著記這筆」被本事件出的下一題關掉時記在它 payload 的事件編號
+RESUME_NEXT_BY = "next_by_event"         # 「接著記這筆」底下本事件出了下一題（choices.create 記；close_job 看）
+RESUME_NEXT_CHOICE = "next_choice"       # 那題的編號（重跑時 restart_resume 作廢它）
+
+
+def restart_resume(conn, resume: str, event_id: str) -> None:
+    """第二段每次開始（同一個按鈕事件重啟後重跑也算一次）：清掉這個事件上一次嘗試留下的下一題記號，並作廢那題
+    （那次沒結束事件，題目從沒送出去）。resume_settled 因此只認「這一次真的出了下一題」——重跑改成一般聊天回覆
+    （沒入帳、沒出題）時「接著記這筆」照舊開著；重跑照樣出題 → 重新出一題、只留新的那張。
+    只動本事件的記號：別的按鈕事件同時在跑時不會清掉它剛出的題。"""
+    import json
+    row = conn.execute("SELECT payload FROM pending_choices WHERE choice_id=? AND state='open'", (resume,)).fetchone()
+    try:
+        pl = json.loads(row["payload"]) if row is not None else {}
+    except (TypeError, ValueError):
+        return
+    if pl.get(RESUME_NEXT_BY) != event_id:
+        return
+    if old := pl.get(RESUME_NEXT_CHOICE):
+        conn.execute("UPDATE pending_choices SET state='cancelled', resolved_at=? WHERE choice_id=? AND state='open'",
+                     (utc_iso(), old))
+    conn.execute("UPDATE pending_choices SET payload=json_remove(payload, ?, ?) WHERE choice_id=?",
+                 (f"$.{RESUME_NEXT_BY}", f"$.{RESUME_NEXT_CHOICE}", resume))
+
+
+def closed_by_next(choice, ctx: Ctx) -> bool:
+    """「接著記這筆」是被這個事件自己出的下一題關掉的（choices.create）→ 這個事件還能結束、回那張卡。"""
+    import json
+    try:
+        return json.loads(choice["payload"]).get(RESUME_CLOSED_BY) == ctx.event_id
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def close_job(conn, ctx: Ctx, reply: Reply) -> None:
     finish_job(conn, ctx.event_id, reply.state, None, reply.error_code, dict(reply.result) or None)
     reply.closed = True
+    if ctx.resume is not None and resume_settled(conn, ctx, reply.result):
+        # 入帳了／有下一題：關掉「接著記這筆」；記不成（含沒有 error 但一筆都沒記，例：圖不是收據）→ 留著可再按
+        conn.execute("UPDATE pending_choices SET state='done', resolved_at=? WHERE choice_id=? AND state='open'",
+                     (utc_iso(), ctx.resume))
+
+
+def resume_settled(conn, ctx: Ctx, result: dict | None) -> bool:
+    """「接著記這筆」可以關了嗎——看事實，不只看有沒有 error：真的入帳（seq_nos／登記了還款），或這個事件出了
+    下一題（按鈕題：choices.create 記的 next_by_event——第二段開始時 restart_resume 已清掉上一次嘗試的記號，
+    所以只會是這一次出的；打字回答的提問：result.clarify）。"""
+    import json
+    result = result or {}
+    if "error" in result:
+        return False
+    if result.get("seq_nos") or (result.get("command") == "repay" and result.get("seq_no")) or result.get("clarify"):
+        return True
+    row = conn.execute("SELECT payload FROM pending_choices WHERE choice_id=?", (ctx.resume,)).fetchone()
+    try:
+        return row is not None and json.loads(row["payload"]).get(RESUME_NEXT_BY) == ctx.event_id
+    except (TypeError, ValueError):
+        return False
 
 
 def respond(db: Database, settings: Settings, ctx: Ctx, reply: Reply, check_budget: bool = False) -> Reply:

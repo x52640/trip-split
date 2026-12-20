@@ -117,14 +117,36 @@ class GroupConf:
     delete_last_try_on: date | None = None    # 排程最近一次嘗試的當地日期
     bot_left_at: str | None = None            # bot 已不在群組的時間
     trip_ref: str | None = None               # groups.trip_ref（§5.7a；按鈕／連結帶的旅程記號）
+    extra_split: int = 0                      # 啟用中但不在預設名單的人數（virtual-members §5.5；只用來算 max_split）
 
     @property
     def max_split(self) -> int:
-        return split_limit(self.expected_members)
+        return split_limit(self.expected_members, self.extra_split)
 
 
-def split_limit(expected_members: int) -> int:
-    return max(MIN_SPLIT_LIMIT, min(MAX_MEMBERS, expected_members))
+def split_limit(expected_members: int, extra: int = 0) -> int:
+    """每筆分攤上限＝人數設定＋啟用中但不在預設名單的人數（extra），最少 4、最多 12（virtual-members §5.5）。
+    加 extra：「全部加小宇」這種明寫的名單會比人數設定多，不能被上限擋。"""
+    return max(MIN_SPLIT_LIMIT, min(MAX_MEMBERS, expected_members + extra))
+
+
+def extra_split(conn: sqlite3.Connection, group_id: str) -> int:
+    """啟用中但不在預設名單（只在指定時才算）的人數。"""
+    from . import ledger
+    return sum(1 for r in ledger.active_roster(conn, group_id) if not r["in_default"])    # 同一次查詢算，不會算出負的
+
+
+def max_split(conn: sqlite3.Connection, settings: Settings, group_id: str) -> int:
+    """「當下資料庫」的每筆分攤上限。記帳／改帳寫入的路都用這個，不用 settings.max_split：那是事件開始時載入的，
+    同一個事件裡人數設定或名單變了（改人數後接著改帳、加了人接著記這筆）它還是舊的。"""
+    expected = stored_expected(conn, group_id) or settings.base.expected_member_count
+    return split_limit(expected, extra_split(conn, group_id))
+
+
+def stored_expected(conn: sqlite3.Connection, group_id: str) -> int | None:
+    """資料庫裡的人數設定；沒設 → None（呼叫端用 .env 的值，同 load()）。"""
+    row = conn.execute("SELECT expected_members FROM group_settings WHERE group_id=?", (group_id,)).fetchone()
+    return row["expected_members"] if row is not None else None
 
 
 def _date(value: str | None) -> date | None:
@@ -141,7 +163,8 @@ def load(conn: sqlite3.Connection, group_id: str, settings: Settings) -> GroupCo
     if row is None:
         return GroupConf(group_id, False, False, None, env.default_currency, env.tz_display, None, None,
                          env.expected_member_count, env.image_retention_until, env.settle_mentions,
-                         frozenset(), None, None, SETTLE_DEFAULT, trip_ref=trip_ref)
+                         frozenset(), None, None, SETTLE_DEFAULT, trip_ref=trip_ref,
+                         extra_split=extra_split(conn, group_id))
     try:
         co = frozenset(u for u in json.loads(row["co_admin_user_ids"] or "[]") if isinstance(u, str))
     except ValueError:
@@ -163,7 +186,7 @@ def load(conn: sqlite3.Connection, group_id: str, settings: Settings) -> GroupCo
         trip_started_at=row["trip_started_at"], delete_extended=bool(row["delete_extended"]),
         delete_notice_at=row["delete_notice_at"], delete_announced_on=_date(row["delete_announced_on"]),
         delete_requested_at=row["delete_requested_at"], delete_last_try_on=_date(row["delete_last_try_on"]),
-        bot_left_at=row["bot_left_at"], trip_ref=trip_ref)
+        bot_left_at=row["bot_left_at"], trip_ref=trip_ref, extra_split=extra_split(conn, group_id))
 
 
 def apply(settings: Settings, conf: GroupConf) -> Settings:

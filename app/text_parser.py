@@ -288,6 +288,35 @@ def _is_clause(prefix: str, people: list[Who], names: list[str]) -> bool:
     return all(len(u) <= 4 for u in unknown)
 
 
+def _short_names(people: list[Who], names: list[str]) -> bool:
+    """對不上的片段都是不含數字、不像金額的短名字（≤4 字）→ 當成人名（之後報「名單上沒有」，不默默當說明）。
+    像金額的詞（「兩百」「一千二」「五十塊」）不算名字：留在金額那段，amount_hint 照舊成立（交給模型、不回找圖片）。"""
+    unknown = [w.value for w in people if w.kind == "name" and norm_name(w.value) not in names]
+    return bool(people) and all(len(u) <= 4 and not re.search(r"\d", u) and not _amount_like(u) for u in unknown)
+
+
+def _amount_like(word: str) -> bool:
+    """跟 amount_hint 同一套判斷：中文數字金額寫法，或換算得出金額（amount_value：中文數字、k、算式）。"""
+    return bool(_CN_AMOUNT.search(word) or _CN_NUM_HINT.search(word) or amount_value(word) is not None)
+
+
+def _names_before(tokens: list[str], used: list[bool], i: int, names: list[str]) -> list[tuple[int, list[Who]]]:
+    """「X Y Z 分」：分攤子句前面連續的名字詞（由近到遠）。ISS-0002：一串名字裡夾了名單上沒有的短名字
+    （「Remus 阿明 路人 分」）→ 從最遠的一個已知名字到子句之間都算人（對不上的之後報「名單上沒有」），
+    不再整串當成說明、記成全部分；最遠的已知名字之前的詞（「午餐」）照舊是說明。"""
+    run: list[tuple[int, list[Who], bool]] = []
+    j = i - 1
+    while j >= 0 and not used[j] and not re.search(r"\d", PLACEHOLDER.sub("", tokens[j])):
+        more = _people(tokens[j], names)
+        known = _known(more, names)
+        if not known and not _short_names(more, names):
+            break
+        run.append((j, more, known))
+        j -= 1
+    last = max((k for k, (_, _, known) in enumerate(run) if known), default=-1)
+    return [(j, more) for j, more, _ in run[:last + 1]]
+
+
 def _count(word: str) -> int:
     if word.isdigit():
         return int(word)
@@ -406,8 +435,8 @@ def parse_entry(text: str, names: list[str], today: date) -> Parsed:
         elif tok.startswith("除了"):
             head = _EXCLUDE_TAIL.sub("", tok[2:])
             people = _people(head, names) if head else []
-            if head and not _known(people, names):
-                continue                      # 「除了他以外都醉了」之類閒聊：不是子句
+            if head and not _known(people, names) and not _short_names(people, names):
+                continue                      # 「除了他以外都醉了」之類閒聊：不是子句（「除了奶奶」：短名字照樣是子句）
             take = [i]
             j = i + 1
             while j < len(tokens) and not used[j]:
@@ -431,11 +460,9 @@ def parse_entry(text: str, names: list[str], today: date) -> Parsed:
             if prefix and not _is_clause(prefix, people, names):
                 continue                      # 「我們分一分」：不是分攤子句
             used[i] = True
-            j = i - 1
-            while j >= 0 and not used[j] and _known(more := _people(tokens[j], names), names):
+            for j, more in _names_before(tokens, used, i, names):
                 people = more + people
                 used[j] = True
-                j -= 1
             splits.append(Split("list", people=people) if people else Split("default"))
 
     # 3. 未被付款人／分攤子句用掉的 mention → 分攤者

@@ -53,7 +53,7 @@ def vacuums(monkeypatch):
 
 def test_v20_to_v21_backfills(tmp_path, vacuums):
     path = _v20_db(tmp_path / "ledger.db")
-    assert migrate(path) == 21 == len(MIGRATIONS)
+    assert migrate(path) == len(MIGRATIONS)
     with connect(path) as c:
         gs = {r["group_id"]: r for r in c.execute("SELECT * FROM group_settings")}
         assert gs["Ga"]["trip_started_at"] == "2026-12-01T03:00:00.000Z" and gs["Gb"]["trip_started_at"] is None
@@ -74,7 +74,7 @@ def test_v20_to_v21_backfills(tmp_path, vacuums):
             c.execute("INSERT INTO deleted_groups (ref, deleted_at) VALUES ('deleted:x', 't')")       # reason 必填
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
     assert vacuums == [1]
-    assert migrate(path) == 21 and vacuums == [1]                  # 重跑：不動、不再 VACUUM
+    assert migrate(path) == len(MIGRATIONS) and vacuums == [1]                  # 重跑：不動、不再 VACUUM
 
 
 def test_v21_vacuum_clears_free_pages(tmp_path):
@@ -101,7 +101,7 @@ def test_v21_vacuum_clears_free_pages(tmp_path):
 
 def test_new_db_has_v21_and_vacuums_once(tmp_path, vacuums):
     path = tmp_path / "fresh.db"
-    assert migrate(path) == 21
+    assert migrate(path) == len(MIGRATIONS)
     assert vacuums == [1]
     with connect(path) as c:
         cols = {r["name"] for r in c.execute("PRAGMA table_info(group_settings)")}
@@ -117,10 +117,10 @@ def test_vacuum_failure_does_not_block_startup(tmp_path, monkeypatch, caplog):
         raise sqlite3.OperationalError("database is locked")
     monkeypatch.setattr(dbmod, "_vacuum", boom)
     path = _v20_db(tmp_path / "ledger.db")
-    assert migrate(path) == 21
+    assert migrate(path) == len(MIGRATIONS)
     assert "VACUUM 失敗" in caplog.text
     with connect(path) as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 21
+        assert c.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
     assert dbmod.vacuum_marker(path).exists()                               # 留記號
 
 
@@ -136,10 +136,10 @@ def test_vacuum_retried_next_start_until_success(tmp_path, monkeypatch):
     monkeypatch.setattr(dbmod, "_vacuum", flaky)
     path = _v20_db(tmp_path / "ledger.db")
     marker = dbmod.vacuum_marker(path)
-    assert migrate(path) == 21 and marker.exists() and len(calls) == 1     # 升級時失敗
-    assert migrate(path) == 21 and marker.exists() and len(calls) == 2     # 下次啟動再試，又失敗
-    assert migrate(path) == 21 and not marker.exists() and len(calls) == 3  # 再下次成功 → 記號清掉
-    assert migrate(path) == 21 and len(calls) == 3                          # 之後不再跑
+    assert migrate(path) == len(MIGRATIONS) and marker.exists() and len(calls) == 1     # 升級時失敗
+    assert migrate(path) == len(MIGRATIONS) and marker.exists() and len(calls) == 2     # 下次啟動再試，又失敗
+    assert migrate(path) == len(MIGRATIONS) and not marker.exists() and len(calls) == 3  # 再下次成功 → 記號清掉
+    assert migrate(path) == len(MIGRATIONS) and len(calls) == 3                          # 之後不再跑
 
 
 # ---- 收據檔案檢查出錯 ----
@@ -396,4 +396,4 @@ def test_vacuum_marker_survives_crash_after_commit(tmp_path, monkeypatch):
     marker = dbmod.vacuum_marker(path)
     assert marker.exists()
     monkeypatch.setattr(dbmod, "_vacuum", real)
-    assert migrate(path) == 21 and not marker.exists()
+    assert migrate(path) == len(MIGRATIONS) and not marker.exists()

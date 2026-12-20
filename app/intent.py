@@ -24,7 +24,7 @@ from functools import partial
 from datetime import date, timedelta
 from decimal import Decimal
 
-from . import choices, commands, entries, ledger
+from . import choices, commands, entries, inline_add, ledger, settle
 from .config import Settings
 from .currency import format_amount, is_supported
 from .currency import ALIAS_RX as cur_alias_rx
@@ -32,7 +32,7 @@ from .currency import label as cur_label
 from .context import Ctx, Reply, local_date, respond
 from .db import Database
 from .entries import EntryError, IntentPlan, Pick, Roster, pick_currency
-from .extractor import MemberRef, TextIntent
+from .extractor import TextIntent
 from .ledger import AmountError, NewExpense
 from .text_parser import (AMOUNT_RE, PLACEHOLDER, find_written, norm_name, normalize, parse_entry,
                           quantity_numbers, written_value)
@@ -144,6 +144,14 @@ def commit(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
             and Decimal(ti.amount) == Decimal(followup.confirmed_amount):
         ti = dataclasses.replace(ti, amount_confirmed=True)   # 金額沒變 → 沿用之前按〔✅ 是〕的確認
     confirmed = ti.amount if ti.amount_confirmed else None
+    if ti.intent in ("expense", "repay", "unclear") and (ti.new_people or inline_add.has_codes(ti.raw or {})):
+        # 名單上沒有的人（virtual-members §5.4-A 順序）：先看整份輸出（含選項）有沒有暫時代號 → 新增卡，
+        # 排在還款分支、多筆、選項卡、金額確認之前；檢查不過 → 照現有流程（代號當成不認識的成員）
+        routed = inline_add.route(db, settings, ctx, plan, ti)
+        if isinstance(routed, Reply):
+            return routed
+        if routed is not None:           # 還款提到停用的人：換成那位往下走
+            ti = dataclasses.replace(routed, amount_confirmed=ti.amount_confirmed)
     if ti.intent == "unclear" and registered and (rep := _repay_option(ti)) is not None:
         return _repay(db, settings, ctx, plan, *rep)   # 還款還是記帳（代墊）：程式自己組字的二選一卡
     if ti.intent == "unclear" and len(ti.options) >= 2:   # 兩種以上理解都說得通：給選項，不猜
@@ -154,7 +162,7 @@ def commit(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
                 conn, settings, ctx, plan.user_text, sender, usable))
     if ti.intent == "command" and ti.commands:
         names = {name for name, _ in ti.commands}
-        allowed = {"我是", "說明", "選單", "介紹", "加人", "加入"} | ({"別名"} if "我是" in names else set())   # 「我是 X, 別名 R」：先登記再加
+        allowed = {"我是", "說明", "選單", "介紹", "加人", "加入", "加成員"} | ({"別名"} if "我是" in names else set())   # 「我是 X, 別名 R」：先登記再加
         if commands._is_admin(settings, ctx):
             allowed |= {"別名", "學到的", "忘記", "匯率"}   # 管理員沒登記也能用（跟直接打指令一樣）
         if not registered and not names <= allowed:
@@ -275,22 +283,21 @@ def _repay_option(ti: TextIntent) -> tuple[TextIntent, bool, str | None] | None:
 
 def _repay(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent,
            ambiguous: bool = False, description: str | None = None) -> Reply:
-    """護欄：金額必須是文字裡寫的數字（沒有就只回一句例子，不出卡、不猜）；人只能是啟用成員，
+    """護欄：金額必須是文字裡寫的數字（沒有就只回一句例子，不出卡、不猜）；人只能是已登記成員，
     對不上或沒說 → 該欄留空讓卡片給成員按鈕；幣別照記帳規則（原文 → 群組預設）。"""
     with db.read() as conn:
         roster = Roster(conn, ctx.group_id)
-    active = {r["member_id"] for r in roster.active}
+    registered = {r["member_id"] for r in roster.registered}
 
     def member(key: str | None) -> int | None:
-        mid = _member_id(plan, key)
-        return mid if mid in active else None
+        return _member_id(plan, key, registered)
     payer = member(ti.payer_key)
     payee = member(ti.participant_keys[0]) if ti.participant_keys and len(ti.participant_keys) == 1 else None
     if payee == payer:
         payee = None
     if ti.amount is None or not _written(plan, ti.amount, ti.amount_text):
         p = payer or plan.sender_id
-        q = payee or next((m for m in sorted(active) if m != p), None)
+        q = payee or next((m for m in sorted(registered) if m != p), None)
         text = REPAY_NO_AMOUNT.format(payer=roster.label(p), payee=roster.label(q) if q else "阿明")
         return respond(db, settings, ctx, Reply([text], {"intent": "repay", "error": "amount"}))
     if err := _currency_error(plan):
@@ -316,7 +323,12 @@ def repay_card(conn, settings: Settings, ctx: Ctx, payload: dict) -> Reply:
     payer, payee = payload["payer"], payload["payee"]
     if payer is not None and payee is not None and (err := commands.repay_forbidden(conn, settings, ctx, payer, payee)):
         return err
-    title, read, question, options = repay_layout(payload, roster.label, [r["member_id"] for r in roster.active])
+    derivs, _ = settle.derive(ledger.settle_expenses(conn, ctx.group_id))
+    unsettled = {mid for d in derivs for mid, net in d.balances.items() if net}
+    candidates = [r["member_id"] for r in roster.registered if r["active"] or r["member_id"] in unsettled]
+    candidates.sort(key=lambda mid: mid not in unsettled)
+    inactive = {r["member_id"] for r in roster.registered if not r["active"]}
+    title, read, question, options = repay_layout(payload, roster.label, candidates, inactive)
     token = choices.create(conn, ctx, "repay", payload, options)
     from .flex import choice_message, choice_quick
     reply = Reply(["\n".join([title, *read, question])], {"intent": "repay", "choice": "repay", "choice_id": token},
@@ -328,7 +340,7 @@ def repay_card(conn, settings: Settings, ctx: Ctx, payload: dict) -> Reply:
     return reply
 
 
-def repay_layout(payload: dict, label, active: list[int]) -> tuple[str, list[str], str, list[tuple[str, str]]]:
+def repay_layout(payload: dict, label, candidates: list[int], inactive: set[int] | None = None) -> tuple[str, list[str], str, list[tuple[str, str]]]:
     """卡片內容（scripts/flex_preview.py 也用這個）。四種狀態：缺還錢的人／缺收錢的人 → 成員按鈕；
     還款或記帳不確定 → 二選一；都確定 → 「💸 登記還款？」✅ 登記／❌ 取消。"""
     payer, payee = payload["payer"], payload["payee"]
@@ -337,29 +349,39 @@ def repay_layout(payload: dict, label, active: list[int]) -> tuple[str, list[str
     q = label(payee) if payee is not None else "？"
     read = [f"你說：{payload['said']}", f"💸 {p} → {q}｜{money}"]
     title = "💸 登記還款？"
+    cancel = "❌ 都不是" if payload["ambiguous"] and payer and payee else "❌ 取消"
     if payer is None:
         question = "誰還的錢？"
-        options = [(f"p{m}", label(m)) for m in active if m != payee][:MAX_MEMBER_BUTTONS]
+        options = [(f"p{m}", label(m)) for m in candidates if m != payee]
     elif payee is None:
         question = f"{p} 還給誰？"
-        options = [(f"q{m}", label(m)) for m in active if m != payer][:MAX_MEMBER_BUTTONS]
+        options = [(f"q{m}", label(m)) for m in candidates if m != payer]
     elif not payload.get("currency"):          # 幣別有歧義或不支援（§5.5）：按鈕選（不換算）
         code = payload.get("foreign")
         question = (f"{entries.foreign_label(code)} {entries.SUPPORTED}，要記成哪個幣別？（金額不換算）" if code
                     else "這筆還款是哪個幣別？")
         options = [(f"cur_{c}", f"記成 {c}" if code else cur_label(c)) for c in payload.get("cur_choices") or []]
     elif payload["ambiguous"]:
-        title = "🤔 這是還款還是記帳？"
         amount = _short(payload["amount_minor"], payload.get("currency"))
-        read = [f"你說：{payload['said']}", f"💸 還款：{p} 還給 {q} {money}",
-                f"🧾 記帳：{p} 幫 {q} 付 {money}（{q} 欠 {p}）"]
-        question = "是哪一種？"
-        options = [("repay", _fit(f"💸 還款 {p}→{q} {amount}", "💸 是還款")),
-                   ("expense", _fit(f"🧾 記帳：{p} 付 {amount} 分給 {q}", "🧾 是記帳（代墊）"))]
+        read = [f"你說：{payload['said']}", f"💸 還款：{p} 還給 {q} {money}"]
+        options = [("repay", _fit(f"💸 還款 {p}→{q} {amount}", "💸 是還款"))]
+        stopped = [label(mid) for mid in (payer, payee) if mid in (inactive or set())]
+        if stopped:
+            read.append(f"{'、'.join(stopped)}已停用，只能登記還款；要記成代墊請管理員先啟用")
+            question = "按「還款」才會記"
+            cancel = "❌ 取消"
+        else:
+            title = "🤔 這是還款還是記帳？"
+            read.append(f"🧾 記帳：{p} 幫 {q} 付 {money}（{q} 欠 {p}）")
+            question = "是哪一種？"
+            options.append(("expense", _fit(f"🧾 記帳：{p} 付 {amount} 分給 {q}", "🧾 是記帳（代墊）")))
     else:
         question = "按「✅ 登記」才會記"
         options = [("ok", "✅ 登記")]
-    options.append(("cancel", "❌ 都不是" if payload["ambiguous"] and payer and payee else "❌ 取消"))
+    if (payer is None or payee is None) and len(options) > MAX_MEMBER_BUTTONS:
+        options = options[:MAX_MEMBER_BUTTONS]
+        read.append("其他人請打字：還款 A 給 B 金額")
+    options.append(("cancel", cancel))
     return title, read, question, options
 
 
@@ -532,7 +554,8 @@ def _expense(settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent, ros
     currency = pick.code                          # 先決定幣別，金額照該幣別規則驗（超限立刻回錯，不先問別的）；
     amount = _amount(settings, plan, ti, currency)   # 還沒決定（按鈕問）→ 最寬上限，寫入時再依選的幣別驗
 
-    active = [r["member_id"] for r in roster.active]
+    active = [r["member_id"] for r in roster.active]      # key 合法性：啟用成員（只付錢的人也能付、能被明寫）
+    default = [r["member_id"] for r in roster.default]    # 「全部／沒寫誰分／除了某某」：預設名單
     valid = {f"m{i}": i for i in active}
 
     def key(k: str, field: str = "split") -> int:
@@ -552,15 +575,15 @@ def _expense(settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent, ros
         if ti.participant_keys is None and not ti.exclude_keys and parsed.split is not None \
                 and any(_name_miss(roster, w) for w in parsed.split.people):
             raise NeedsAnswer(ASK_SPLIT, "split")
-        ids = _llm_ids(ti, key, active, roster)
+        ids = _llm_ids(ti, key, default, roster)
         if ids is None:  # 沒說誰分 → 已確認的預設名單
             if not roster.ready:
                 raise EntryError(entries.ROSTER_NOT_READY)
-            ids = active
+            ids = default
     if not ids or len(set(ids)) != len(ids):
         raise NeedsAnswer(ASK_SPLIT, "split")
-    if len(ids) > settings.max_split:
-        raise EntryError(f"每筆最多 {settings.max_split} 人平分")
+    if len(ids) > (max_split := roster.max_split(settings)):
+        raise EntryError(f"每筆最多 {max_split} 人平分")
     _check_mentions(roster, ctx, payer, ids, {key(k) for k in ti.exclude_keys})
     return NewExpense(
         payer_member_id=payer, participant_ids=ids, amount_minor=amount, currency=currency or "",
@@ -591,17 +614,22 @@ def _check_mentions(roster: Roster, ctx: Ctx, payer: int, ids: list[int], exclud
         raise NeedsAnswer(ASK_MENTION.format(names="、".join(missing)), "mention")
 
 
-def _llm_ids(ti: TextIntent, key, active: list[int], roster: Roster) -> list[int] | None:
+def _llm_ids(ti: TextIntent, key, default: list[int], roster: Roster) -> list[int] | None:
     """分攤者：participants 有給 → 名單扣掉 exclude（模型把「原本的名單＋後來排除的人」都寫出來時，
-    結果仍是排除後的人；已經扣好的名單扣了也不變）；只有 exclude → 預設名單扣掉；都沒有 → None。"""
+    結果仍是排除後的人；已經扣好的名單扣了也不變）；只有 exclude → 預設名單扣掉；都沒有 → None。
+    include（「這筆也算她」，跟 exclude 成對；virtual-members §5.4-B）：展開後不在裡面就加進去；
+    只有 include 也一樣是「全部分」→ 名單沒確認照樣先擋。"""
     excluded = {key(k) for k in ti.exclude_keys}
+    included = [i for i in dict.fromkeys(key(k) for k in ti.include_keys) if i not in excluded]
     if ti.participant_keys:
-        return [i for i in (key(k) for k in ti.participant_keys) if i not in excluded]
-    if excluded:
+        ids = [i for i in (key(k) for k in ti.participant_keys) if i not in excluded]
+    elif excluded or included:
         if not roster.ready:
             raise EntryError(entries.ROSTER_NOT_READY)
-        return [i for i in active if i not in excluded]
-    return None
+        ids = [i for i in default if i not in excluded]
+    else:
+        return None
+    return ids + [i for i in included if i not in ids]
 
 
 # ---- 問發話者（§7.5）：可列舉的答案 → 按鈕；否則問題文字，長按回覆那則問題回答 ----
@@ -674,19 +702,26 @@ def _option_detail(conn, ctx: Ctx, sender: int | None, label: str, obj: dict,
         big = 10 ** 12
 
         def weights(v) -> dict[int, int]:
-            return {int(w["member"][1:]): w["weight"] for w in v or []}
-        portions = [(ledger.parse_amount_minor(p["amount"], max_minor=big), [int(k[1:]) for k in p["members"]],
+            return {_mid(w["member"]): w["weight"] for w in v or []}
+        portions = [(ledger.parse_amount_minor(p["amount"], max_minor=big), [_mid(k) for k in p["members"]],
                      bool(p.get("per_member")), weights(p.get("weights"))) for p in obj.get("portions") or []]
         rest_obj = obj.get("rest") or {}
-        rest = [int(k[1:]) for k in (rest_obj.get("members") or [])]
+        rest = [_mid(k) for k in (rest_obj.get("members") or [])]
         split = ledger.make_split(portions, rest, weights(rest_obj.get("weights")))
         ids = sorted(ledger.split_members(split))
-        payer = int(obj["payer"][1:]) if obj.get("payer") else sender
+        payer = _mid(obj["payer"]) if obj.get("payer") else sender
         shares = ledger.compute_shares(ledger.parse_amount_minor(obj["amount"], max_minor=big), ids, payer, split,
                                        currency)
     except (ValueError, KeyError, TypeError, AttributeError, AmountError, ledger.LedgerError):
         return None
     return f"{label}：" + "、".join(f"{roster.label(m)} {_short(v, currency)}" for m, v in shares)
+
+
+def _mid(key) -> int:
+    """成員 key（m12）→ 12；暫時代號（n1）或其他寫法 → ValueError（不能把 n1 當成成員 1；virtual-members §5.4-A）。"""
+    if not isinstance(key, str) or not re.fullmatch(r"m\d{1,9}", key):
+        raise ValueError(key)
+    return int(key[1:])
 
 
 def _obj_special(obj: dict) -> bool:
@@ -705,13 +740,20 @@ def _fact_options(settings: Settings, plan: IntentPlan, ti: TextIntent, roster: 
     from .extractor.parse import blank_intent, resolved_intent
     if ti.options:
         return ti.options
-    active = [r["member_id"] for r in roster.active]
+    active = [r["member_id"] for r in roster.active]      # 付款人選項：啟用成員
     parts = ti.participant_keys
     excl = set(ti.exclude_keys)
+    incl = [k for k in dict.fromkeys(ti.include_keys) if k not in excl]   # 「這筆也算她」（跟排除成對，同 _llm_ids）
+    if incl and not parts and not roster.ready:   # 選項答案不帶 include：名單沒確認就列不出完整名單 → 不列舉
+        return []
     if parts and excl:                            # 名單＋排除 → 扣掉（同 _llm_ids）
         parts = [k for k in parts if k not in excl] or None
-    elif parts is None and excl and roster.ready:
-        parts = [f"m{i}" for i in active if f"m{i}" not in excl]
+    elif not parts and (excl or incl) and roster.ready:  # 只有排除／這筆也算她 → 預設名單扣掉、加上
+        parts = [f"m{r['member_id']}" for r in roster.default if f"m{r['member_id']}" not in excl]
+    if parts is not None and incl:
+        parts = [*parts, *(k for k in incl if k not in parts)]
+    if parts is not None and not parts:           # 扣完沒有人了（預設名單的人全被排除）：不列舉。選項答案不帶排除
+        return []                                 # （RESOLVED_KEYS），空名單按下去會被當成「沒寫誰分」＝全部分
     base = {"amount": ti.amount, "amount_text": ti.amount_text, "payer": ti.payer_key, "participants": parts,
             "description": ti.description or plan.parsed.description,
             "portions": [{"amount": a, "amount_text": _portion_text(ti, i), "members": ks,
@@ -788,6 +830,8 @@ def _multi(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
     with db.read() as conn:
         roster = Roster(conn, ctx.group_id)
     active = {r["member_id"] for r in roster.active}
+    everyone = [r["member_id"] for r in roster.default]   # 沒寫誰分、「全部扣掉某人」：預設名單（已照編號排序）
+    max_split = roster.max_split(settings)
     mentioned = {roster.by_user[u]["member_id"] for u in ctx.mentions if u in roster.by_user}
     text = norm_name(plan.user_text)
 
@@ -798,40 +842,45 @@ def _multi(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
         mid = int(key[1:])
         if mid not in active:
             return None
-        if mid == plan.sender_id or mid in mentioned:
+        if mid == plan.sender_id or mid in mentioned or mid in plan.named:   # named：記帳當下剛加入的人（§5.4-D 2）
             return mid
         row = roster.by_id[mid]
         names = [row["nickname_norm"], *json.loads(row["aliases"] or "[]")]
         return mid if any(n and norm_name(n) in text for n in names) else None
 
-    def split(parts, excl) -> list[int] | None | str:
-        """None＝沒指定；"?"＝指定了但對不上（要問）。名單＋排除 → 名單扣掉排除的人（同單筆 _llm_ids）。"""
+    def split(parts, excl, incl=()) -> list[int] | None | str:
+        """None＝沒指定；"?"＝指定了但對不上（要問）。名單＋排除 → 名單扣掉排除的人（同單筆 _llm_ids）。
+        incl：「這筆也算她」（跟排除成對；§5.4-B）→ 展開後不在裡面就加進去（只有它也算全部分，名單沒確認先擋）。"""
         out = [member(k) for k in excl or []]
-        if None in out:
+        inc = [member(k) for k in incl or []]
+        if None in out or None in inc:
             return "?"
+        inc = [i for i in dict.fromkeys(inc) if i not in out]
         if parts:
             ids = [member(k) for k in parts]
             if None in ids or len(set(ids)) != len(ids):
                 return "?"
-            return [i for i in ids if i not in out] or "?"
-        if out:
+            ids = [i for i in ids if i not in out]
+        elif out or inc:
             if not roster.ready:
                 return "?"
-            return [i for i in sorted(active) if i not in out] or "?"
-        return None
+            ids = [i for i in everyone if i not in out]
+        else:
+            return None
+        return [*ids, *(i for i in inc if i not in ids)] or "?"
 
-    default = split(ti.participant_keys, ti.exclude_keys)
+    default = split(ti.participant_keys, ti.exclude_keys, ti.include_keys)
     if default is None:
-        default = sorted(active) if roster.ready else "?"
+        default = everyone if roster.ready else "?"
     top_payer = member(ti.payer_key) if ti.payer_key else plan.sender_id
     occurred = _date(plan, ti)
     items, unresolved = [], []
     for idx, (it, amount) in enumerate(zip(ti.items, amounts)):
         payer = member(it.payer_key) if it.payer_key else top_payer
-        ids = split(it.participant_keys, it.exclude_keys)
+        ids = split(it.participant_keys, it.exclude_keys, it.include_keys)
         if ids is None:
             ids = default
-        if payer is None or ids == "?" or not 1 <= len(ids) <= settings.max_split:
+        if payer is None or ids == "?" or not 1 <= len(ids) <= max_split:
             unresolved.append(idx)
             ids = []
         items.append(NewExpense(
@@ -905,11 +954,11 @@ def multi_preview(conn, settings: Settings, ctx: Ctx, payload: dict) -> Reply:
     return reply
 
 
-def _member_id(plan: IntentPlan, key: str | None) -> int | None:
-    """LLM 給的成員 key（m12）→ member_id；不在名單 → None。"""
+def _member_id(plan: IntentPlan, key: str | None, registered: set[int] | None = None) -> int | None:
+    """LLM 給的成員 key（m12）→ member_id；還款可另用已登記名單驗 key。"""
     if not key:
         return None
-    keys = {m.key for m in plan.members}
+    keys = {m.key for m in plan.members} if registered is None else {f"m{mid}" for mid in registered}
     return int(key[1:]) if key in keys else None
 
 
@@ -957,7 +1006,7 @@ def quote_plan(db: Database, settings: Settings, ctx: Ctx, seq: int) -> QuoteEdi
     if exp["split_spec"]:                                     # 指定金額分攤：每人份額（§8.4a）
         entry["shares"] = {f"m{r['member_id']}": ledger.format_minor(r["share_minor"]) for r in rows}
     today = local_date(settings, ctx.event_at)
-    members = [MemberRef(f"m{r['member_id']}", entries.llm_name(r)) for r in roster.active]
+    members = entries.member_refs(roster)
     plan = IntentPlan(parse_entry(text, roster.names(), today), sender["member_id"],
                       entries._llm_text(ctx, roster), members, today)
     return QuoteEditPlan(seq, entry, plan)
@@ -1020,7 +1069,7 @@ def followup_plan(db: Database, settings: Settings, ctx: Ctx,
     merged = dataclasses.replace(ctx, text=f"{asked['text']} {answer}".strip(),
                                  mentions=[*asked["mentions"], *ctx.mentions], quoted_id=None)
     today = local_date(settings, ctx.event_at)
-    members = [MemberRef(f"m{r['member_id']}", entries.llm_name(r)) for r in roster.active]
+    members = entries.member_refs(roster)
     plan = IntentPlan(parse_entry(normalize(merged.text), roster.names(), today), sender["member_id"],
                       entries._llm_text(merged, roster), members, today)
     said = entries._llm_text(ctx, roster)[:200]

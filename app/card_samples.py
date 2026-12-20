@@ -104,7 +104,7 @@ CARDS = {
 
 def members_preview(big: bool = False):
     """成員卡：一般（4 人、有別名、有停用）／--stress（長名字、每人 5 個別名）。"""
-    title = "👥 成員（啟用 3／預期 4，名單已確認）"
+    title = "👥 成員（全部分 3 人／設定 4 人，名單已確認）"
     if big:
         names = ["Christopher Alexander Wellington", "帥哥馬克超級無敵長的名字二十", "Remus", "阿明"]
         members = [{"name": n, "aliases": [f"{n[:8]}{j}" for j in "ABCDE"], "active": i != 1}
@@ -370,7 +370,7 @@ def crowd_cases(names: dict, tag: str) -> dict:
                                                                            enumerate(shares)])], "記帳：#9999"),
         f"spending_{tag}": summary.spending_message(summary.spending(rows, scope), names),
         f"personal_{tag}": summary.personal_message(summary.personal(rows, exps, 1, True, scope, None), names),
-        f"members_{tag}": flex.members_message(f"👥 成員（啟用 {k}／預期 {k}，名單已確認）", [
+        f"members_{tag}": flex.members_message(f"👥 成員（全部分 {k} 人／設定 {k} 人，名單已確認）", [
             {"name": n, "aliases": [f"{n[:6]}{j}" for j in "ABC"], "active": True} for n in names.values()],
             [], "👥 成員"),
     }
@@ -536,7 +536,7 @@ def check_cases() -> dict:
                                            "記帳"),
         "choice_split_ask": split_ask_preview(),
         "delete_confirm": flex.delete_confirm_message(12, f"河岸晚餐 {format_money('MYR', 4938000)} 帥哥馬克 付"),
-        "members": flex.members_message("👥 成員（啟用 3／預期 4，名單已確認）", members, ["未登記：Jenny"], "成員"),
+        "members": flex.members_message("👥 成員（全部分 3 人／設定 4 人，名單已確認）", members, ["未登記：Jenny"], "成員"),
         "spending": summary_preview("spending", names=REAL, realistic=True),
         "personal": summary_preview("personal", names=REAL, realistic=True),
         "pending": summary_preview("pending", names=REAL, realistic=True),
@@ -623,7 +623,7 @@ def stress_cases() -> dict:
             [("run", "✅ 全部執行"), ("cancel", "取消")], "Tok3n_stress",
             "也可以直接打：@我 改 #9999 金額 999999.99／@我 改 #9999 付款人 Christopher"),
         "members": members,
-        "members_long": flex.members_message("👥 成員（啟用 12／預期 12，名單已確認）", [
+        "members_long": flex.members_message("👥 成員（全部分 12 人／設定 12 人，名單已確認）", [
             {"name": "Christopher Alexander"[: 10 + i % 10], "aliases": [f"別名{j}號" for j in range(5)],
              "active": i % 5 != 0} for i in range(1, 13)], ["未登記：" + "、".join(["Christopher Alexander"] * 6)],
             "👥 成員"),
@@ -685,7 +685,7 @@ BIG8 = {i: n for i, n in enumerate(["帥哥馬克", "Christopher Alexander", "�
 
 MEMBER_KINDS = ["welcome", "welcome_many", "welcome_fail", "add", "add_button", "register", "roster_more",
                 "roster_less", "gate", "join", "join_some", "join_shrink", "join_more", "join_ready", "join_wizard",
-                "start", "start_liff"]
+                "start", "start_liff", "family_ask", "family_done", "member_card", "unowned", "members_family"]
 MEMBER_WEB_KINDS = ["join_web", "welcome_web", "add_web", "join_error"]   # 有加入網頁（不在 --stress 裡；test_liff_join 驗）
 
 
@@ -724,6 +724,49 @@ def member_preview(kind: str, big: bool = False):
         prefix = {"join_some": f"✅ {names[1]} 加入了！", "join": "⏳ 還差一步：大家加入記帳，人到齊就能開始"}.get(kind)
         acts = [flex.postback_action(label, data, f"（{label}）") for label, data in pairs]
         return flex.action_card(title, ([prefix] if prefix else []) + lines, acts, note, accent=flex.GREEN, primary=1)
+    if kind == "family_ask":           # 幫家人或朋友加入的新增卡（virtual-members §5.3 入口一）
+        from app.commands import family
+        names = ["超級長的名字二十個字以內的人一二三四", "Christopher", "奶奶", "小宇"] if big else ["奶奶"]
+        title, read, question, note = family.ask_view(names)
+        return flex.choice_message(title, read, question, family.ASK_OPTIONS, "Tok3n_preview", note=note)
+    if kind == "family_done":          # 加入後的回覆：〔帶回別名〕〔👪 再加一個人〕
+        from app.commands import family
+        lines = ["✅ 奶奶已加入，由你負責（幫奶奶處理帳款，不代表替奶奶付錢）",
+                 "現在只有阿明一個人算進全部分。奶奶仍然可以付錢、分指定的帳。"]
+        acts = [flex.postback_action(family.ONE_MORE_LABEL, family.FAMILY_DATA, f"（{family.ONE_MORE_LABEL}）"),
+                flex.postback_action("就是上次那位，帶回別名：阿嬤、玉…", f"cmd={family.RECLAIM_CMD}&m=12&o=3",
+                                     "（就是上次那位，帶回別名）")]
+        return flex.action_card(lines[0], lines[1:], acts, accent=flex.GREEN)
+    if kind == "member_card":          # 成員卡（virtual-members §5.10 第一期；VM-05）
+        from app.commands import member_card as mc
+        name = "超級長的名字二十個字以內的人一二三四" if big else "奶奶"
+        who = "Christopher Alexander" if big else "阿明"
+        lines = ["12 筆帳，應收 MYR 99,999,999.99、應付 TWD 9,999,999" if big else "3 筆帳，應收 MYR 1,600.00",
+                 f"全部分：算{name}", "別名：" + "、".join([f"{name[:6]}{j}" for j in "ABCDE"] if big else ["阿嬤"])]
+        pairs = [("改名字／別名", f"cmd={mc.RENAME}&m=12"),
+                 (mc._fit(f"全部分不算{name}（之後改由 11 人分）", "之後改由 11 人分"), f"cmd={mc.DEFAULT}&m=12&v=0"),
+                 (mc._fit(f"不再負責{name}", "不再負責"), f"cmd={mc.DROP}&m=12"), ("這個人建錯了", f"cmd={mc.VOID}&m=12")]
+        acts = [flex.postback_action(label, data, f"（{label}）") for label, data in pairs]
+        return flex.action_card(f"{name}（{who}負責）", lines, acts)
+    if kind == "unowned":              # 「沒有人負責」小卡（§5.7；第一期只有〔我來負責〕）
+        from app.commands import member_card as mc
+        names = list(BIG8.values())[:6] if big else ["奶奶"]
+        them = names[0] if len(names) == 1 else "他們"
+        acts = [flex.postback_action(label := mc._fit(f"我來負責{n}的帳", f"我來負責{n}"), f"cmd={mc.TAKE}&m={i}",
+                                     f"（{label}）") for i, n in enumerate(names, 1)]
+        return flex.action_card(f"{'、'.join(names)}目前沒有人負責。",
+                                [f"按下面的按鈕就由你負責（幫{them}處理帳款，不代表替{them}付錢）"], acts)
+    if kind == "members_family":       # 名單卡：負責人標示、每一列可以點、只在指定時才算的另一段（VM-05）
+        from app.commands import members as mm
+        k = 12 if big else 3
+        people = [{"name": (f"{n}（Christopher Alexander負責）" if i % 3 == 0 else n) if big
+                   else ("奶奶（阿明負責）" if i == 3 else n), "aliases": [f"{n[:6]}{j}" for j in "ABCDE"] if big else [],
+                   "active": i % 5 != 4, "data": f"cmd=vm_card&m={i}"}
+                  for i, n in enumerate((list(BIG8.values()) * 2)[:k] if big else ["Remus", "阿明", "奶奶"], 1)]
+        named = [{"name": "小宇（沒有人負責）", "aliases": [], "active": True, "data": "cmd=vm_card&m=20"}]
+        return flex.members_message(f"👥 成員（全部分 {k} 人／設定 {k} 人，名單已確認）", people, [mm.CARD_HINT_FLEX], "成員",
+                                    [flex.postback_action(mm.FAMILY_LABEL, mm.FAMILY_DATA, "（幫家人或朋友加入）")],
+                                    named=named, named_title=mm.NAMED_ONLY)
     if kind.startswith("start"):       # 開始使用卡（名單確認完成的那一刻）
         return flex.start_message("MYR", LIFF_URL if kind == "start_liff" or big else None)
 
@@ -775,7 +818,7 @@ def purge_preview(kind: str, big: bool = False):
     elif kind == "now":
         view = purge.now_view(gs, conf, 1_800_000_000)
     else:
-        view = purge.end_card(gs, conf, 1_800_000_000, 9999 if big else 42, 999 if big else 17, big)
+        view = purge.end_card(gs, conf, 1_800_000_000, 9999 if big else 42, 999 if big else 17, big, family=big)
     title, lines, actions, opts = view
     return setup.card(title, lines, actions, opts.get("accent", flex.DARK), opts.get("per_row", 2),
                       opts.get("primary", 0), opts.get("note"))

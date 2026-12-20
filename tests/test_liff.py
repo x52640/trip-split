@@ -103,16 +103,22 @@ def test_format_collapses_description_spaces():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="沒有 node")
 def test_js_builder_matches_python():
+    """網頁一律送名字（virtual-members §5.5）：JS 只比有寫名字的例子；「分：全部」只剩 Python 這邊認（手打）。"""
+    named = [(e, t) for e, t in CASES if e.splitters]
+    assert len(named) == 2
     js_cases = [{"description": e.description, "amount": e.amount, "currency": e.currency, "payer": e.payer,
-                 "splitters": list(e.splitters) if e.splitters else None, "date": e.date} for e, _ in CASES]
+                 "splitters": list(e.splitters), "date": e.date} for e, _ in named]
     script = ("const {buildMessage} = require(process.argv[1]);"
               "const cases = JSON.parse(process.argv[2]);"
               "console.log(JSON.stringify(cases.map(buildMessage)));")
     out = subprocess.run(["node", "-e", script, str(JS), json.dumps(js_cases, ensure_ascii=False)],
                          capture_output=True, text=True, check=True).stdout
-    assert json.loads(out) == [t for _, t in CASES]
+    assert json.loads(out) == [t for _, t in named]
+    none = subprocess.run(["node", "-e", "require(process.argv[1]).buildMessage({payer:'Remus',amount:'1',"
+                           "currency:'MYR',date:'2026-12-08',splitters:null})", str(JS)], capture_output=True)
+    assert none.returncode != 0                                    # 沒給名字不會變成「全部」
     bad = subprocess.run(["node", "-e", "require(process.argv[1]).buildMessage({payer:'A｜B',amount:'1',"
-                          "currency:'MYR',date:'2026-12-08',splitters:null})", str(JS)], capture_output=True)
+                          "currency:'MYR',date:'2026-12-08',splitters:['Remus']})", str(JS)], capture_output=True)
     assert bad.returncode != 0
 
 
@@ -429,15 +435,18 @@ def test_edit_parse_strict():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="沒有 node")
 def test_js_edit_builder_matches_python():
+    # 網頁不送「分：全部」（virtual-members §5.5）：只比有寫名字的與「分：不變」
+    cases = [(e, t) for e, t in EDIT_CASES if e.entry.splitters or e.keep_split]
+    assert len(cases) == 2
     js_cases = [{"seq": e.seq, "keepSplit": e.keep_split, "description": e.entry.description,
                  "amount": e.entry.amount, "currency": e.entry.currency, "payer": e.entry.payer,
                  "splitters": list(e.entry.splitters) if e.entry.splitters else None, "date": e.entry.date}
-                for e, _ in EDIT_CASES]
+                for e, _ in cases]
     script = ("const {buildEdit} = require(process.argv[1]);"
               "console.log(JSON.stringify(JSON.parse(process.argv[2]).map(buildEdit)));")
     out = subprocess.run(["node", "-e", script, str(JS), json.dumps(js_cases, ensure_ascii=False)],
                          capture_output=True, text=True, check=True).stdout
-    assert json.loads(out) == [t for _, t in EDIT_CASES]
+    assert json.loads(out) == [t for _, t in cases]
 
 
 def _footer_actions(msg):

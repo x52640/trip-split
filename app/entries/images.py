@@ -72,5 +72,21 @@ def select_images(conn, settings: Settings, ctx: Ctx, p: EntryPlan) -> list[Imag
     return [ImageRef(r["message_id"], r["path"], r["event_at"]) for r in reversed(rows)]
 
 
+def pinned_images(conn, ctx: Ctx, message_ids) -> list[ImageRef] | str:
+    """規則路徑出卡前選定、存在題目裡的圖片（virtual-members §5.4-F）：重跑只用這幾張，不再用時間窗找圖。
+    逐張做引用圖片的檢查；任何一張用不了 → 回那一張的說明（整筆不記：不改記另一張、也不少記一張）。"""
+    out = []
+    for mid in message_ids:
+        row = conn.execute("SELECT * FROM images WHERE message_id=? AND group_id=?", (mid, ctx.group_id)).fetchone()
+        if row is None:
+            return "找不到原本那張圖片，請重新傳圖"
+        if row["expense_id"] is not None:
+            return _owner_text(ledger.image_owner(conn, ctx.group_id, mid))
+        if row["purged_at"] is not None:
+            return "這張圖已過暫存時間被清除，請重新傳圖"
+        out.append(ImageRef(row["message_id"], row["path"], row["event_at"]))
+    return out
+
+
 def image_paths(images: list[ImageRef]) -> list[Path]:
     return [Path(i.path) for i in images]

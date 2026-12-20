@@ -207,7 +207,7 @@ def test_register_equal_count_auto_confirms(bot):
 
 def test_register_fewer_no_shrink_button(bot):
     bot.send("我是 Remus", user="Uuser1")
-    join = [("🙋 我要加入記帳", "cmd=join")]                         # 只給加入按鈕（給還沒加入的人按）
+    join = [("🙋 我要加入記帳", "cmd=join"), ("👪 幫家人或朋友加入", "cmd=family_add")]   # 只給加入按鈕（＋VM-04 的〔👪 幫家人或朋友加入〕）
     assert actions(last_msg(bot)) == join
     out = bot.send("我是 阿明", user="Uming")
     assert "目前 2／4 人" in out and "還有 2 人沒加入" in out
@@ -335,21 +335,23 @@ def test_add_guide_fixed_words(ready, fake_extractor, word):
     assert texts(msg)[0] == "👥 加新朋友（3 步）"
     assert "〔🙋 我要加入記帳〕" in body and "人數改成 N 並確認名單" in body and "改 #N 分 全部 平分" in body
     assert "@我 我是 暱稱" in body                                   # 打字退路只在小字
-    assert actions(msg) == [("🙋 我要加入記帳", "cmd=join")]        # 已確認、人數相符：只有加入按鈕
+    assert actions(msg) == [("🙋 我要加入記帳", "cmd=join"), ("👪 幫家人或朋友加入", "cmd=family_add")]   # 已確認、人數相符：加入＋幫家人朋友加入
     assert fake_extractor.text_calls == []
 
 
 def test_add_guide_has_button_when_needed(ready):
     ready.send("我是 Amy", user="Unew")
     ready.send("加人", user="Ustranger")                             # 沒登記也能看
-    assert actions(last_msg(ready)) == [("🙋 我要加入記帳", "cmd=join"), ("人數改成 5 並確認名單", "cmd=roster_fix&n=5")]
+    assert actions(last_msg(ready)) == [("🙋 我要加入記帳", "cmd=join"), ("👪 幫家人或朋友加入", "cmd=family_add"),
+                                       ("人數改成 5 並確認名單", "cmd=roster_fix&n=5")]
 
 
 def test_add_guide_fewer_offers_shrink(bot):
     for uid, name in (("Uuser1", "Remus"), ("Uming", "阿明"), ("Uwang", "小王")):
         bot.send(f"我是 {name}", user=uid)
     bot.send("加人", user="Uuser1")
-    assert actions(last_msg(bot)) == [("🙋 我要加入記帳", "cmd=join"), ("不等了，就這 3 人", "cmd=roster_fix&n=3")]
+    assert actions(last_msg(bot)) == [("🙋 我要加入記帳", "cmd=join"), ("👪 幫家人或朋友加入", "cmd=family_add"),
+                                     ("不等了，就這 3 人", "cmd=roster_fix&n=3")]
 
 
 def test_add_guide_from_llm(ready, fake_extractor):

@@ -23,6 +23,7 @@
   .members { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .chk { display: flex; align-items: center; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
   .chk input { width: 20px; height: 20px; accent-color: var(--green); }
+  .chk small { display: block; font-size: 12px; line-height: 1.3; color: var(--grey); }
   .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
   .head label.field { margin: 0; }
   button { font: inherit; border: 0; border-radius: 8px; padding: 10px 14px; cursor: pointer; }
@@ -67,7 +68,10 @@
     <div class="card" id="splitCard">
       <div class="head">
         <label class="field">誰要分</label>
-        <button type="button" id="toggleAll" class="link">全選</button>
+        <span>
+          <button type="button" id="pickUsual" class="link" hidden></button>
+          <button type="button" id="toggleAll" class="link">全選</button>
+        </span>
       </div>
       <div id="members" class="members"></div>
       <p class="hint" id="splitHint"></p>

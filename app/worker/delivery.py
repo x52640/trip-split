@@ -6,7 +6,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
-from .. import clarify, commands, learn, ledger
+from .. import clarify, commands, inline_add, learn, ledger
 from ..context import Reply
 from ..db import utc_iso
 from ..format import pack
@@ -15,9 +15,13 @@ from .events import card_messages, entry_seqs
 log = logging.getLogger(__package__)       # 與拆檔前同名（app.worker）
 
 
+# 送出前補旅程記號的按鈕（router.TRIP_POSTBACKS 裡 seq 系列以外的）
+TRIP_PREFIXES = ("cmd=roster_fix&", "cmd=fx_set&", "cmd=vm_alias&", "cmd=vm_take&", "cmd=vm_drop&", "cmd=vm_default&",
+                 "cmd=vm_back&", "cmd=vm_void&", "cmd=vm_readd_go&", "cmd=vm_readd_no&")
+
+
 def stamp_trip(messages: list, settings) -> list:
-    """送出前把旅程記號補到「會改這一趟資料」的按鈕（router.TRIP_POSTBACKS 裡 seq 系列以外的：roster_fix、
-    fx_set）。按鈕由很多地方產生（卡片、quick reply、純文字退路），集中在這裡補，不用每個產生點各自帶。
+    """送出前把旅程記號補到「會改這一趟資料」的按鈕（router.TRIP_POSTBACKS 裡 seq 系列以外的：TRIP_PREFIXES）。按鈕由很多地方產生（卡片、quick reply、純文字退路），集中在這裡補，不用每個產生點各自帶。
     已帶 tr 的不動；legacy 群組（trip_ref_of → None）不補，維持舊格式。"""
     from .. import group_conf
     tr = group_conf.trip_ref_of(settings)
@@ -29,7 +33,7 @@ def stamp_trip(messages: list, settings) -> list:
             data = node.get("data")
             out = {k: fix(v) for k, v in node.items()}
             if node.get("type") == "postback" and isinstance(data, str) and "&tr=" not in data \
-                    and data.startswith(("cmd=roster_fix&", "cmd=fx_set&")):
+                    and data.startswith(TRIP_PREFIXES):
                 out["data"] = f"{data}&tr={tr}"
             return out
         if isinstance(node, list):
@@ -49,6 +53,8 @@ class DeliveryMixin:
     async def _deliver(self, job, payload: dict, reply: Reply) -> None:
         """事件已在交易內結束後才回覆；reply_status 另記。"""
         eid = job["webhook_event_id"]
+        if (rr := inline_add.RULE_RESUME.get()) is not None:      # 規則路徑第二段：照三種結果組回覆
+            reply = await asyncio.to_thread(inline_add.settle, self.db, self.settings, reply, rr)
         token = payload.get("replyToken")
         remaining = self._remaining(job)
         if not token or remaining <= 0 or not (reply.texts or reply.messages):   # 沒內容：不回覆

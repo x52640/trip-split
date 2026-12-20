@@ -40,7 +40,9 @@ Receipts:
   item lines) line_items must be []. Never invent rows; copy only what is printed.
 
 Split:
-- Members are given as {key, name}. Refer to people ONLY by their key. Never invent keys.
+- Members are given as {key, name}. Refer to people ONLY by their key. Never invent keys. A member may also have
+  cared_by (the key of the member who handles money for them; only a hint) or in_all false (not part of
+  「全部／大家」: never list them unless the user's text names them).
 - payer / participants / exclude: fill only what the user's text clearly says; otherwise payer null,
   participants null, exclude []. Do not compute any amounts per person. custom must be null.
 - Fields listed under "fixed" were already decided by the program; do not contradict them.

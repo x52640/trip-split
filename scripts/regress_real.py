@@ -70,16 +70,22 @@ SEED_ORDER = list(MEMBERS)               # 登記順序（member_id 由小到大
 DEFAULT_ROSTER = ["Remus", "帥哥馬克"]
 ROSTERS = {"eight": SEED_ORDER[:8], "twelve": SEED_ORDER[:12]}   # 具名的 roster（eight 維持原本 8 人，舊 fixture 不變）
 KINDS = {"expense", "expense_preview", "repay", "command", "command_card", "query", "settle", "chat",
-         "clarify", "unclear", "error", "ignored", "other"}
+         "clarify", "unclear", "error", "ignored", "other", "new_person"}
 CASE_KEYS = {"id", "text", "sender", "quoted", "expect", "note", "mentions", "to_bot", "seed", "skip", "roster",
              "category"}
 EXPECT_KEYS = {"kind", "amount", "currency", "payer", "participants", "description_contains", "count",
                "payee", "committed", "command", "error", "choice", "view", "intent", "shares", "items", "date",
-               "args", "reply", "option_amounts", "option_members", "option_any", "option_full"}
+               "args", "lines", "reply", "option_amounts", "option_members", "option_any", "option_full", "option_distinct",
+               "new_people"}
+# expect.new_people（記帳當下的新增卡，virtual-members §5.4-A）：每位 {name: 正規式（整個名字）, label: 正規式或 null,
+# roles: 這個人在輸出裡的角色（不多不少）, maybe: 成員名字（至少包含這些）}；人數不多不少
+NEW_PERSON_KEYS = {"name", "label", "roles", "maybe"}
+ROLES = {"payer", "payee", "share", "exclude"}
 ITEM_KEYS = {"amount", "currency", "payer", "participants", "shares", "description_contains", "date"}
 TZ = "Asia/Kuala_Lumpur"                 # 群組時區（make_settings 的 tz_display）；expect.date 的「今天」照這個算
 DATE_RE = re.compile(r"today(-\d{1,2})?|\d{4}-\d{2}-\d{2}")
-SEED_KEYS = {"unregistered", "no_alias", "roster_confirmed"}
+SEED_KEYS = {"unregistered", "no_alias", "roster_confirmed", "cared"}
+CARED_KEYS = {"name", "by", "in_all"}    # seed.cared：由真人代加入的成員（沒有 LINE 帳號）；by＝負責人，in_all＝算不算進「全部分」
 
 
 def roster_of(case: dict) -> list[str]:
@@ -146,6 +152,31 @@ def _check_fields(exp: dict, where: str, names) -> list[str]:
     return err
 
 
+def _check_cared(cared, registered: set, no_alias: set) -> list[str]:
+    """seed.cared：[{"name": 名字, "by": 負責人（會登記的 roster 成員）, "in_all": true/false（可省略，預設 true）}]。"""
+    if not (isinstance(cared, list) and all(isinstance(c, dict) and not set(c) - CARED_KEYS for c in cared)):
+        return [f"seed.cared 要是物件清單，欄位只能有 {sorted(CARED_KEYS)}"]
+    err = []
+    from app.commands.members import _bad_nickname   # 名字規則、撞名都照正式功能（暱稱規則＋nickname_norm 比對）
+    from app.text_parser import norm_name, normalize
+    # 撞名只看這一題實際會登記的人；no_alias 的人沒有別名
+    taken = {norm_name(n) for r in registered for n in (MEMBERS[r].name, None if r in no_alias else MEMBERS[r].alias)
+             if n}
+    seen: set = set()
+    for c in cared:
+        name = c.get("name")
+        if (not isinstance(name, str) or normalize(name) != name or _bad_nickname(name)
+                or norm_name(name) in taken | seen):
+            err.append(f"seed.cared 的 name 要是合規則、沒人用的名字：{name!r}")
+            continue
+        seen.add(norm_name(name))
+        if not isinstance(c.get("by"), str) or c["by"] not in registered:
+            err.append(f"seed.cared 的 by 要是會登記的 roster 成員：{c.get('by')!r}")
+        if not isinstance(c.get("in_all", True), bool):
+            err.append("seed.cared 的 in_all 要是 true/false")
+    return err
+
+
 def validate_case(c: dict) -> list[str]:
     err: list[str] = []
     if not isinstance(c, dict):
@@ -189,6 +220,13 @@ def validate_case(c: dict) -> list[str]:
                 err.append(f"seed.{k} 要是成員名字清單")
         if not isinstance(seed.get("roster_confirmed", True), bool):
             err.append("seed.roster_confirmed 要是 true/false")
+        cared = seed.get("cared", [])
+        listed = lambda k: {m for m in seed.get(k, []) if isinstance(m, str)} if isinstance(seed.get(k, []), list) \
+            else set()                                                              # noqa: E731
+        bad = _check_cared(cared, {n for n in names if n in MEMBERS} - listed("unregistered"), listed("no_alias"))
+        err += bad
+        if not bad:                     # expect 的付款人／分攤者可以寫代加入的人（sender、mentions 只能是真人，上面已驗）
+            names = names | {c["name"] for c in cared}
     if "skip" in c and not (isinstance(c["skip"], str) and c["skip"].strip()):
         err.append("skip 要寫原因")
     exp = c.get("expect")
@@ -225,14 +263,45 @@ def _check_expect(exp: dict, names) -> list[str]:
                     err.append(f"expect.{k} 的 {pat} 不是正規式")
     if "option_amounts" in exp:  # 按鈕選項：每個選項至少一人份額剛好 N（{成員名字: 金額}，任一個）
         err += [x.replace(".shares", ".option_amounts") for x in _check_shares(exp["option_amounts"], "expect", names)]
-    if "option_full" in exp:  # 按鈕選項：至少一個選項的付款人＋每個人的份額完全相同（不多不少）
-        full = exp["option_full"]
-        if not (isinstance(full, dict) and set(full) == {"payer", "shares"} and full.get("payer") in names):
-            err.append("expect.option_full 要是 {payer: 成員名字, shares: {成員名字: 金額}}")
-        else:
-            err += [x.replace(".shares", ".option_full.shares") for x in _check_shares(full["shares"], "expect", names)]
+    if "option_full" in exp:  # 按鈕選項：至少一個選項的付款人＋每個人的份額完全相同（不多不少）；清單＝任一種都算
+        fulls = exp["option_full"] if isinstance(exp["option_full"], list) else [exp["option_full"]]
+        for full in fulls or [None]:
+            if not (isinstance(full, dict) and set(full) == {"payer", "shares"} and full.get("payer") in names):
+                err.append("expect.option_full 要是 {payer: 成員名字, shares: {成員名字: 金額}}（或這種的清單）")
+            else:
+                err += [x.replace(".shares", ".option_full.shares")
+                        for x in _check_shares(full["shares"], "expect", names)]
     if "option_any" in exp:  # 按鈕選項：至少一個選項同時符合這些份額（{成員名字: 金額}，全部）
         err += [x.replace(".shares", ".option_any") for x in _check_shares(exp["option_any"], "expect", names)]
+    if "lines" in exp and not (isinstance(exp["lines"], list) and exp["lines"]
+                               and all(isinstance(x, str) and x for x in exp["lines"])):
+        err.append("expect.lines 要是非空的字串清單（卡上的行，順序不拘、不多不少）")
+    if "new_people" in exp:
+        people = exp["new_people"]
+        if not (isinstance(people, list) and people and all(isinstance(p, dict) for p in people)):
+            err.append("expect.new_people 要是非空的物件清單")
+        else:
+            for n, p in enumerate(people):
+                where = f"expect.new_people[{n}]"
+                if extra := set(p) - NEW_PERSON_KEYS:
+                    err.append(f"{where} 不認得的欄位 {sorted(extra)}")
+                for k in ("name", "label"):
+                    if k not in p or (k == "label" and p[k] is None):
+                        continue
+                    try:
+                        ok = isinstance(p[k], str) and re.compile(p[k]) is not None
+                    except re.error:
+                        ok = False
+                    if not ok:
+                        err.append(f"{where}.{k} 要是正規式" + ("或 null" if k == "label" else ""))
+                if "name" not in p:
+                    err.append(f"{where} 要有 name")
+                if "roles" in p and not (isinstance(p["roles"], list) and set(p["roles"]) <= ROLES):
+                    err.append(f"{where}.roles 要是 {sorted(ROLES)} 的清單")
+                if "maybe" in p and not (isinstance(p["maybe"], list) and all(m in names for m in p["maybe"])):
+                    err.append(f"{where}.maybe 要是成員名字清單")
+    if "option_distinct" in exp and exp["option_distinct"] is not True:
+        err.append("expect.option_distinct 只能是 true（選項算出來的份額至少要有兩種不同的結果）")
     if "option_members" in exp and not (isinstance(exp["option_members"], list) and exp["option_members"]
                                         and all(m in names for m in exp["option_members"])):
         err.append("expect.option_members 要是 roster 成員名字清單（每個選項這些人都要分到錢）")
@@ -424,7 +493,10 @@ class Env:
         return json.loads(row["result_json"] or "{}") if row else {}
 
     async def seed(self, seed: dict) -> None:
-        """登記、別名、名單確認：一律走固定指令（不叫模型），結果不對就丟例外。"""
+        """登記、別名、名單確認：一律走固定指令（不叫模型），結果不對就丟例外。
+        seed.cared（由真人代加入的成員）在最後直接寫資料列；算進「全部分」的（in_all）也算進人數設定
+        （人數設定＋幾位，名單確認狀態不動）：已確認的名單仍然是「預設名單人數＝人數設定」，五人分的句子不會被
+        每筆上限擋；roster_confirmed: false 的題目照舊未確認。"""
         unreg = set(seed.get("unregistered", []))
         no_alias = set(seed.get("no_alias", []))
         saved, self.worker.extractor = self.worker.extractor, None
@@ -447,6 +519,19 @@ class Env:
                 # 人數＝設定時最後一位登記會自動確認名單（2026-12-16）；這題要的是「還沒確認」→ 撤銷
                 with self.db.write() as conn:
                     conn.execute("UPDATE groups SET roster_ready=0 WHERE group_id=?", (GROUP,))
+            if seed.get("cared"):
+                from app import group_conf, ledger, virtual
+                with self.db.write() as conn:
+                    for c in seed["cared"]:
+                        by = ledger.member_by_user(conn, GROUP, MEMBERS[c["by"]].user_id)
+                        virtual.insert(conn, GROUP, c["name"], caretaker_id=by["member_id"],
+                                       in_default=c.get("in_all", True))
+                    in_all = sum(1 for c in seed["cared"] if c.get("in_all", True))
+                    expected = group_conf.load(conn, GROUP, self.settings).expected_members + in_all
+                    if len(ledger.active_ids(conn, GROUP)) > group_conf.MAX_MEMBERS or expected > group_conf.MAX_MEMBERS:
+                        raise RuntimeError(f"seed 的名單超過 {group_conf.MAX_MEMBERS} 人")
+                    if in_all:
+                        group_conf.update(conn, GROUP, expected_members=expected)
         finally:
             self.worker.extractor = saved
 
@@ -466,8 +551,9 @@ def observe(db, eid: str, replies: list[dict]) -> dict:
                            "WHERE webhook_event_id=?", (eid,)).fetchone()
         names = {r["member_id"]: r["nickname"] or r["display_name"]
                  for r in conn.execute("SELECT member_id, nickname, display_name FROM members")}
+        # expect 的 participants "all"、選項沒寫誰分時的預設 ＝ 預設名單（算進「全部分」的人），不是所有啟用成員
         active = sorted(names[r["member_id"]] for r in conn.execute(
-            "SELECT member_id FROM members WHERE registered=1 AND active=1"))
+            "SELECT member_id FROM members WHERE registered=1 AND active=1 AND in_default=1 AND kind<>'void'"))
         rows = conn.execute("SELECT * FROM expenses WHERE source_event_id=? AND status='active' "
                             "ORDER BY source_item_index", (eid,)).fetchall()
         entries = []
@@ -538,6 +624,12 @@ def classify(obs: dict) -> dict:
         if choice:
             out["items"] = preview_items(choice["payload"], names)
         return out
+    if ck == "vm_new":                  # 記帳當下的新增卡（名單上沒有的人）：每位的名字、label、maybe、角色
+        return {**act, "kind": "new_person", "choice": ck,
+                "people": new_people_of((choice or {}).get("payload") or {}, names)}
+    if ck == "vm_add":                  # 幫家人或朋友加入的新增卡（加成員）：lines＝要加的名字
+        names = (choice or {}).get("payload", {}).get("names") or res.get("names") or []
+        return {**act, "kind": "command", "command": "add_virtual", "choice": ck, "lines": [str(n) for n in names]}
     if ck == "command":
         cmds, lines = [], []
         if choice:
@@ -577,6 +669,60 @@ def classify(obs: dict) -> dict:
     if not res and not obs.get("replies"):
         return {**act, "kind": "ignored"}
     return {**act, "kind": "other", "intent": it, "result": res}
+
+
+def new_people_of(payload: dict, names: dict) -> list[dict]:
+    """新增卡題目存的完整輸出 → [{name, label, maybe: [成員名字], roles: [角色]}]（照模型定義的順序）。"""
+    out_ = payload.get("output") or {}
+    roles: dict[str, set] = {}
+
+    def mark(keys, role):
+        for k in keys or []:
+            if isinstance(k, str):
+                roles.setdefault(k, set()).add(role)
+
+    def walk(d: dict, repay: bool) -> None:
+        mark([d.get("payer")], "payer")
+        mark(d.get("participants"), "payee" if repay else "share")
+        mark(d.get("exclude"), "exclude")
+        for p in d.get("portions") or []:
+            mark(p.get("members"), "share")
+        mark((d.get("rest") or {}).get("members"), "share")
+    walk(out_, out_.get("intent") == "repay")
+    for it in out_.get("items") or []:
+        walk(it, False)
+    for o in out_.get("options") or []:
+        r = (o or {}).get("resolved") or {}
+        walk(r, r.get("intent") == "repay")
+    people = []
+    for p in payload.get("people") or []:
+        maybe = [names.get(int(k[1:])) for k in p.get("maybe") or [] if str(k)[1:].isdigit()]
+        people.append({"name": p.get("name"), "label": p.get("label"), "maybe": [m for m in maybe if m],
+                       "roles": sorted(roles.get(p.get("key"), set()))})
+    return people
+
+
+def _people_problems(want: list[dict], got: list[dict]) -> list[str]:
+    """新的人：人數不多不少；每位預期配一位實際的（name 整個符合）、label／roles／maybe 照有寫的比。"""
+    if len(got) != len(want):
+        return [f"新的人 {len(got)} 位（{'、'.join(str(g.get('name')) for g in got) or '無'}）≠ {len(want)} 位"]
+    bad, left = [], list(got)
+    for w in want:
+        hit = next((g for g in left if isinstance(g.get("name"), str) and re.fullmatch(w["name"], g["name"])), None)
+        if hit is None:
+            bad.append(f"沒有名字符合 {w['name']} 的新的人")
+            continue
+        left.remove(hit)
+        if "label" in w:
+            if w["label"] is None and hit.get("label") is not None:
+                bad.append(f"{hit['name']} 的 label 應是 null，實際 {hit['label']}")
+            elif w["label"] is not None and not (isinstance(hit.get("label"), str) and re.search(w["label"], hit["label"])):
+                bad.append(f"{hit['name']} 的 label {hit.get('label')} 不符 {w['label']}")
+        if "roles" in w and sorted(set(w["roles"])) != hit["roles"]:
+            bad.append(f"{hit['name']} 的角色 {','.join(hit['roles']) or '無'} ≠ {','.join(sorted(set(w['roles'])))}")
+        if "maybe" in w and not set(w["maybe"]) <= set(hit.get("maybe") or []):
+            bad.append(f"{hit['name']} 的 maybe {','.join(hit.get('maybe') or []) or '無'} 沒有 {','.join(w['maybe'])}")
+    return bad
 
 
 _CARD_WORDS = {"我是": "register", "別名": "alias", "成員": "members", "結算": "settle", "還款": "repay",
@@ -747,8 +893,12 @@ def _compare_one(expect: dict, actual: dict, active: list[str] | None = None) ->
         lines = actual.get("lines") or []
         if not any(re.search(p, line) for p in _as_list(expect["args"]) for line in lines):
             bad.append(f"指令 {' ／ '.join(lines) or '（看不到確認卡）'} 不符 {' 或 '.join(_as_list(expect['args']))}")
-    if any(k in expect for k in ("option_amounts", "option_members", "option_any", "option_full")):
+    if "lines" in expect and sorted(actual.get("lines") or []) != sorted(expect["lines"]):   # 例：新增卡的名字，不多不少
+        bad.append(f"行 {' ／ '.join(actual.get('lines') or []) or '（沒有）'} ≠ {' ／ '.join(expect['lines'])}")
+    if any(k in expect for k in ("option_amounts", "option_members", "option_any", "option_full", "option_distinct")):
         bad += _option_problems(expect, actual)
+    if "new_people" in expect:
+        bad += _people_problems(expect["new_people"], actual.get("people") or [])
     if "reply" in expect:                   # 回覆全文（提問問的是什麼、按鈕文字）：任一個正規式對到就算
         text = actual.get("reply_all") or actual.get("reply") or ""
         if not any(re.search(p, text) for p in _as_list(expect["reply"])):
@@ -806,8 +956,9 @@ def _option_problems(expect: dict, actual: dict) -> list[str]:
     want_mem = expect.get("option_members") or []
     want_any = {k: _num(v) for k, v in (expect.get("option_any") or {}).items()}
     full = expect.get("option_full")
-    want_full = {k: _num(v) for k, v in full["shares"].items()} if full else {}
-    bad, found, found_full = [], False, False
+    fulls = (full if isinstance(full, list) else [full]) if full else []
+    want_fulls = [(f["payer"], {k: _num(v) for k, v in f["shares"].items()}) for f in fulls]
+    bad, found, found_full, outcomes = [], False, False, set()
     if all(_qty_reject(o) for o in options):
         return ["沒有算得出份額的按鈕選項（只有〔✏️ 不是〕）"]
     for n, opt in enumerate(options, 1):
@@ -820,15 +971,19 @@ def _option_problems(expect: dict, actual: dict) -> list[str]:
             bad.append(f"{tag}分不出來：{e}")
             continue
         got = _shares_text({k: str(v).removesuffix(".00") for k, v in shares.items()})
+        outcomes.add(frozenset((k, v) for k, v in shares.items() if v))
         if want_amt and not any(shares.get(k) == v for k, v in want_amt.items()):
             bad.append(f"{tag}{got}，沒有任何一人是 " + " 或 ".join(f"{k} {v}" for k, v in want_amt.items()))
         if missing := [m for m in want_mem if not shares.get(m)]:
             bad.append(f"{tag}{got}，{'、'.join(missing)} 沒分到")
         found = found or (bool(want_any) and all(shares.get(k) == v for k, v in want_any.items()))
-        if full and shares == want_full and _option_payer((opt or {}).get("resolved"), actual) == full["payer"]:
+        if (shares, _option_payer((opt or {}).get("resolved"), actual)) in [(w, p) for p, w in want_fulls]:
             found_full = True
-    if full and not found_full:
-        bad.append(f"沒有任何選項是 付款人 {full['payer']}、{_shares_text(full['shares'])}（全部份額完全相同）")
+    if fulls and not found_full:
+        bad.append("沒有任何選項是 " + " 或 ".join(f"付款人 {f['payer']}、{_shares_text(f['shares'])}" for f in fulls)
+                   + "（全部份額完全相同）")
+    if expect.get("option_distinct") and len(outcomes) < 2:     # 兩顆按鈕算出來一樣＝沒有真的給兩種算法
+        bad.append("選項算出來的份額都一樣（要有兩種不同的算法）")
     if want_any and not found:
         bad.append("沒有任何選項同時是 " + "、".join(f"{k} {v}" for k, v in want_any.items()))
     return bad
@@ -894,6 +1049,11 @@ def _describe(d: dict, expect: bool = False) -> str:
         parts.append(f"「{src['description']}」")
     if d.get("equiv"):
         parts.append(f"({d['equiv']})")
+    for p in (d.get("new_people") if expect else d.get("people")) or []:
+        bits = [str(p.get("name"))] + ([f"label={p['label']}"] if p.get("label") else []) \
+            + ([f"角色={','.join(p['roles'])}"] if p.get("roles") else []) \
+            + ([f"maybe={','.join(p['maybe'])}"] if p.get("maybe") else [])
+        parts.append("新的人[" + " ".join(bits) + "]")
     for k in ("committed", "command", "error", "choice", "view", "intent"):
         if d.get(k) not in (None, "") and not (k == "intent" and kind != "chat" and kind != "error"):
             v = d[k]
@@ -933,6 +1093,8 @@ def summary_of(actual: dict) -> dict:
         out["question"] = actual.get("reply", "")
     if actual.get("options"):
         out["options"] = actual["options"]
+    if actual.get("people"):
+        out["new_people"] = actual["people"]
     return out
 
 

@@ -22,6 +22,16 @@ STILL_DOWNLOADING = "圖片還在下載，請稍後再試"
 log = logging.getLogger(__package__)       # 與拆檔前同名（app.worker）
 
 
+def _no_resume(ctx: Ctx) -> Ctx:
+    import dataclasses
+    return dataclasses.replace(ctx, resume=None)
+
+
+def _done() -> Reply:
+    from .. import inline_add
+    return Reply([inline_add.DONE], {"choice": inline_add.GO_KIND, "error": "choice"})
+
+
 class ImageFlowMixin:
     async def _start_llm(self, job, payload: dict, ctx: Ctx, plan: EntryPlan) -> None:
         if self.extractor is None:
@@ -43,11 +53,49 @@ class ImageFlowMixin:
         # 背景執行，讓不需 LLM 的指令與圖片下載繼續被處理
         self._spawn(self._run_llm(job, payload, ctx, plan))
 
+    async def _unknown_wait(self, job, payload: dict, ctx: Ctx, wait) -> None:
+        """名單上沒有這個人、要用的圖還在下載（virtual-members §5.4-F）：在剩餘預算內等下載（同 _wait_images），
+        選到圖才出新增卡；選不出來 → 不出卡（有文字備援交給模型路徑，沒有回選圖訊息）。"""
+        try:
+            while True:
+                def select():
+                    with self.db.read() as conn:
+                        return entries.select_images(conn, self.settings, ctx, wait)
+                selected = await asyncio.to_thread(select)
+                if selected != PENDING:
+                    break
+                if _pkg.work_left(self.settings, ctx.deadline_at) <= DOWNLOAD_WAIT_RESERVE:
+                    selected = STILL_DOWNLOADING
+                    break
+                await asyncio.sleep(0.2)
+            if isinstance(selected, str) and selected != STILL_DOWNLOADING and wait.text_fallback is not None:
+                await self._start_intent(job, payload, ctx, wait.text_fallback)
+                return
+            if isinstance(selected, str):
+                reply = Reply([selected], {"error": "image_selection"})
+            else:
+                reply = await asyncio.to_thread(entries.member_choice, self.db, self.settings, ctx, wait.exc, wait.info,
+                                                [i.message_id for i in selected])
+            reply = await asyncio.to_thread(respond, self.db, self.settings, ctx, reply)
+        except JobClosed:
+            return
+        except BudgetExceeded:
+            await self._expire(job, payload)
+            return
+        except Exception:
+            log.exception("等圖片出新增卡失敗 event=%s", ctx.event_id)
+            await self._fail_open(job, payload, "internal_error", "處理失敗，請稍後再試")
+            return
+        await self._deliver(job, payload, reply)
+
     async def _run_llm(self, job, payload: dict, ctx: Ctx, plan: EntryPlan) -> None:
+        from ..context import ResumeGone
         reply: Reply | None = None
         try:
             try:
                 reply = await self._llm_entry(ctx, plan)
+            except ResumeGone:              # 規則路徑第二段：別的按鈕事件已經記好或關掉
+                reply = await asyncio.to_thread(respond, self.db, self.settings, _no_resume(ctx), _done())
             except BudgetExceeded:
                 pass
             except ExtractorError as exc:

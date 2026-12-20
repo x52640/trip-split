@@ -1,5 +1,6 @@
 """FastAPI 入口：POST /webhook；設定 LIFF 時另開 GET /liff/add(.js)、POST /liff/api/form（唯讀），
 以及同一個 LIFF app 子路徑的加入網頁 GET /liff/add/join、/liff/join.js、POST /liff/api/join，
+家人朋友網頁 GET /liff/add/family、/liff/family.js、POST /liff/api/family（VM-06），
 設定網頁 GET /liff/add/setup、/liff/setup.js、POST /liff/api/setup（都唯讀；2026-12-16）；
 設定網頁帳本（LIFF_LEDGER_ID）時另開 GET /liff/ledger(.js)、POST /liff/api/ledger、GET /liff/receipt/<簽章>（唯讀），
 最終報告 POST /liff/api/report-link、GET /liff/report/<簽章>（下載頁）與 /liff/report/<簽章>/html|xlsx（唯讀；report.py），
@@ -509,6 +510,56 @@ def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=
         out = await asyncio.to_thread(join_data, db, gid, user_id, line_name)
         if out is None:
             return err(403, "找不到你在這個群組裡：請在群組裡按〔🙋 我要加入記帳〕開啟")
+        if out["status"] == "joined":                # 「你已經加入了」的畫面多一顆〔👪 幫家人或朋友加入〕（VM-06）
+            out["family"] = liff.family_path(settings, gid)
+        return JSONResponse(out, headers=NO_STORE)
+
+    # ---- 家人朋友網頁（VM-06）：https://liff.line.me/{LIFF_ID}/family?t=…[&m=成員編號] → /liff/add/family ----
+
+    @app.get("/liff/add/family")
+    async def family_page() -> Response:
+        enabled()
+        html = (LIFF_STATIC / "family.html").read_text(encoding="utf-8").replace("{{LIFF_ID}}", settings.liff_id)
+        return Response(html, media_type="text/html; charset=utf-8", headers=NO_STORE)
+
+    @app.get("/liff/family.js")
+    async def family_js() -> Response:
+        enabled()
+        return Response((LIFF_STATIC / "family.js").read_text(encoding="utf-8"),
+                        media_type="text/javascript; charset=utf-8", headers=NO_STORE)
+
+    @app.post("/liff/api/family")
+    async def liff_family_api(request: Request) -> Response:
+        """唯讀：開頁的人加入了沒、新增要用的規則與已被用的名字、他能改的家人朋友（不含 userId）。
+        寫入一律走群組訊息「👪 代加入：…」「👪 修改家人朋友…」＋webhook。body 可多帶 m（直接打開那個人的設定）。"""
+        enabled()
+        parsed = await _token_body(request)
+        if isinstance(parsed[0], int):
+            return err(*parsed)
+        token, id_token = parsed
+        focus = None
+        try:
+            m = json.loads(await request.body()).get("m")
+            if m is not None:
+                if isinstance(m, bool) or not isinstance(m, (int, str)) or not str(m).isdigit() \
+                        or not 0 < int(m) < 10**9:
+                    raise ValueError
+                focus = int(m)
+        except (ValueError, AttributeError):
+            return err(400, "格式不對，請回群組重新開啟")
+        gid = liff.check_token(settings, token, purpose="family")
+        if gid is not None and not await asyncio.to_thread(group_conf.enabled_in, db, gid):
+            gid = None
+        if gid is None:
+            return err(403, "連結無效或已過期，請回群組按〔👪 幫家人或朋友加入〕重新開啟")
+        try:
+            user_id, _ = await liff.identity(verifier, id_token)
+        except Exception:
+            log.info("家人朋友網頁 ID token 驗證失敗")
+            return err(401, "LINE 登入驗證失敗，請關掉網頁重新開啟")
+        from .commands.liff_family import family_data
+        gs = await asyncio.to_thread(group_conf.for_group, db, settings, gid)
+        out = await asyncio.to_thread(family_data, db, gs, gid, user_id, focus)
         return JSONResponse(out, headers=NO_STORE)
 
     # ---- 設定網頁（2026-12-16）：https://liff.line.me/{LIFF_ID}/setup?t=… → /liff/add/setup（add.js 轉過來）----

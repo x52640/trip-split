@@ -178,13 +178,13 @@ def test_unknown_currency_buttons_and_typed(ready, fake_line, fake_extractor):
 
 def test_member_typo_buttons_rerun_command(ready, fake_line):
     out = ready.send("晚餐 120 阿名付 全部分")
-    assert out.startswith("👤 找不到成員「阿名」")
+    assert out.startswith("名單上沒有「阿名」")                  # VM-08：同一張新增卡，候選是〔是名單上的「阿明」〕
     bs = choice_buttons(fake_line)
-    assert "阿明" in bs and "取消" in bs and len(bs) <= 5
-    tap(ready, bs["阿明"])
+    assert "是名單上的「阿明」" in bs and "取消" in bs and len(bs) <= 5
+    tap(ready, bs["是名單上的「阿明」"])
     (e,) = expenses(ready)
     assert e["payer_member_id"] == ready.rows("SELECT member_id FROM members WHERE nickname='阿明'")[0][0]
-    assert tap(ready, bs["阿明"]) == "這題已經處理過了"
+    assert tap(ready, bs["是名單上的「阿明」"]) == "這題已經處理過了"
 
 
 def test_member_typo_typed_name(ready):
@@ -193,10 +193,12 @@ def test_member_typo_typed_name(ready):
     assert len(expenses(ready)) == 1
 
 
-def test_member_unknown_without_candidates_is_text(ready, fake_line):
+def test_member_unknown_without_candidates_gets_add_card(ready, fake_line):
+    """VM-08：零候選不再只回文字，出新增卡（〔一起分〕〔只付錢〕〔取消〕）。"""
     out = ready.send("晚餐 120 Zorro付 全部分")
-    assert out.startswith("找不到成員「Zorro」")
-    assert ready.rows("SELECT count(*) FROM pending_choices")[0][0] == 0
+    assert out.startswith("名單上沒有「Zorro」")
+    assert list(choice_buttons(fake_line)) == ["一起分（之後全部分也算Zorro）", "只付錢（之後指定Zorro才算）", "取消"]
+    assert ready.rows("SELECT count(*) FROM pending_choices WHERE kind='member' AND state='open'")[0][0] == 1
 
 
 # ---- 一般澄清 ----
@@ -411,7 +413,7 @@ def test_number_cells_fit_or_shrink():
     out = subprocess.run([sys.executable, "scripts/flex_preview.py", "--stress"], capture_output=True, text=True,
                          check=True)
     cases = json.loads(out.stdout)
-    assert len(cases) == 107                    # ＋到期刪除 4 張（settlement-report §5.3–§5.7）＋ 34（含還款卡 4 張、沒 LIFF 的記帳卡 1 張）＋ 自我介紹 2 張 ＋ 8 人版 10 張 ＋ 12 人版 16 張（2026-12-17；群組設定卡的大版本改成 12 人；人多精簡卡＋記帳卡部分人平分／全部不同） ＋ 每人表最壞 3 張 ＋ 驗算摘要／多筆記帳 2 張 ＋ 群組設定 13 張（多幣別：更多國家、結算幣別、其他幣別） ＋ 指定金額分攤 2 張 ＋ 網頁帳本 2 張 ＋ 新朋友入群 9 張 ＋ 加入卡 6 張＋開始使用 2 張 ＋ 擁有者後台 1 張（2026-12-16）＋ 說明「怎麼用」卡 1 張（有說明網頁時）
+    assert len(cases) == 112                    # ＋成員卡、沒有人負責小卡、有家人朋友的名單卡 3 張（VM-05）＋幫家人或朋友加入 2 張（VM-04：新增卡、加入後的回覆）＋到期刪除 4 張（settlement-report §5.3–§5.7）＋ 34（含還款卡 4 張、沒 LIFF 的記帳卡 1 張）＋ 自我介紹 2 張 ＋ 8 人版 10 張 ＋ 12 人版 16 張（2026-12-17；群組設定卡的大版本改成 12 人；人多精簡卡＋記帳卡部分人平分／全部不同） ＋ 每人表最壞 3 張 ＋ 驗算摘要／多筆記帳 2 張 ＋ 群組設定 13 張（多幣別：更多國家、結算幣別、其他幣別） ＋ 指定金額分攤 2 張 ＋ 網頁帳本 2 張 ＋ 新朋友入群 9 張 ＋ 加入卡 6 張＋開始使用 2 張 ＋ 擁有者後台 1 張（2026-12-16）＋ 說明「怎麼用」卡 1 張（有說明網頁時）
     wide = next(c["message"] for c in cases if c["name"] == "settle_detail_wide")
     wide_texts = [n["text"] for n in _walk(wide) if n.get("type") == "text"]
     assert "付" in wide_texts and "還" in wide_texts and "收" in wide_texts

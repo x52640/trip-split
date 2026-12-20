@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 
 from .. import currency as cur
-from .. import entries, fx_rates, ledger, liff
+from .. import entries, fx_rates, ledger, liff, virtual
 from ..config import Settings
 from ..group_conf import SETTLE_CURRENCIES, SETTLE_DEFAULT
 from ..context import Ctx, Reply
@@ -301,6 +301,7 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
     exps = ledger.settle_expenses(conn, ctx.group_id)
     derivs, pending, rates, base, note, short, missing = compute(conn, settings, ctx.group_id, exps, target, live)
     names = ledger.all_names(conn, ctx.group_id)
+    who = virtual.labels(conn, ctx.group_id)          # 轉帳行：「奶奶（阿明負責）→ 阿傑 300」（virtual-members §5.7）
     result = {"command": "settle_detail" if detail else "settle",
               "currency": base or "original", "pending": pending}
     if rates:
@@ -323,10 +324,10 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
             if settings.settle_flex else None
     else:
         reports = st.reports_of(derivs)
-        blocks = st.report_blocks(reports, pending, names, rates, st.pending_amounts(exps))
+        blocks = st.report_blocks(reports, pending, names, rates, st.pending_amounts(exps), who=who)
         has_balance = any(any(d.balances.values()) for d in derivs)
         msg = flex.settle_message(derivs, pending, names, rates, ledger_url=url, note=short, target=explicit,
-                                  group_size=size, report_url=report_url) \
+                                  group_size=size, report_url=report_url, who=who) \
             if settings.settle_flex and has_balance else None
     if note:
         blocks.insert(0, "⚠ " + note)
@@ -339,7 +340,9 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
     quick = flex.nav_quick() if detail else \
         flex.settle_quick(liff.form_url(settings, ctx.group_id), base is not None, base_currency(settings))
     from .. import purge
-    return purge.with_reminder(conn, settings, ctx.group_id, Reply(blocks, result, messages=messages, quick=quick))
+    from .member_card import with_unowned            # 有沒人負責的家人朋友 → 多一張「我來負責」小卡（§5.7）
+    return with_unowned(conn, settings, ctx, purge.with_reminder(
+        conn, settings, ctx.group_id, Reply(blocks, result, messages=messages, quick=quick)))
 
 
 MAX_MENTION_LINES = 6
@@ -348,24 +351,41 @@ _USER_ID = re.compile(r"U[0-9A-Za-z_]{1,64}")
 
 def transfer_mentions(conn, group_id: str, derivs, names: dict[int, str]) -> dict | None:
     """結算後的 textV2：「{m1} 要轉 MYR 1,557.00 給 {m2}」，每個 {mN} 是 mention（會通知對方）。
-    只 @ 目前啟用、有 LINE userId 的成員；其他人用名字。沒有轉帳 → None。"""
+    只 @ 目前啟用、有 LINE userId 的成員；其他人用名字。代加入的人寫「奶奶（{m2} 負責）」——這個人的錢找負責人
+    （virtual-members §5.7）；沒有人負責寫「奶奶（沒有人負責）」，不 @ 任何人。最多 MAX_MENTION_LINES 行，
+    超過補「還有 N 筆轉帳，涉及…，請看上面的結算卡」（涉及的人只寫名字、不 @）。沒有轉帳 → None。"""
     lines = [(d.currency, a, b, v) for d in derivs for a, b, v in d.transfers]
     if not lines:
         return None
-    rows = {r["member_id"]: r for r in conn.execute(
-        "SELECT member_id, line_user_id, active FROM members WHERE group_id=?", (group_id,))}
+    rows = {r["member_id"]: r for r in conn.execute("SELECT * FROM members WHERE group_id=?", (group_id,))}
     subs: dict[str, dict] = {}
+
+    def plain(mid: int) -> str:
+        return names.get(mid, "?").replace("{", "{{").replace("}", "}}")
+
+    def tag(mid: int) -> str | None:
+        r = rows.get(mid)
+        key = f"m{mid}"
+        if r is None or not r["active"] or not virtual.is_line(r) or not _USER_ID.fullmatch(r["line_user_id"] or ""):
+            return None
+        if key not in subs and len(subs) >= 20:
+            return None
+        subs[key] = {"type": "mention", "mentionee": {"type": "user", "userId": r["line_user_id"]}}
+        return "{" + key + "}"
 
     def who(mid: int) -> str:
         r = rows.get(mid)
-        if r is not None and r["active"] and _USER_ID.fullmatch(r["line_user_id"] or "") and len(subs) < 20:
-            key = f"m{mid}"
-            subs[key] = {"type": "mention", "mentionee": {"type": "user", "userId": r["line_user_id"]}}
-            return "{" + key + "}"
-        return names.get(mid, "?").replace("{", "{{").replace("}", "}}")
+        if r is not None and virtual.is_virtual(r) and r["registered"]:
+            c = rows.get(r["caretaker_id"]) if r["caretaker_id"] is not None else None
+            if c is not None and virtual.is_line(c) and c["registered"] and c["active"]:
+                return f"{plain(mid)}（{tag(c['member_id']) or plain(c['member_id'])} 負責）"
+            return f"{plain(mid)}（沒有人負責）"
+        return tag(mid) or plain(mid)
     out = [f"{who(a)} 要轉 {cur.format_money(c, v)} 給 {who(b)}" for c, a, b, v in lines[:MAX_MENTION_LINES]]
     if len(lines) > MAX_MENTION_LINES:
-        out.append(f"…還有 {len(lines) - MAX_MENTION_LINES} 筆，看上面的卡片")
+        rest = lines[MAX_MENTION_LINES:]
+        people = list(dict.fromkeys(m for _, a, b, _ in rest for m in (a, b)))
+        out.append(f"還有 {len(rest)} 筆轉帳，涉及{'、'.join(plain(m) for m in people)}，請看上面的結算卡")
     text = "\n".join(out)
     if not subs:
         return {"type": "text", "text": text.replace("{{", "{").replace("}}", "}")}

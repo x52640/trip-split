@@ -644,10 +644,28 @@ CREATE TABLE deleted_groups (
 """
 VACUUM_AT = 21          # 從這版以前升上來（含全新 DB）時，COMMIT 後 VACUUM 一次
 
+# v22（2026-12-19「幫家人或朋友加入」，virtual-members 規格 §5.2）：members 一次加好兩期要的五欄，全部 ADD COLUMN
+# （不重建表；既有列＝真人、算進全部分）。
+# - kind：line＝真人、virtual＝別人代加入（沒有 LINE 帳號）、void＝作廢列。「是不是真人」只看這一欄（app/virtual.py）。
+#   代加入的列 line_user_id 存合成值 virtual:<隨機碼>、作廢列 void:<隨機碼>（NOT NULL＋UNIQUE 照舊成立）；
+#   合成值不給使用者、模型、報告看。
+# - in_default：算不算進「全部分」。
+# - caretaker_id：負責人（只有 kind='virtual' 才有值；程式保證指向同群組有效的真人，外鍵只保證編號存在）。
+#   ADD COLUMN 帶 REFERENCES 時 SQLite 要求預設值是 NULL，所以這欄不給 DEFAULT。
+# - settle_joint：跟負責人一起結算（第二期才會是 1）。
+# - claim_info：本人接手當下的快照（JSON；第二期才寫）。NULL＝沒被接手過。
+SCHEMA_V22 = """
+ALTER TABLE members ADD COLUMN kind TEXT NOT NULL DEFAULT 'line' CHECK (kind IN ('line','virtual','void'));
+ALTER TABLE members ADD COLUMN in_default INTEGER NOT NULL DEFAULT 1 CHECK (in_default IN (0,1));
+ALTER TABLE members ADD COLUMN caretaker_id INTEGER REFERENCES members(member_id);
+ALTER TABLE members ADD COLUMN settle_joint INTEGER NOT NULL DEFAULT 0 CHECK (settle_joint IN (0,1));
+ALTER TABLE members ADD COLUMN claim_info TEXT
+"""
+
 # 第 N 個元素把 user_version 從 N 升到 N+1；只能往後加，不改舊的。字串＝SQL（以 ; 分句），函式＝收 conn 的轉換。
 MIGRATIONS: list = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
                     SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, schema_v14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17,
-                    SCHEMA_V18, schema_v19, SCHEMA_V20, SCHEMA_V21]
+                    SCHEMA_V18, schema_v19, SCHEMA_V20, SCHEMA_V21, SCHEMA_V22]
 
 
 class MigrationError(RuntimeError):

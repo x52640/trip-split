@@ -345,6 +345,64 @@ class Bot:
         if confirm:
             assert "名單已確認" in self.send("名單確認", user=ADMIN)
 
+    # ---- 代加入的成員（virtual-members）：直接寫資料列，不走任何使用者流程 ----
+
+    def member_id(self, name: str, group=GROUP) -> int:
+        return self.rows("SELECT member_id FROM members WHERE group_id=? AND nickname=? AND kind<>'void'",
+                         (group, name))[0][0]
+
+    def add_virtual(self, name: str, caretaker: str | None = None, in_default=True, active=True,
+                    group=GROUP) -> int:
+        """直接建一位代加入的成員（app.virtual.insert），回傳 member_id。caretaker：負責人的暱稱（要已登記）。
+        不撤銷／確認名單、不改人數設定——要驗「新增後名單與人數怎麼變」的測試不能用這個（等真正的代加入入口）。"""
+        from app import virtual
+        with self.db() as conn:
+            mid = virtual.insert(conn, group, name, caretaker_id=self.member_id(caretaker, group) if caretaker else None,
+                                 in_default=in_default, active=active)
+            conn.commit()
+        return mid
+
+    def add_family(self, *names: str, user="Uuser1", in_all=True, eid: str | None = None) -> str:
+        """走真正的代加入入口（virtual-members §5.3 入口一）：打「@我 加成員 名字…」→ 按新增卡上的
+        〔加入（之後全部分也算）〕或〔加入（只在指定時才算）〕（in_all=False）。回傳按下去之後的回覆文字。
+        卡沒出來（權限、名字、上限不過）→ AssertionError，訊息是那句回覆。"""
+        out = self.send("加成員 " + " ".join(names), user=user, **({"eid": eid} if eid else {}))
+        token = self.choice_token(user)
+        assert token is not None, out
+        return self.press(f"cmd=choice&id={token}&opt={'all' if in_all else 'named'}", user=user)
+
+    def choice_token(self, user="Uuser1", kind="vm_add") -> str | None:
+        """這個人最新一題還開著的題目編號（pending_choices.choice_id）。"""
+        rows = self.rows("SELECT choice_id FROM pending_choices WHERE group_id=? AND user_id=? AND kind=? "
+                         "AND state='open' ORDER BY created_at DESC, rowid DESC LIMIT 1", (GROUP, user, kind))
+        return rows[0][0] if rows else None
+
+    def press(self, data: str, user="Uuser1") -> str:
+        """按一顆 postback 按鈕，回傳回覆文字。"""
+        from tests.test_flex import postback_event
+        self.n += 1
+        post_events(self.client, [postback_event(f"P{self.n}", data, user=user)])
+        self.drain()
+        return self.line.texts()[-1] if self.line.replies else ""
+
+    def raw_member(self, group=GROUP, **cols) -> int:
+        """造異常資料用：照給的欄位直接 INSERT 一列 members，不經任何檢查（例：caretaker_id 指到別的群組、
+        指到代加入的人或作廢列；kind 與 userId 格式對不上）。沒給的必填欄位補最小值。"""
+        self.n += 1
+        row = {"group_id": group, "line_user_id": f"raw:{self.n}", "display_name": "", **cols}
+        with self.db() as conn:
+            mid = conn.execute(f"INSERT INTO members ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+                               tuple(row.values())).lastrowid
+            conn.commit()
+        return mid
+
+    def void_member(self, member_id: int) -> None:
+        """把一列改成作廢（app.virtual.void）。"""
+        from app import virtual
+        with self.db() as conn:
+            virtual.void(conn, member_id)
+            conn.commit()
+
 
 @pytest.fixture
 def bot(client, fake_line):

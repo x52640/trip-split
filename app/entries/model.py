@@ -30,6 +30,18 @@ class UnknownMember(EntryError):
 
 
 @dataclass
+class UnknownWait:
+    """規則路徑遇到名單上沒有的名字、要用的圖還在下載（virtual-members §5.4-F：選圖在出卡前）→ worker 在時限內
+    等下載（同 EntryPlan.pending），選到圖再出卡（asks.member_choice）。mode／quoted_id／count 給 select_images 用。"""
+    mode: str
+    quoted_id: str | None
+    count: int
+    exc: UnknownMember
+    info: dict
+    text_fallback: "IntentPlan | None" = None
+
+
+@dataclass
 class Ask:
     """需要使用者按按鈕決定的事（多筆清單、幣別…）。"""
     kind: str
@@ -56,7 +68,8 @@ class EntryPlan:
     payer_explicit: bool
     participant_ids: list[int]
     split_explicit: bool
-    roster_ids: list[int]
+    roster_ids: list[int]          # 啟用成員：模型回的 key 合不合法看這份（只付錢、只在指定時才算的人也是合法的）
+    default_ids: list[int]         # 預設名單：模型回「除了某人」時從這份扣（virtual-members §5.5）
     occurred_on: str
     date_explicit: bool
     user_text: str
@@ -95,3 +108,6 @@ class IntentPlan:
     user_text: str
     members: list[MemberRef]
     today: date
+    # 記帳當下剛加入（或按「是名單上的某某」換上去）的成員：視同句子裡有寫到（virtual-members §5.4-D 2；
+    # 用 label 加入的人名字不在原句，否則過不了多筆的「有被提到」護欄）
+    named: frozenset[int] = frozenset()

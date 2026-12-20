@@ -22,9 +22,9 @@
 from __future__ import annotations
 
 from .model import (DATE_PAST_DAYS, NO_SIGNAL, NOT_REGISTERED, PENDING, ROSTER_NOT_READY, Ask, EntryError,
-                    EntryPlan, ImageRef, IntentPlan, UnknownMember, _Abort)
-from .roster import Roster, aliases_of, llm_name, resolve_split, similar_members, who
-from .images import _owner_text, _pending_image_jobs, image_paths, select_images
+                    EntryPlan, ImageRef, IntentPlan, UnknownMember, UnknownWait, _Abort)
+from .roster import Roster, aliases_of, llm_name, member_refs, resolve_split, similar_members, who
+from .images import _owner_text, _pending_image_jobs, image_paths, pinned_images, select_images
 from .foreign import (SUPPORTED, Pick, _foreign_money, _short, foreign_card, foreign_label, foreign_targets,
                       pick_currency, unknown_choices)
 from .asks import _split_text, ask_reply, clarify_reply, currency_choice, foreign_choice, member_choice

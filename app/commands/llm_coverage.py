@@ -30,7 +30,10 @@ TYPED: dict[str, str] = {
     "結算幣別 日圓": "command:設定",       # 改結算幣別：模型帶到設定卡（〔💱 結算幣別〕按鈕）
     "別名 R": "command:別名",
     "我是 阿明": "command:我是",
+    "加成員 奶奶": "command:加成員",        # 有名字＝幫家人或朋友加入（只有「加成員」＝加人步驟卡，在 WORD_SETS）
     "成員": "command:成員",
+    "成員 奶奶": "command:成員",            # 帶名字＝那個人的成員卡（名字不在名單上 → 交給 LLM）
+    "成員改名 奶奶 阿嬤": "command:成員改名",  # 代加入的人改名字（負責人或管理員）
     "名單確認": "command:名單確認",
     "成員停用 阿明": "command:成員停用",
     "成員啟用 阿明": "command:成員啟用",
@@ -99,4 +102,17 @@ POSTBACKS: dict[str, str | None] = {
     "roster_fix": "command:名單確認",       # 人數改成 N 並確認名單（人數靠按鈕改；打字只有名單確認）
     "welcome": "command:我是",             # 歡迎卡：用 LINE 名稱登記
     "join": "command:加入",                # 加入卡〔🙋 我要加入記帳〕：用 LINE 名稱登記（「加入」叫出這張卡）
+    "family_add": "command:加成員",        # 〔👪 幫家人或朋友加入〕：回「請打：@我 加成員 名字」
+    "vm_alias": "command:別名",            # 〔就是上次那位，帶回別名：…〕：替剛加入的人設別名
+    "vm_card": "command:成員",             # 名單卡那一列／〔奶奶的設定〕：成員卡（＝成員 奶奶）
+    "vm_take": None,                       # 〔我來負責奶奶的帳〕：只有按鈕
+    "vm_drop": None,                       # 〔不再負責奶奶〕（含確認）：只有按鈕
+    "vm_default": None,                    # 成員卡〔全部分不算奶奶（之後改由 4 人分）〕：只有按鈕
+    "vm_back": None,                       # 〔把奶奶算回去〕：只有按鈕
+    "vm_void": None,                       # 〔這個人建錯了〕（含確認）：只有按鈕
+    "vm_rename": "command:成員改名",        # 〔改名字／別名〕：回打字格式
+    "vm_entries": "command:明細",          # 〔查看這幾筆〕：用到這個人的帳
+    "vm_readd": None,                      # 〔加回上次的 N 位家人朋友〕：列名字的卡，只有按鈕（加回不加模型指令）
+    "vm_readd_go": None,                   # 〔加回 小宇〕〔兩位都同行〕：只有按鈕
+    "vm_readd_no": None,                   # 〔這次都不同行（之後不再問）〕：只有按鈕
 }

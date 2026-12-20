@@ -8,7 +8,7 @@ from typing import Any
 from .models import ExtractionResult, ExtractorError, Receipt, TextIntent, TextItem
 from .schemas import RECEIPT_CURRENCY_ENUM, SETTLE_CURRENCY_ENUM
 from .schemas import (_DATE, _DATE_SCOPE, _TEXT_CAP, AMOUNT_RE, CATEGORIES, COMMAND_NAMES, CONFIDENCES, INTENTS,
-                      MAX_COMMANDS, MAX_LINE_ITEMS, MAX_OPTIONS, MAX_PORTIONS, MAX_TEXT_ITEMS, OPTIONAL_TEXT_KEYS,
+                      MAX_COMMANDS, MAX_LINE_ITEMS, MAX_NEW_PEOPLE, MAX_OPTIONS, MAX_PORTIONS, MAX_TEXT_ITEMS, OPTIONAL_TEXT_KEYS,
                       POSITIVE_AMOUNT_RE, QUERY_VIEWS, RECEIPT_SCHEMA, RESOLVED_INTENTS, RESOLVED_KEYS,
                       RESULT_SCHEMA, TEXT_SCHEMA, UNDERSTANDING_CAP, AMOUNT_TEXT_CAP)
 
@@ -195,8 +195,45 @@ def parse_text_intent(obj: Any) -> TextIntent:
         amount_text=_amount_text(obj.get("amount_text")) if obj["intent"] in ("expense", "repay") else None,
         rest_keys=_rest(obj.get("rest")) if obj["intent"] == "expense" else [],
         understanding=_understanding(obj.get("understanding")),
+        new_people=_new_people(obj.get("new_people")) if obj["intent"] in ("expense", "repay", "unclear") else [],
+        include_keys=_also(obj.get("_also")) if obj["intent"] == "expense" else [],
         raw=obj,
     )
+
+
+ALSO = "_also"          # 意圖物件裡「這筆也算她」的欄位名（只給程式用；模型輸出的由 drop_internal 丟掉）
+
+
+def drop_internal(obj: Any) -> Any:
+    """模型輸出：拿掉只給程式用的欄位（頂層與每一筆的 "_also"），模型寫了也不算。"""
+    if not isinstance(obj, dict):
+        return obj
+    out = {k: v for k, v in obj.items() if k != ALSO}
+    if isinstance(out.get("items"), list):
+        out["items"] = [{k: v for k, v in it.items() if k != ALSO} if isinstance(it, dict) else it
+                        for it in out["items"]]
+    return out
+
+
+def _also(v: Any) -> list[str]:
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def _new_people(v: Any) -> list[dict]:
+    """名單上沒有的人（§5.4-A）：格式整理（不合格式的那一位直接丟掉；語意檢查在 app/inline_add.py）。"""
+    if not isinstance(v, list):
+        return []
+    out = []
+    for p in v[:MAX_NEW_PEOPLE + 1]:          # 多一個：超過上限時語意檢查看得到、整份當沒給
+        if not isinstance(p, dict) or not isinstance(p.get("key"), str) or not isinstance(p.get("name"), str):
+            out.append({"key": None, "name": "", "label": None, "maybe": []})   # 壞掉的一位：讓語意檢查整份不收
+            continue
+        label = p.get("label")
+        out.append({"key": p["key"].strip(), "name": " ".join(p["name"].split())[:_TEXT_CAP],
+                    "label": " ".join(label.split())[:_TEXT_CAP] or None if isinstance(label, str) else None,
+                    "maybe": [k for k in p.get("maybe") or [] if isinstance(k, str)]
+                    if isinstance(p.get("maybe"), list) else []})
+    return out
 
 
 def _amount_text(v: Any) -> str | None:
@@ -371,5 +408,6 @@ def _text_items(v: Any) -> list[TextItem]:
         out.append(TextItem(description=_opt_text(it.get("description"), "items.description"), amount=amount,
                             payer_key=payer, participant_keys=None if parts is None else _keys(parts, "participants"),
                             exclude_keys=_keys(it.get("exclude") or [], "exclude"),
-                            amount_text=_amount_text(it.get("amount_text"))))
+                            amount_text=_amount_text(it.get("amount_text")),
+                            include_keys=_also(it.get(ALSO))))
     return out

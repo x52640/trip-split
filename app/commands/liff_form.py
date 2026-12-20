@@ -47,13 +47,14 @@ def liff_entry(db: Database, settings: Settings, ctx: Ctx, raw: str) -> Reply:
         if e.splitters is None:
             if not roster.ready:
                 raise entries.EntryError(entries.ROSTER_NOT_READY)
-            ids = [r["member_id"] for r in roster.active]
+            ids = [r["member_id"] for r in roster.default]      # 「分：全部」＝預設名單
         else:
             ids = [member(n) for n in e.splitters]
             if len(set(ids)) != len(ids):
                 raise entries.EntryError("分攤者重複，請重新填表")
-        if not 1 <= len(ids) <= settings.max_split:
-            raise entries.EntryError(f"每筆限 1–{settings.max_split} 人平分")
+        max_split = roster.max_split(settings)
+        if not 1 <= len(ids) <= max_split:
+            raise entries.EntryError(f"每筆限 1–{max_split} 人平分")
         if not is_supported(e.currency):               # 支援清單（多幣別 §5.8）
             raise entries.EntryError(f"不支援的幣別 {e.currency}，請重新填表")
         try:
@@ -104,6 +105,7 @@ def _apply_edit(conn, settings: Settings, ctx: Ctx, e: liff.EditEntry) -> Reply:
         return _liff_error(settings, ctx, text, "liff_edit", seq)
 
     roster = entries.Roster(conn, ctx.group_id)
+    max_split = roster.max_split(settings)
     by_label = {ledger.label(r): r for r in roster.active}
     current_payer = ledger.all_names(conn, ctx.group_id).get(exp["payer_member_id"])
     current_ids = sorted(r["member_id"] for r in conn.execute(
@@ -141,7 +143,7 @@ def _apply_edit(conn, settings: Settings, ctx: Ctx, e: liff.EditEntry) -> Reply:
         if f.splitters is None:
             if not roster.ready:
                 return bad(entries.ROSTER_NOT_READY)
-            ids = [r["member_id"] for r in roster.active]
+            ids = [r["member_id"] for r in roster.default]      # 「分：全部」＝預設名單
         else:
             ids = []
             for name in f.splitters:
@@ -152,8 +154,8 @@ def _apply_edit(conn, settings: Settings, ctx: Ctx, e: liff.EditEntry) -> Reply:
             if len(set(ids)) != len(ids):
                 return bad("分攤者重複，請重新填表")
         if sorted(ids) != current_ids:
-            if not 1 <= len(ids) <= settings.max_split:
-                return bad(f"每筆限 1–{settings.max_split} 人平分")
+            if not 1 <= len(ids) <= max_split:
+                return bad(f"每筆限 1–{max_split} 人平分")
             participants = ids
     if not changes and participants is None:
         return entry_card(conn, settings, ctx, Reply([f"#{seq} 沒有變更"], {"command": "liff_edit", "seq_no": seq,
@@ -161,7 +163,7 @@ def _apply_edit(conn, settings: Settings, ctx: Ctx, e: liff.EditEntry) -> Reply:
                           seq, ("沒有變更", "#8C8C8C"))
     try:
         ledger.update_expense(conn, ctx.group_id, ctx.event_id, ctx.user_id, exp, changes, participants,
-                              max_split=settings.max_split, max_amount_minor=settings.max_amount_minor)
+                              max_split=max_split, max_amount_minor=settings.max_amount_minor)
     except ledger.LedgerError as exc:
         return bad(str(exc))
     fields = [k for k in ("amount_minor", "currency", "occurred_on", "description", "payer_member_id")

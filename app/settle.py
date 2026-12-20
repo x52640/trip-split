@@ -343,8 +343,11 @@ def format_reports(reports: list[Report], pending: int, names: dict[int, str],
 
 
 def report_blocks(reports: list[Report], pending: int, names: dict[int, str],
-                  rate=None, pending_by_currency: dict[str, int] | None = None) -> list[str]:
-    """文字結算：每個幣別一個 block（format.pack 再裝進訊息，單一 block 太長會按行切）。"""
+                  rate=None, pending_by_currency: dict[str, int] | None = None,
+                  who: dict[int, str] | None = None) -> list[str]:
+    """文字結算：每個幣別一個 block（format.pack 再裝進訊息，單一 block 太長會按行切）。
+    who：轉帳行專用的名字（代加入的人寫「奶奶（阿明負責）」，virtual-members §5.7）；None＝names。"""
+    who = who or names
     if all(not any(r.balances.values()) for r in reports):
         if reports and reports[0].offset:
             blocks = ["\n".join([f"💰 {offset_text(reports[0].currency)}"] + rate_lines(rate))]
@@ -368,7 +371,7 @@ def report_blocks(reports: list[Report], pending: int, names: dict[int, str],
             if r.balances[m]:
                 lines.append(f"{names.get(m, f'成員{m}')} {signed(r.balances[m], r.currency)}")
         for d, c, amt in r.transfers:
-            lines.append(f"👉 {names.get(d, f'成員{d}')} → {names.get(c, f'成員{c}')} {amount(r.currency, amt)}")
+            lines.append(f"👉 {who.get(d, f'成員{d}')} → {who.get(c, f'成員{c}')} {amount(r.currency, amt)}")
         blocks.append("\n".join(lines))
     if pending:
         blocks.append(_pending_note(pending, pending_by_currency))

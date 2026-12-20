@@ -16,7 +16,7 @@ from .repayment import REPAY_ARGS
 from .aliases import MAX_ALIASES, _ALIAS_CHANGE_WORDS, _alias_args, _bad_alias
 
 # 參數裡又出現另一個指令字（「我是 Remus, 別名 R」）＝一句話講好幾件事
-_OTHER_CMD = re.compile(r"別名|暱稱|我是|明細|結算|匯率|還款|名單確認|成員停用|成員啟用")
+_OTHER_CMD = re.compile(r"別名|暱稱|我是|明細|結算|匯率|還款|名單確認|成員停用|成員啟用|加成員|成員改名")
 _CJK = re.compile(r"[\u3400-\u9fff]")
 _ALIAS_NL = re.compile(r"哪些|什麼|甚麼|啥|嗎|呢|幾個|[?？]")
 # 名字的「口語型」錯誤：空白／分隔標點／問號、太長、保留字（「我」「大家」）；數字、# @ 算打錯格式（照舊教格式）
@@ -41,6 +41,11 @@ def defers(db: Database, ctx: Ctx, text: str) -> bool:
         with db.read() as conn:
             names = Roster(conn, ctx.group_id).by_name
         return norm_name(text[2:]) not in names
+    if (m := re.fullmatch(r"成員\s+(\S.*)", text)) and not PLACEHOLDER.fullmatch(m[1].strip()):
+        # 「成員 奶奶」：奶奶是名單上的名字或別名才由規則開成員卡；其他（「成員 有誰」）交給 LLM
+        with db.read() as conn:
+            names = Roster(conn, ctx.group_id).by_name
+        return norm_name(m[1].strip()) not in names
     return False
 
 
@@ -62,6 +67,16 @@ def defers_to_llm(text: str) -> bool:
         if _OTHER_CMD.search(arg) or _ALIAS_CHANGE_WORDS.search(arg) or _ALIAS_NL.search(arg):
             return True
         return any(_natural_name(w) for w in _alias_args(arg).split() if not PLACEHOLDER.fullmatch(w))
+    if m := re.fullmatch(r"加成員\s*(.+)", text):
+        # 「加成員 奶奶，她沒有LINE」「加成員 奶奶 跟 小宇?」：名字裡有標點、太長、保留字 → 一句話（交給 LLM 抓名字）
+        arg = m[1]
+        words = [w for w in re.split(r"[\s、]+", arg) if w]
+        return bool(_OTHER_CMD.search(arg)) or any(_natural_name(w) or w in ("跟", "和", "還有", "以及") for w in words)
+    if m := re.fullmatch(r"成員改名\s*(.+)", text):
+        # 「成員改名 奶奶改成阿嬤」「成員改名 奶奶 叫 阿嬤 好了」：不是「舊 新」兩個名字 → 一句話（交給 LLM）
+        words = m[1].split()
+        return bool(_OTHER_CMD.search(m[1])) or len(words) > 2 or any(_natural_name(w) for w in words) \
+            or bool(re.search(r"改成|改為|換成|改叫", m[1]))
     if m := re.fullmatch(r"成員(?:停用|啟用)\s*(.*)", text):
         return bool(_CJK.search(m[1])) and bool(_NL_NAME_CHARS.search(m[1]))   # 「阿明 跟 小王」：好幾個人／一句話
     if text.startswith("明細"):

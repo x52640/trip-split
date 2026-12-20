@@ -229,7 +229,7 @@ def end_view(w: bool, start: date, today: date, current: date | None) -> tuple:
 
 
 def members_view(w: bool, current: int, active: int) -> tuple:
-    lines = ["幾個人一起出去？這也是每筆最多幾人分。"]
+    lines = ["幾個人一起分帳？沒進群組的家人朋友如果也算一份，也算進來。"]
     if w:
         lines.append("選完我會貼一張加入卡：每個人按一下就加入，人到齊就能開始記帳。")
     if active:
@@ -367,7 +367,7 @@ def _country_label(code: str | None) -> str:
 
 def view_of(conn, conf: GroupConf) -> dict:
     names = {r["line_user_id"]: ledger.label(r) for r in conn.execute(
-        "SELECT * FROM members WHERE group_id=? AND registered=1", (conf.group_id,)).fetchall()}
+        "SELECT * FROM members WHERE group_id=? AND registered=1 AND kind='line'", (conf.group_id,)).fetchall()}
     return {"country": _country_label(conf.country), "currency": conf.currency, "tz": conf.tz,
             "start": conf.trip_start.isoformat() if conf.trip_start else None,
             "end": conf.trip_end.isoformat() if conf.trip_end else None,
@@ -531,7 +531,7 @@ def settle_text(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
 
 def members_error(n: int, active: int) -> str | None:
     if n < active:
-        return f"⚠ 已經有 {active} 人登記，人數不能設成 {n}；要先停用成員"
+        return f"⚠ 「全部分」已經有 {active} 人，人數不能設成 {n}；要先停用成員，或把人切出全部分（@我 成員 名字）"
     return None
 
 
@@ -540,7 +540,7 @@ def apply_members(conn, settings: Settings, ctx: Ctx, conf: GroupConf, n: int, e
     """寫人數（＋extra 欄位）；人數變了而名單已確認又對不上 → 撤銷確認；已登記人數＝新人數 → 自動確認。
     回傳 (「✅ 人數：…」那行, 自動確認的名單或 None)。呼叫端先用 members_error 檢查。"""
     from .commands import members
-    active = ledger.active_roster(conn, ctx.group_id)
+    active = ledger.default_roster(conn, ctx.group_id)          # 人數設定比的是預設名單（算進全部分的人）
     group_conf.update(conn, ctx.group_id, expected_members=n, **(extra or {}))
     unconfirmed = ""
     if n != conf.expected_members and ledger.roster_ready(conn, ctx.group_id) and n != len(active):
@@ -548,7 +548,7 @@ def apply_members(conn, settings: Settings, ctx: Ctx, conf: GroupConf, n: int, e
         ledger.bump_version(conn, ctx.group_id)
         unconfirmed = "；名單需重新確認"
     confirmed = members.auto_confirm(conn, settings, ctx)       # 已登記人數剛好＝新人數 → 自動確認名單
-    done = f"✅ 人數：{n} 人（每筆最多 {group_conf.split_limit(n)} 人分）{unconfirmed}"
+    done = f"✅ 人數：{n} 人（每筆最多 {group_conf.max_split(conn, settings, ctx.group_id)} 人分）{unconfirmed}"
     if confirmed is not None:
         done = f"{done.removesuffix(unconfirmed)}\n{members.confirmed_line(confirmed, auto=True)}"
     return done, confirmed
@@ -638,7 +638,7 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
         if field == "dates":
             return build(start_view(False, today, conf.trip_start, _deleting(settings)), settings,
                          {"step": "edit_dates"})
-        return build(members_view(False, conf.expected_members, len(ledger.active_roster(conn, ctx.group_id))),
+        return build(members_view(False, conf.expected_members, len(ledger.default_roster(conn, ctx.group_id))),
                      settings, {"step": "edit_members"})
     if step == "country_page":
         return build(country_view(w, conf.country, _has_entries(conn, ctx.group_id), int(params["v"])), settings,
@@ -687,7 +687,7 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
         return _after_dates(conn, settings, ctx, w, "✅ 日期之後再說" + _keep_suffix(conn, settings, ctx.group_id))
     if step == "members":
         n = int(params["v"])
-        active = ledger.active_roster(conn, ctx.group_id)
+        active = ledger.default_roster(conn, ctx.group_id)
         if bad := members_error(n, len(active)):
             return build(members_view(w, conf.expected_members, len(active)), settings,
                          {"step": "members", "error": "too_few"}, bad)
@@ -713,8 +713,9 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
     if step == "coadmin":
         return build(coadmin_view(_coadmin_members(conn, settings, conf)), settings, {"step": "coadmin"})
     if step == "coadmin_toggle":
-        row = conn.execute("SELECT * FROM members WHERE group_id=? AND member_id=? AND registered=1",
-                           (ctx.group_id, params["m"])).fetchone()
+        # 共同管理員只能是真人（kind='line'；virtual-members §5.2 鐵則 5）
+        row = conn.execute("SELECT * FROM members WHERE group_id=? AND member_id=? AND registered=1 "
+                           "AND kind='line'", (ctx.group_id, params["m"])).fetchone()
         if row is None or not row["line_user_id"]:
             return build(coadmin_view(_coadmin_members(conn, settings, conf)), settings,
                          {"step": "coadmin", "error": "member"}, "⚠ 找不到這位成員")
@@ -751,20 +752,20 @@ def resume(conn, settings: Settings, ctx: Ctx, conf: GroupConf, prefix: str) -> 
     elif step == "dates":
         view = start_view(True, _today(conf), conf.trip_start, _deleting(settings))
     else:
-        view = members_view(True, conf.expected_members, len(ledger.active_roster(conn, ctx.group_id)))
+        view = members_view(True, conf.expected_members, len(ledger.default_roster(conn, ctx.group_id)))
     return build(view, settings, {"step": "resume", "at": step}, prefix)
 
 
 def _after_dates(conn, settings: Settings, ctx: Ctx, w: bool, done: str) -> Reply:
     if w:
         conf = group_conf.load(conn, ctx.group_id, settings)
-        return build(members_view(True, conf.expected_members, len(ledger.active_roster(conn, ctx.group_id))),
+        return build(members_view(True, conf.expected_members, len(ledger.default_roster(conn, ctx.group_id))),
                      settings, {"step": "dates"}, done)
     return summary(conn, settings, ctx, prefix=done)
 
 
 def _coadmin_members(conn, settings: Settings, conf: GroupConf) -> list[tuple[int, str, bool]]:
-    rows = conn.execute("SELECT * FROM members WHERE group_id=? AND registered=1 AND active=1 ORDER BY member_id",
-                        (conf.group_id,)).fetchall()
+    rows = conn.execute("SELECT * FROM members WHERE group_id=? AND registered=1 AND active=1 AND kind='line' "
+                        "ORDER BY member_id", (conf.group_id,)).fetchall()
     return [(r["member_id"], ledger.label(r), r["line_user_id"] in conf.co_admins) for r in rows
             if not settings.is_owner_admin(r["line_user_id"])]

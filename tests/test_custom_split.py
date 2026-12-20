@@ -475,7 +475,7 @@ def _v13_db(tmp_path: Path) -> Path:
 def test_migration_v14_converts_v13_custom(tmp_path: Path):
     from app import ledger
     path = _v13_db(tmp_path)
-    assert migrate(path) == 21
+    assert migrate(path) == len(MIGRATIONS)
     with connect(path) as c:
         got = {r["seq_no"]: (json.loads(r["split_spec"]) if r["split_spec"] else None, r)
                for r in c.execute("SELECT * FROM expenses")}
@@ -489,7 +489,7 @@ def test_migration_v14_converts_v13_custom(tmp_path: Path):
                 "SELECT member_id, share_minor FROM expense_shares WHERE expense_id=?", (row["expense_id"],)))
             ids = [m for m, _ in stored]
             assert sorted(ledger.compute_shares(row["amount_minor"], ids, row["payer_member_id"], split)) == stored
-    assert migrate(path) == 21                         # 重跑不動
+    assert migrate(path) == len(MIGRATIONS)                         # 重跑不動
 
 
 def test_card_has_no_every_person_line_for_custom():

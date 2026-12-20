@@ -44,7 +44,7 @@ def setup_data(db, settings: Settings, group_id: str, user_id: str) -> dict:
         conf = group_conf.load(conn, group_id, settings)
         if not setup._can_edit(settings, conf, user_id):
             return {"canEdit": False}
-        active = len(ledger.active_roster(conn, group_id))
+        active = len(ledger.default_roster(conn, group_id))     # 人數下限比的是預設名單
     return {
         "canEdit": True,
         "groupCode": liff.group_code(settings, group_id),
@@ -128,7 +128,7 @@ def liff_setup(conn, settings: Settings, ctx: Ctx, raw: str) -> Reply:
     if e.members is not None:
         if not MIN_MEMBERS <= e.members <= MAX_MEMBERS:
             return _error(settings, ctx, f"⚠ 人數要在 {MIN_MEMBERS}–{MAX_MEMBERS} 人", "members", label)
-        if bad := setup.members_error(e.members, len(ledger.active_roster(conn, ctx.group_id))):
+        if bad := setup.members_error(e.members, len(ledger.default_roster(conn, ctx.group_id))):
             return _error(settings, ctx, bad, "too_few", label)
 
     changes: list[str] = []

@@ -1,0 +1,534 @@
+[
+ {
+  "id": "vm-generic-kid-weights",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "晚餐 1000 全部分，阿明帶小孩算兩份",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "1000",
+   "payer": "Remus",
+   "shares": {
+    "Remus": "200",
+    "帥哥馬克": "200",
+    "阿明": "400",
+    "小王": "200"
+   }
+  },
+  "note": "不在名單的泛稱（規格 §8.2）：名單沒有小孩 → 阿明算兩份（5 份，每份 200），不問、不建人"
+ },
+ {
+  "id": "vm-kid-name-conflict",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "晚餐 1200 全部分，阿明帶小孩算兩份",
+  "sender": "Remus",
+  "quoted": null,
+  "seed": {
+   "cared": [
+    {
+     "name": "小孩",
+     "by": "阿明"
+    }
+   ]
+  },
+  "expect": {
+   "kind": "clarify",
+   "option_any": {
+    "阿明": "240",
+    "小孩": "240"
+   },
+   "option_distinct": true,
+   "option_members": [
+    "Remus",
+    "帥哥馬克",
+    "阿明",
+    "小王"
+   ],
+   "option_full": [
+    {
+     "payer": "Remus",
+     "shares": {
+      "Remus": "240",
+      "帥哥馬克": "240",
+      "阿明": "480",
+      "小王": "240"
+     }
+    },
+    {
+     "payer": "Remus",
+     "shares": {
+      "Remus": "200",
+      "帥哥馬克": "200",
+      "阿明": "400",
+      "小王": "200",
+      "小孩": "200"
+     }
+    }
+   ]
+  },
+  "note": "同名衝突（§5.6 原則 2）：名單有阿明負責的「小孩」→ 兩種算法金額不同，要給選項、不猜。一個選項是「阿明、小孩各一份」（5 人各 240，option_any）；另一個是「阿明算兩份」，兩種讀法都對（option_full 任一）：四位真人分、阿明 480、其他各 240、小孩不算（2026-12-20 正式機 真模型實測的讀法），或小孩也算一份、阿明 400、其他各 200；每個選項四位真人都要分到錢（「全部分」）"
+ },
+ {
+  "id": "vm-named-pair-two-shares",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "晚餐 1000 全部分，阿明和小宇合計兩份",
+  "sender": "Remus",
+  "quoted": null,
+  "seed": {
+   "cared": [
+    {
+     "name": "小宇",
+     "by": "阿明"
+    }
+   ]
+  },
+  "expect": {
+   "kind": "expense",
+   "amount": "1000",
+   "payer": "Remus",
+   "shares": {
+    "Remus": "200",
+    "帥哥馬克": "200",
+    "阿明": "200",
+    "小王": "200",
+    "小宇": "200"
+   }
+  },
+  "note": "具名且已包含：小宇在名單上（阿明負責、算進全部分）→ 阿明、小宇各一份，合計兩份；5 人各 200，不多加份數"
+ },
+ {
+  "id": "vm-extra-share",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "晚餐 1200 全部分，阿明兩份，小宇再一份",
+  "sender": "Remus",
+  "quoted": null,
+  "seed": {
+   "cared": [
+    {
+     "name": "小宇",
+     "by": "阿明"
+    }
+   ]
+  },
+  "expect": {
+   "kind": "expense",
+   "amount": "1200",
+   "payer": "Remus",
+   "shares": {
+    "Remus": "200",
+    "帥哥馬克": "200",
+    "阿明": "400",
+    "小王": "200",
+    "小宇": "200"
+   }
+  },
+  "note": "額外計算：阿明兩份＋小宇一份＝合計三份（共 6 份，每份 200）"
+ },
+ {
+  "id": "vm-cared-payer",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "飲料 200 小宇付，爸爸和小宇分",
+  "sender": "Remus",
+  "quoted": null,
+  "seed": {
+   "cared": [
+    {
+     "name": "小宇",
+     "by": "阿明"
+    },
+    {
+     "name": "爸爸",
+     "by": "Remus"
+    }
+   ]
+  },
+  "expect": {
+   "kind": "expense",
+   "amount": "200",
+   "payer": "小宇",
+   "participants": [
+    "爸爸",
+    "小宇"
+   ]
+  },
+  "note": "指定付款：代加入的人可以當付款人；付款人與分攤者分開（爸爸、小宇都是名單上代加入的人）"
+ },
+ {
+  "id": "vm-all-plus-one",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "晚餐 3000 全部加小宇",
+  "sender": "Remus",
+  "quoted": null,
+  "seed": {
+   "cared": [
+    {
+     "name": "小宇",
+     "by": "阿明",
+     "in_all": false
+    }
+   ]
+  },
+  "expect": {
+   "kind": "expense",
+   "amount": "3000",
+   "payer": "Remus",
+   "participants": [
+    "Remus",
+    "帥哥馬克",
+    "阿明",
+    "小王",
+    "小宇"
+   ]
+  },
+  "note": "全部加人（§5.6 原則 3）：小宇不算進全部分（in_all false），句子明講要加 → 預設名單 4 人＋小宇，各 600"
+ },
+ {
+  "id": "vm-all-skips-not-in-all",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "晚餐 3000 全部分",
+  "sender": "Remus",
+  "quoted": null,
+  "seed": {
+   "cared": [
+    {
+     "name": "小宇",
+     "by": "阿明",
+     "in_all": false
+    }
+   ]
+  },
+  "expect": {
+   "kind": "expense",
+   "amount": "3000",
+   "payer": "Remus",
+   "participants": "all"
+  },
+  "note": "守住原則 3：名單有不算進全部分的小宇，「全部分」不含他（participants all＝預設名單 4 人，各 750）"
+ },
+ {
+  "id": "vm-rest-all-skips-not-in-all",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "晚餐 2000 我付，酒 400 阿明出，剩下全部分",
+  "sender": "Remus",
+  "quoted": null,
+  "seed": {
+   "cared": [
+    {
+     "name": "小宇",
+     "by": "阿明",
+     "in_all": false
+    }
+   ]
+  },
+  "expect": {
+   "kind": "expense",
+   "amount": "2000",
+   "payer": "Remus",
+   "shares": {
+    "Remus": "400",
+    "帥哥馬克": "400",
+    "阿明": "800",
+    "小王": "400"
+   }
+  },
+  "note": "守住原則 3：rest 要逐一列出「全部」時不列 in_all false 的小宇 → 酒 400 阿明，剩 1600 四人各 400（小宇沒有份額）"
+ },
+ {
+  "id": "vm-add-family-no-line",
+  "category": "vm",
+  "text": "奶奶沒有LINE，幫她加進來",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "add_virtual",
+   "lines": [
+    "奶奶"
+   ]
+  },
+  "note": "§5.13：口語的「幫沒有 LINE 的人加入」走「加成員」→ 直接回新增卡（名字是奶奶）"
+ },
+ {
+  "id": "vm-add-family-two",
+  "category": "vm",
+  "text": "小宇跟小安沒有用LINE，把他們兩個也加進名單",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "add_virtual",
+   "lines": [
+    "小宇",
+    "小安"
+   ]
+  },
+  "note": "§5.13：一次兩個名字也是「加成員」，新增卡上的名字要剛好是小宇、小安（不多不少，順序不拘）"
+ },
+ {
+  "id": "vm-add-guide-still",
+  "category": "vm",
+  "text": "等一下還有朋友會進群組，要怎麼加人？",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "add_member_guide"
+  },
+  "note": "§5.13：沒有名字、問怎麼加人 → 仍是唯讀的加人步驟卡，不是加成員"
+ },
+ {
+  "id": "vm-rename-member",
+  "category": "vm",
+  "text": "把奶奶的名字改成阿嬤",
+  "sender": "Remus",
+  "quoted": null,
+  "seed": {
+   "cared": [
+    {
+     "name": "奶奶",
+     "by": "Remus"
+    }
+   ]
+  },
+  "expect": {
+   "kind": "command_card",
+   "command": "成員改名",
+   "lines": [
+    "成員改名 奶奶 阿嬤"
+   ]
+  },
+  "note": "§5.13 VM-05：口語改代加入的人的名字 → 「成員改名 舊 新」確認卡（不是別名、不是我是）"
+ },
+ {
+  "id": "vm-member-card",
+  "category": "vm",
+  "text": "我想看奶奶的設定",
+  "sender": "Remus",
+  "quoted": null,
+  "seed": {
+   "cared": [
+    {
+     "name": "奶奶",
+     "by": "Remus"
+    }
+   ]
+  },
+  "expect": {
+   "kind": "command",
+   "command": "member_card"
+  },
+  "note": "§5.10／§5.13 VM-05：口語要看某個人的設定 → 「成員 奶奶」直接開成員卡"
+ },
+ {
+  "id": "vm-new-payer-and-sharer",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "奶奶付 2000，我跟小美分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "new_person",
+   "new_people": [
+    {
+     "name": "奶奶",
+     "roles": [
+      "payer"
+     ]
+    },
+    {
+     "name": "小美",
+     "roles": [
+      "share"
+     ]
+    }
+   ]
+  },
+  "note": "新的人（規格 §8.2）：兩個人都不在名單 → 都進 new_people；奶奶只付錢、小美有分（我跟小美分）"
+ },
+ {
+  "id": "vm-new-rest-all",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "奶奶付 2000，酒 400 阿明出，剩下全部分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "new_person",
+   "new_people": [
+    {
+     "name": "奶奶",
+     "roles": [
+      "payer"
+     ]
+    }
+   ]
+  },
+  "note": "新的人＋全部（規格 §8.2）：奶奶只當付款人；「剩下全部分」的名單裡沒有她的代號（原則 2：只說全部不放）"
+ },
+ {
+  "id": "vm-no-new-wife-cake",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "我買了老婆餅 300",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "amount": "300",
+   "payer": "Remus"
+  },
+  "note": "不該建人（規格 §8.2）：老婆餅是東西 → 照一般記帳，不進 new_people"
+ },
+ {
+  "id": "vm-new-relation-label",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "老婆付了 1500",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "new_person",
+   "new_people": [
+    {
+     "name": "老婆",
+     "label": "^Remus",
+     "roles": [
+      "payer"
+     ]
+    }
+   ]
+  },
+  "note": "稱謂（規格 §8.2）：名單沒有老婆 → new_people，label 以發話者暱稱開頭（Remus的老婆）"
+ },
+ {
+  "id": "vm-new-whose-wife",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "阿明的老婆付了 1500",
+  "sender": "小王",
+  "quoted": null,
+  "expect": {
+   "kind": "new_person",
+   "new_people": [
+    {
+     "name": "阿明的老婆",
+     "label": null,
+     "roles": [
+      "payer"
+     ]
+    }
+   ]
+  },
+  "note": "寫明是誰的（規格 §8.2）：name 是整個「阿明的老婆」、不套用「稱謂指說話的人」（label null，不是小王的老婆）"
+ },
+ {
+  "id": "vm-new-cross-sender",
+  "category": "vm",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "我老婆付了 800",
+  "sender": "小王",
+  "quoted": null,
+  "seed": {
+   "cared": [
+    {
+     "name": "老婆",
+     "by": "阿明"
+    }
+   ]
+  },
+  "expect": {
+   "kind": "new_person",
+   "new_people": [
+    {
+     "name": "我?老婆",
+     "maybe": [
+      "老婆"
+     ],
+     "roles": [
+      "payer"
+     ]
+    }
+   ]
+  },
+  "note": "跨發話者（規格 §8.2）：名單上的「老婆」是阿明負責的，小王說「我老婆」→ 不靜默用同一位：new_people＋maybe 填那位"
+ }
+]
