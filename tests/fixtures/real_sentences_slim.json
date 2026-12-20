@@ -123,9 +123,18 @@
   "sender": "Remus",
   "quoted": null,
   "expect": {
-   "kind": "clarify"
+   "kind": "new_person",
+   "new_people": [
+    {
+     "name": "小華",
+     "label": null,
+     "roles": [
+      "share"
+     ]
+    }
+   ]
   },
-  "note": "提到不是成員的人 → needs_clarification／選成員，不能亂對應"
+  "note": "提到不是成員的人：VM-07 起放進 new_people 出新增卡（不再提問）；小華明寫有分 → 在分攤名單裡，不能亂對應成既有成員"
  },
  {
   "id": "slim-weights-two-shares",

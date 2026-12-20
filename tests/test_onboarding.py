@@ -28,6 +28,7 @@ def _legacy_trip(monkeypatch):
     monkeypatch.setattr(group_conf, "new_trip_ref", lambda: group_conf.LEGACY_TRIP_REF)
 
 JOIN = ("🙋 我要加入記帳", "cmd=join")
+FAMILY = ("👪 幫家人或朋友加入", "cmd=family_add")   # VM-04：加入卡多〔👪 幫家人或朋友加入〕
 
 
 @pytest.fixture
@@ -91,7 +92,7 @@ def test_wizard_end_posts_join_card(bot, tap):
     valid(card)
     body = texts(card)
     assert body[0] == "🙋 誰要一起記帳？" and "還沒有人加入（0／3）" in body
-    assert actions(card) == [JOIN]                                  # 0 人：沒有「不等了」
+    assert actions(card) == [JOIN, FAMILY]                          # 0 人：沒有「不等了」
     assert conf(bot)["setup_step"] == "done"
 
 
@@ -100,7 +101,7 @@ def test_wizard_end_plain_quick_reply(bot, tap):
     out = tap("cmd=setup&step=members&v=3&w=1")
     assert "⚙️ 群組設定" in out and "🙋 誰要一起記帳？" in out
     msgs = last_msgs(bot)
-    assert len(msgs) <= 5 and quick_data(msgs[-1]) == ["cmd=join"]
+    assert len(msgs) <= 5 and quick_data(msgs[-1]) == ["cmd=join", "cmd=family_add"]
 
 
 def test_wizard_first_card_says_steps_and_time(bot, tap):
@@ -128,15 +129,15 @@ def test_join_press_registers_with_line_name(bot, tap, fake_line):
     tap("cmd=setup&step=members&v=3&w=1")
     fake_line.profiles["Uamy"] = "Amy"
     out = press(bot, "cmd=join", "Uamy", NEW)
-    assert "✅ Amy 加入了！" in out and "已加入（1／3）：Amy" in out
+    assert "✅ Amy 加入了！" in out and "已加入 1／3 人，還差 2 人：Amy" in out
     assert tuple(bot.rows("SELECT nickname, registered, active FROM members WHERE line_user_id='Uamy'")[0]) == \
         ("Amy", 1, 1)
     msgs = last_msgs(bot)
-    assert len(msgs) == 1 and actions(msgs[0]) == [JOIN]
+    assert len(msgs) == 1 and actions(msgs[0]) == [JOIN, FAMILY]
     fake_line.profiles["Ubob"] = "Bob"
     out = press(bot, "cmd=join", "Ubob", NEW)
-    assert "已加入（2／3）：Amy、Bob" in out
-    assert actions(last_msgs(bot)[0]) == [JOIN]                    # 有人剛加入：不給「不等了」（2026-12-11 決定）
+    assert "已加入 2／3 人，還差 1 人：Amy、Bob" in out
+    assert actions(last_msgs(bot)[0]) == [JOIN, FAMILY]            # 有人剛加入：不給「不等了」（2026-12-11 決定）
     assert ready_flag(bot, NEW) == 0
 
 
@@ -196,7 +197,7 @@ def test_shrink_button_on_join_card_admin_only(bot):
         bot.send(f"我是 {name}", user=uid)
     bot.send("加入", user="Uming")
     card = last_msgs(bot)[0]
-    assert actions(card) == [JOIN, ("不等了，就這 3 人", "cmd=roster_fix&n=3")]
+    assert actions(card) == [JOIN, FAMILY, ("不等了，就這 3 人", "cmd=roster_fix&n=3")]
     assert "只有管理員或共同管理員按才有效" in texts(card)[-1]
     assert press(bot, "cmd=roster_fix&n=3", "Uming") == commands.members.NOT_ADMIN_PRESS
     assert expected(bot) == 4 and ready_flag(bot) == 0
@@ -245,7 +246,7 @@ def test_add_guide_has_join_button(bot):
     bot.setup_roster()
     bot.send("加人")
     card = last_msgs(bot)[0]
-    assert actions(card) == [JOIN] and "〔🙋 我要加入記帳〕" in texts(card)[1]
+    assert actions(card) == [JOIN, FAMILY] and "〔🙋 我要加入記帳〕" in texts(card)[1]
 
 
 # ---- 設定中途接回 ----
@@ -273,13 +274,13 @@ def test_member_during_wizard_gets_join_card(bot, tap):
     tap("cmd=setup&step=enable")
     out = bot.send("", user="Uming", group=NEW)
     assert "管理員還在設定" in out and "還沒有人加入（0 人）" in out
-    assert actions(last_msgs(bot)[0]) == [JOIN]
+    assert actions(last_msgs(bot)[0]) == [JOIN, FAMILY]
 
 
 def test_after_wizard_unconfirmed_bare_mention_join_card(bot):
     bot.send("我是 Remus")
     out = bot.send("", user="Uming")                               # 一般成員（還沒加入）
-    assert "還差一步" in out and "已加入（1／4）：Remus" in out
+    assert "還差一步" in out and "已加入 1／4 人，還差 3 人：Remus" in out
     out = bot.send("說明", user=ADMIN)                              # 說明：說明＋加入卡（加入卡在最後）
     msgs = last_msgs(bot)
     assert len(msgs) == 2 and msgs[0]["altText"] == flex.HELP_ALT and "還差一步" in msgs[1]["altText"]
@@ -357,7 +358,7 @@ def test_member_left_revokes_without_auto_confirm(bot):
     bot.drain()
     assert ready_flag(bot) == 0                                    # 離群沒有回覆機會：只撤銷
     bot.send("加入", user=ADMIN)
-    assert actions(last_msgs(bot)[0]) == [JOIN, ("✅ 確認名單", "cmd=roster_fix&n=4")]
+    assert actions(last_msgs(bot)[0]) == [JOIN, FAMILY, ("✅ 確認名單", "cmd=roster_fix&n=4")]
 
 
 def test_setup_edit_members_equal_to_active_auto_confirms(bot, tap):
@@ -393,8 +394,8 @@ def test_join_view_variants_valid():
         acts = [flex.postback_action(a, d, f"（{a}）") for a, d in pairs]
         valid(flex.action_card(title, lines, acts, note, primary=1))
         assert pairs[0] == JOIN and all(len(a) <= 20 for a, _ in pairs)
-    assert commands.join_view(big[:3], 4, False, False)[2] == [JOIN]          # shrink=False：不給「不等了」
-    assert commands.join_view(big[:3], 4, False, True)[2][1] == ("不等了，就這 3 人", "cmd=roster_fix&n=3")
+    assert commands.join_view(big[:3], 4, False, False)[2] == [JOIN, FAMILY]          # shrink=False：不給「不等了」
+    assert commands.join_view(big[:3], 4, False, True)[2][2] == ("不等了，就這 3 人", "cmd=roster_fix&n=3")
 
 
 def test_start_message_with_liff():

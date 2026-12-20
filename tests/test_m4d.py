@@ -79,12 +79,12 @@ def test_migration_from_v10_keeps_data(tmp_path: Path):
     conn.execute("INSERT INTO members (group_id, line_user_id, display_name, nickname, registered, active) "
                  "VALUES ('Cold', 'U1', 'd', 'Remus', 1, 1)")
     conn.close()
-    assert migrate(path) == 21
+    assert migrate(path) == len(MIGRATIONS)
     with connect(path) as c:
         assert tuple(c.execute("SELECT fx_rate, roster_ready FROM groups").fetchone()) == ("7.5", 1)
         assert c.execute("SELECT nickname FROM members").fetchone()[0] == "Remus"
         assert c.execute("SELECT COUNT(*) FROM group_settings").fetchone()[0] == 0
-    assert migrate(path) == 21                                         # 重跑不動
+    assert migrate(path) == len(MIGRATIONS)                                         # 重跑不動
 
 
 def test_bootstrap_seeds_from_env_and_is_idempotent(tmp_path: Path):
@@ -224,7 +224,7 @@ def test_members_set_split_limit(bot, tap):
                                      "(SELECT MIN(expense_id) FROM expenses) ORDER BY member_id")]
     assert sum(shares) == 100000 and sorted(set(shares)) == [8333, 8334]
     out = tap("cmd=setup&step=members&v=6")                                    # 已登記 13 人 → 不能設 6
-    assert "已經有 13 人登記" in out and conf(bot)["expected_members"] == 12
+    assert "「全部分」已經有 13 人" in out and conf(bot)["expected_members"] == 12
     # 舊群組（4 人）仍是 4 人上限
     with bot.db() as c:
         assert group_conf.load(c, GROUP, bot.client.app_state.settings).max_split == 4

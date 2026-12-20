@@ -125,9 +125,10 @@ def test_roster_not_confirmed_refusals(bot):
 def test_count_mismatch_unknown_duplicate(bot):
     bot.setup_roster()
     assert "對不上" in bot.send("晚餐 120 3人分")
-    assert "找不到成員「小李」" in bot.send("晚餐 120 我跟小李分")
-    assert "找不到成員「小李」" in bot.send("晚餐 120 小李付")
-    assert "找不到成員「小李」" in bot.send("晚餐 120 小李 付款 全部分")
+    # VM-08：名單上沒有的名字出新增卡（不記帳）
+    assert "名單上沒有「小李」" in bot.send("晚餐 120 我跟小李分")
+    assert "名單上沒有「小李」" in bot.send("晚餐 120 小李付")
+    assert "名單上沒有「小李」" in bot.send("晚餐 120 小李 付款 全部分")
     assert "重複" in bot.send("晚餐 120 我 Remus 分")
     assert "最多兩位小數" in bot.send("晚餐 1.005 全部分")
     assert "不只一種" in bot.send("晚餐 120 全部分 我跟阿明分")

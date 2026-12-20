@@ -2,13 +2,15 @@
 
 流程：群組裡 @我 記帳 → 卡片按鈕開 https://liff.line.me/{LIFF_ID}?t=<token>
 → 表單 POST /liff/api/form 取得成員名單（唯讀）→ 送出時 liff.sendMessages 以使用者名義發
-「📝 記帳：晚餐 1200 TWD｜付：Remus｜分：全部｜日期：2026-12-08」
+「📝 記帳：晚餐 1200 TWD｜付：Remus｜分：Remus、阿明｜日期：2026-12-08」
 → 機器人不需 @ 就認得這個格式，照一般文字記帳寫入（身分來自 webhook 簽章）。
 
 記帳卡〔✏️ 修改〕：同一個表單多帶 e=編號 → API 回 edit 預填 → 送出「✏️ 修改 #12：…｜分：…（或 不變）｜日期：…」
 → 機器人免 @ 辨識，走打字「改 #N」同一套權限與 ledger.update_expense（commands/liff_form.liff_edit）。
 
 格式只有這裡一份（Python）；app/static/liff/add.js 的 buildMessage／buildEdit 必須產生完全相同的字串（有測試比對）。
+網頁一律送實際勾的名字，不送「分：全部」（virtual-members §5.5：表單打開後名單可能變了）；「全部」只剩手打的人會用，
+伺服器照舊認得（照預設名單展開）。
 """
 
 from __future__ import annotations
@@ -173,6 +175,217 @@ def parse_join(text: str) -> JoinEntry:
     return JoinEntry(m["name"].strip(), aliases)
 
 
+# ---- 家人朋友網頁（virtual-members §5.3 入口二、§5.10；VM-06）----
+# 新增：「👪 代加入：小宇、小安｜全部分：是｜一起結算：否｜旅程碼 ab12cd」
+#   一起結算第一期網頁固定送「否」，伺服器一律當「否」（spec §0 第 3 點）。
+# 修改（一則可以帶多人，一人一行；欄位只帶有改的，順序固定）：
+#   👪 修改家人朋友｜旅程碼 ab12cd
+#   奶奶（成員5）｜改名：阿嬤｜加別名：阿媽、玉蘭｜刪別名：奶奶｜全部分：否
+#   小宇（成員6）｜全部分：是
+#   每一行開頭是「開表單時的名字（成員編號）」：伺服器用編號找人，名字對不上（開表單後被別人改名）或人已不在名單上
+#   （被撤銷）→ 整則不做、請他重開。名字不能有數字，所以「（成員5）」不會跟名字本身混在一起。
+# 兩種都帶旅程碼（同 ✏️ 修改 的 TRIP_WORD）：不是這一趟開的表單 → 不做。
+# app/static/liff/family.js 的 buildFamilyAdd／buildFamilyEdit 必須產生完全相同的字串（tests/test_vm_family_web.py 比對）。
+
+FAMILY_PREFIX = "👪 代加入："
+FAMILY_EDIT_PREFIX = "👪 修改家人朋友"
+FAMILY_YES, FAMILY_NO = "是", "否"
+FAMILY_MEMBER = "成員"                              # 修改行的「（成員5）」
+_TR = r"[0-9a-z]{1,16}"
+_FAMILY_MESSAGE = re.compile(r"^👪 代加入：(?P<names>[^｜\r\n]+)｜全部分：(?P<all>是|否)｜一起結算：(?P<joint>是|否)"
+                             r"｜旅程碼 (?P<tr>" + _TR + r")$")
+_FAMILY_HEAD = re.compile(r"^👪 修改家人朋友｜旅程碼 (?P<tr>" + _TR + r")$")
+_FAMILY_LINE = re.compile(r"^(?P<name>[^｜\r\n]+?)（成員(?P<id>\d{1,9})）(?:｜改名：(?P<rename>[^｜\r\n]+))?"
+                          r"(?:｜加別名：(?P<add>[^｜\r\n]+))?(?:｜刪別名：(?P<drop>[^｜\r\n]+))?"
+                          r"(?:｜全部分：(?P<all>是|否))?$")
+MAX_FAMILY_LINES = 12                              # 一則修改最多幾個人（名單最多 12 人）
+
+
+@dataclass(frozen=True)
+class FamilyAdd:
+    names: tuple[str, ...]
+    in_default: bool
+    tr: str
+    joint: bool = False             # 第一期一律當否（照收；不生效）
+
+
+@dataclass(frozen=True)
+class FamilyChange:
+    """修改訊息裡的一個人。name＝開表單時的名字（用來偵測開表單後被別人改名）。"""
+    member_id: int
+    name: str
+    rename: str | None = None
+    add_aliases: tuple[str, ...] = ()
+    drop_aliases: tuple[str, ...] = ()
+    in_default: bool | None = None  # None＝沒改
+
+
+@dataclass(frozen=True)
+class FamilyEdit:
+    changes: tuple[FamilyChange, ...]
+    tr: str
+
+
+def is_family_message(text: str) -> bool:
+    return isinstance(text, str) and (text.startswith(FAMILY_PREFIX) or text.startswith(FAMILY_EDIT_PREFIX)
+                                      or text.startswith(FAMILY_READD_PREFIX))
+
+
+# 加回上次同行的人（virtual-members §5.12、§5.3 入口二；VM-10）：
+#   「👪 加回上次同行的人：小宇（成員5）、小安（成員6）｜旅程碼 ab12cd」
+#   名字＋成員編號：伺服器用編號找那一列，名字要對上（開頁後被改名、或編號不是這個群組上次同行的人 → 那一位跳過並說明）。
+#   family.js 的 buildFamilyReadd 必須產生完全相同的字串。
+FAMILY_READD_PREFIX = "👪 加回上次同行的人："
+_FAMILY_READD = re.compile(r"^👪 加回上次同行的人：(?P<people>[^｜\r\n]+)｜旅程碼 (?P<tr>" + _TR + r")$")
+_FAMILY_READD_ONE = re.compile(r"^(?P<name>[^（）｜：、\r\n]+)（成員(?P<id>[1-9]\d{0,8})）$")
+
+
+@dataclass(frozen=True)
+class FamilyReadd:
+    people: tuple[tuple[int, str], ...]       # (成員編號, 開頁時的名字)
+    tr: str
+
+
+def is_family_readd(text: str) -> bool:
+    return isinstance(text, str) and text.startswith(FAMILY_READD_PREFIX)
+
+
+def format_family_readd(e: FamilyReadd) -> str:
+    if not _tr_ok(e.tr):
+        raise FormatError("旅程碼不對，請重新打開家人朋友頁")
+    if not e.people:
+        raise FormatError("請勾要加回的人")
+    if len(e.people) > MAX_FAMILY_LINES:
+        raise FormatError(f"一次最多加回 {MAX_FAMILY_LINES} 位")
+    if len({m for m, _ in e.people}) != len(e.people):
+        raise FormatError("同一個人寫了兩次")
+    parts = []
+    for mid, name in e.people:
+        name = (name or "").strip()
+        if (not name or BAD_TEXT.search(name) or "（" in name or "）" in name or not isinstance(mid, int)
+                or not 0 < mid < 10**9):
+            raise FormatError("名字或成員編號不對，請重新打開家人朋友頁")
+        parts.append(f"{name}（{FAMILY_MEMBER}{mid}）")
+    return f"{FAMILY_READD_PREFIX}{'、'.join(parts)}{TRIP_WORD}{e.tr}"
+
+
+def parse_family_readd(text: str) -> FamilyReadd:
+    bad = FormatError("家人朋友頁送出的訊息格式不對（請不要手動修改送出的文字）")
+    m = _FAMILY_READD.match(text.strip()) if isinstance(text, str) else None
+    if not m:
+        raise bad
+    people = []
+    for part in m["people"].split("、"):
+        one = _FAMILY_READD_ONE.match(part.strip())
+        if not one or not one["name"].strip():
+            raise bad
+        people.append((int(one["id"]), one["name"].strip()))
+    if len(people) > MAX_FAMILY_LINES or len({p for p, _ in people}) != len(people):
+        raise bad
+    return FamilyReadd(tuple(people), m["tr"])
+
+
+def is_family_add(text: str) -> bool:
+    return isinstance(text, str) and text.startswith(FAMILY_PREFIX)
+
+
+def _tr_ok(tr) -> bool:
+    return isinstance(tr, str) and re.fullmatch(_TR, tr) is not None
+
+
+def _yes(flag: bool) -> str:
+    return FAMILY_YES if flag else FAMILY_NO
+
+
+def _clean_names(raw, what: str) -> list[str]:
+    out = [n.strip() for n in raw if n and n.strip()]
+    if any(BAD_TEXT.search(n) for n in out):
+        raise FormatError(f"{what}不能有 ｜ ： 、 或換行")
+    return out
+
+
+def format_family_add(e: FamilyAdd) -> str:
+    names = _clean_names(e.names, "名字")
+    if not names:
+        raise FormatError("請填名字")
+    if not _tr_ok(e.tr):
+        raise FormatError("旅程碼不對，請重新打開家人朋友頁")
+    return (f"{FAMILY_PREFIX}{'、'.join(names)}｜全部分：{_yes(e.in_default)}｜一起結算：{_yes(e.joint)}"
+            f"{TRIP_WORD}{e.tr}")
+
+
+def parse_family_add(text: str) -> FamilyAdd:
+    m = _FAMILY_MESSAGE.match(text.strip()) if isinstance(text, str) else None
+    if not m:
+        raise FormatError("家人朋友頁送出的訊息格式不對（請不要手動修改送出的文字）")
+    names = tuple(n.strip() for n in m["names"].split("、"))
+    if any(not n for n in names):
+        raise FormatError("名字格式不對（請不要手動修改送出的文字）")
+    return FamilyAdd(names, m["all"] == FAMILY_YES, m["tr"], m["joint"] == FAMILY_YES)
+
+
+def format_family_edit(e: FamilyEdit) -> str:
+    if not _tr_ok(e.tr):
+        raise FormatError("旅程碼不對，請重新打開家人朋友頁")
+    if not e.changes:
+        raise FormatError("沒有要改的地方")
+    if len(e.changes) > MAX_FAMILY_LINES:
+        raise FormatError(f"一次最多改 {MAX_FAMILY_LINES} 個人")
+    if len({c.member_id for c in e.changes}) != len(e.changes):
+        raise FormatError("同一個人寫了兩次")
+    lines = [f"{FAMILY_EDIT_PREFIX}{TRIP_WORD}{e.tr}"]
+    for c in e.changes:
+        name = c.name.strip()
+        if not name or BAD_TEXT.search(name) or not isinstance(c.member_id, int) or not 0 < c.member_id < 10**9:
+            raise FormatError("名字或成員編號不對，請重新打開家人朋友頁")
+        parts = [f"{name}（{FAMILY_MEMBER}{c.member_id}）"]
+        if c.rename is not None:
+            new = _clean_names([c.rename], "名字")
+            if not new:
+                raise FormatError("新名字不能是空的")
+            parts.append(f"改名：{new[0]}")
+        if add := _clean_names(c.add_aliases, "別名"):
+            parts.append(f"加別名：{'、'.join(add)}")
+        if drop := _clean_names(c.drop_aliases, "別名"):
+            parts.append(f"刪別名：{'、'.join(drop)}")
+        if c.in_default is not None:
+            parts.append(f"全部分：{_yes(c.in_default)}")
+        if len(parts) == 1:
+            raise FormatError(f"{name}沒有要改的地方")
+        lines.append("｜".join(parts))
+    return "\n".join(lines)
+
+
+def _alias_list(raw: str | None) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    out = tuple(a.strip() for a in raw.split("、"))
+    if any(not a for a in out):
+        raise FormatError("別名格式不對（請不要手動修改送出的文字）")
+    return out
+
+
+def parse_family_edit(text: str) -> FamilyEdit:
+    bad = FormatError("家人朋友頁送出的訊息格式不對（請不要手動修改送出的文字）")
+    lines = [ln.strip() for ln in text.strip().splitlines()] if isinstance(text, str) else []
+    head = _FAMILY_HEAD.match(lines[0]) if lines else None
+    if not head or len(lines) < 2 or len(lines) - 1 > MAX_FAMILY_LINES:
+        raise bad
+    changes = []
+    for ln in lines[1:]:
+        m = _FAMILY_LINE.match(ln)
+        if not m or (m["rename"] is None and m["add"] is None and m["drop"] is None and m["all"] is None):
+            raise bad
+        rename = m["rename"].strip() if m["rename"] is not None else None
+        if rename == "":
+            raise bad
+        changes.append(FamilyChange(int(m["id"]), m["name"].strip(), rename, _alias_list(m["add"]),
+                                    _alias_list(m["drop"]), None if m["all"] is None else m["all"] == FAMILY_YES))
+    if len({c.member_id for c in changes}) != len(changes) or any(c.member_id == 0 for c in changes):
+        raise bad
+    return FamilyEdit(tuple(changes), head["tr"])
+
+
 # ---- 設定網頁（2026-12-16）：「⚙️ 設定：國家 馬來西亞｜出發 2027-01-10｜回程 2027-01-18｜人數 4｜結算 TWD｜群組碼 K7Q2」----
 # 結算＝結算幣別（多幣別 §5.4）：幣別代碼或「原幣分開」；舊網頁不帶這段（不動）。
 # 日期沒定寫「未定」。第一次設定帶全部欄位；之後修改只帶跟開頁時不同的欄位（國家／日期〔出發＋回程一起〕／人數，
@@ -266,11 +479,12 @@ def group_code(settings: Settings, group_id: str) -> str:
 
 # ---- 連結 token：base64url(groupId | 到期 | HMAC) ----
 # purpose：form＝記帳表單（M4c）、ledger＝網頁帳本（M5）、invite＝群組管理者邀請連結（subject 是邀請 nonce，
-# 不是 groupId；hosts.py）、join＝加入網頁、setup＝設定網頁（2026-12-16）、report＝報告下載連結（settlement-report
+# 不是 groupId；hosts.py）、join＝加入網頁、setup＝設定網頁（2026-12-16）、family＝家人朋友網頁（VM-06）、report＝報告下載連結（settlement-report
 # §5.6，subject＝groupId:trip_ref，見 make_trip_token）；金鑰不同，互相打不開。
 # setup_code 不是 token：設定訊息的群組碼（group_code）。admin_group 也不是 token：後台的群組代號（hosts.group_ref）。
 _PURPOSES = {"form": b"liff-link-v1", "ledger": b"liff-ledger-v1", "invite": b"liff-host-invite-v1",
              "join": b"liff-join-v1", "setup": b"liff-setup-v1", "report": b"liff-report-v1",
+             "family": b"liff-family-v1",
              "setup_code": b"liff-setup-group-code-v1", "admin_group": b"admin-group-ref-v1"}
 
 
@@ -363,6 +577,26 @@ def join_url(settings: Settings, group_id: str) -> str | None:
     return f"https://liff.line.me/{settings.liff_id}/join?t={make_token(settings, group_id, purpose='join')}"
 
 
+def family_url(settings: Settings, group_id: str, member_id: int | None = None) -> str | None:
+    """〔👪 幫家人或朋友加入〕／成員卡〔改名字／別名〕的家人朋友網頁（VM-06）：同一個 LIFF app 的子路徑 /family →
+    /liff/add/family。token purpose＝family。member_id：直接打開那個人的設定（&m=）。沒設定 LIFF 或群組沒啟用 → None
+    （呼叫端照舊回打字說明）。"""
+    if not settings.liff_enabled or not group_ok(settings, group_id):
+        return None
+    url = f"https://liff.line.me/{settings.liff_id}/family?t={make_token(settings, group_id, purpose='family')}"
+    return url + (f"&m={int(member_id)}" if member_id is not None else "")
+
+
+def family_path(settings: Settings, group_id: str) -> str:
+    """網頁裡互相連過去用的相對路徑（加入頁「你已經加入了」的〔👪 幫家人或朋友加入〕）。"""
+    return f"/liff/add/family?t={make_token(settings, group_id, purpose='family')}"
+
+
+def join_path(settings: Settings, group_id: str) -> str:
+    """家人朋友頁「先加入自己」連到加入頁的相對路徑。"""
+    return f"/liff/add/join?t={make_token(settings, group_id, purpose='join')}"
+
+
 def setup_url(settings: Settings, group_id: str) -> str | None:
     """〔⚙️ 開始設定〕／〔⚙️ 修改設定〕的設定網頁（2026-12-16）：同一個 LIFF app 的子路徑 /setup → /liff/add/setup。
     token purpose＝setup。沒設定 LIFF → None（照舊精靈按鈕）。
@@ -392,25 +626,40 @@ def report_url(settings: Settings, group_id: str) -> str | None:
 
 # ---- 表單資料（唯讀；不回傳 LINE userId）----
 
+NO_CARETAKER = "沒有人負責"        # 代加入的人沒有有效負責人時，選單上的說明（virtual-members §5.0）
+
 def form_data(db, settings: Settings, group_id: str, user_id: str) -> dict | None:
-    """user_id 必須是該群組已登記、啟用的成員；否則 None。"""
+    """user_id 必須是該群組已登記、啟用的成員（只認真人，kind='line'）；否則 None。
+    付款人／分攤者選單照 active_roster（含代加入的成員）；defaultIds＝預設名單（新帳預設勾這些人，
+    virtual-members §5.5）。代加入的人多一個說明欄 note（「阿明負責」／「沒有人負責」）；name 仍是原本的名字，
+    網頁送出的也是它。"""
+    from . import group_conf, virtual
     from .context import tz
     with db.read() as conn:
         rows = ledger.active_roster(conn, group_id)
         ready = ledger.roster_ready(conn, group_id)
         used = ledger.used_currencies(conn, group_id)
-    me = next((r for r in rows if r["line_user_id"] == user_id), None)
+        max_split = group_conf.max_split(conn, settings, group_id)     # 當下的值（含不在預設名單的人）
+    me = next((r for r in rows if r["kind"] == "line" and r["line_user_id"] == user_id), None)
     if me is None:
         return None
+
+    def member(r) -> dict:
+        out = {"id": r["member_id"], "name": ledger.label(r)}
+        if virtual.is_virtual(r):
+            by = virtual.caretaker_row(r, rows)
+            out["note"] = f"{ledger.label(by)}負責" if by is not None else NO_CARETAKER
+        return out
     return {
-        "members": [{"id": r["member_id"], "name": ledger.label(r)} for r in rows],
+        "members": [member(r) for r in rows],
+        "defaultIds": [r["member_id"] for r in rows if r["in_default"]],
         "me": me["member_id"],
         "currencies": form_currencies(settings, used),
         "currencyNames": {c: currency.name(c) for c in currency.CODES},
         "defaultCurrency": settings.default_currency,
         "today": datetime.now(tz(settings)).date().isoformat(),
         "rosterReady": bool(ready),
-        "maxSplit": settings.max_split,
+        "maxSplit": max_split,
         "maxDescription": MAX_DESCRIPTION,
     }
 

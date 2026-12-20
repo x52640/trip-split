@@ -260,3 +260,17 @@ def test_text_prompt_has_no_trip_or_search():
     assert text_prompt() == TEXT_PROMPT
     assert "itinerary" not in TEXT_PROMPT.lower() and "Malaysia" not in TEXT_PROMPT
     assert "needs_search" not in TEXT_PROMPT and "location_en" not in TEXT_PROMPT
+
+
+def test_extract_text_drops_program_only_also_field(tmp_path):
+    """模型輸出裡寫了只給程式用的「這筆也算她」（_also，頂層與每一筆）→ 一律丟掉（virtual-members §5.4-B）。"""
+    from .conftest import intent
+    out = intent(amount="120", payer="m2")
+    out["_also"] = ["m3"]
+    script, _ = make_cli(tmp_path, output=out)
+    token_file = tmp_path / "token"
+    token_file.write_text(TOKEN)
+    ex = ClaudeCliExtractor(str(script), str(token_file), "sonnet", tmp_path / "sandbox", text_model="haiku")
+    ti = asyncio.run(ex.extract_text("晚餐 120 阿明付", [MemberRef("m2", "阿明"), MemberRef("m3", "小王")], "m1",
+                                     "2027-01-10", 10))
+    assert ti.include_keys == []

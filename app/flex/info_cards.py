@@ -24,20 +24,34 @@ def text_card(text: str, buttons: list[dict] | None = None, accent: str = DARK,
     return message([bubble], alt or text)
 
 
-def members_message(title: str, members: list[dict], footer: list[str], alt: str) -> dict | None:
+def members_message(title: str, members: list[dict], footer: list[str], alt: str,
+                    actions: list[dict] | None = None, named: list[dict] | None = None,
+                    named_title: str | None = None) -> dict | None:
     """成員名單：每人一列（粗體名字＋停用標籤），別名在下面一行小灰字；未登記等說明放最後。
-    member：name, aliases（list）, active。"""
-    body: list[dict] = []
-    for i, m in enumerate(members, 1):
-        head = [_t(f"{i}. {m['name']}", "sm", weight="bold", wrap=True, flex=1,
-                   color=DARK if m["active"] else GREY)]
+    member：name, aliases（list）, active，可選 data（postback：整列可以點，例：開成員卡 cmd=vm_card）。
+    named：不在「全部分」裡的人，另一段（小標題 named_title），列的樣子一樣、不編號。
+    actions：底下的按鈕（postback／uri action；例〔👪 幫家人或朋友加入〕）。"""
+    def row(m: dict, head_text: str, first: bool) -> dict:
+        head = [_t(head_text, "sm", weight="bold", wrap=True, flex=1, color=DARK if m["active"] else GREY)]
         if not m["active"]:
             head.append(_t("停用", "xxs", color=RED, flex=0, gravity="center"))
+        if m.get("data"):
+            head.append(_t("›", "sm", color=GREY, flex=0, gravity="center"))
         rows = [{"type": "box", "layout": "horizontal", "spacing": "sm", "contents": head}]
         if m["aliases"]:
             rows.append(_t("別名：" + "、".join(m["aliases"]), "xxs", color=GREY, wrap=True))
         box = {"type": "box", "layout": "vertical", "contents": rows}
-        body.append({**box, "margin": "md"} if i > 1 else box)
+        if m.get("data"):
+            box["action"] = {"type": "postback", "label": m["name"][:20], "data": m["data"],
+                             "displayText": f"（{m['name'][:20]}的設定）"}
+        return box if first else {**box, "margin": "md"}
+
+    body: list[dict] = [row(m, f"{i}. {m['name']}", i == 1) for i, m in enumerate(members, 1)]
+    if named:
+        if body:
+            body.append(_sep())
+        body.append(_t(named_title or "", "xxs", color=GREY, margin="sm" if body else "none"))
+        body += [row(m, m["name"], False) for m in named]
     if footer:
         if body:
             body.append(_sep())
@@ -46,6 +60,9 @@ def members_message(title: str, members: list[dict], footer: list[str], alt: str
               "header": {"type": "box", "layout": "vertical", "contents": [
                   _t(title, "md", weight="bold", color=DARK, wrap=True)]},
               "body": {"type": "box", "layout": "vertical", "contents": body or [_t("—", "sm", color=GREY)]}}
+    if actions:
+        btns = [{"type": "button", "style": "secondary", "height": "sm", "flex": 1, "action": a} for a in actions]
+        bubble["footer"] = {"type": "box", "layout": "vertical", "spacing": "sm", "contents": _button_rows(btns, 1)}
     return message([bubble], alt)
 
 

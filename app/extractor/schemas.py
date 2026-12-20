@@ -88,7 +88,7 @@ INTENTS = ("expense", "chat", "fx_quote", "query", "settle", "edit", "repay", "c
 # intent=command：使用者要做某個固定指令（但沒照格式打）；程式寫入前一定先給「要這樣設定嗎？」確認卡
 COMMAND_NAMES = ("我是", "別名", "成員", "名單確認", "成員停用", "成員啟用", "明細", "結算", "確認", "改", "刪",
                  "還款", "匯率", "說明", "選單", "設定", "表單", "分帳", "學到的", "忘記", "介紹",
-                 "帳本", "加人", "加入", "後台")
+                 "帳本", "加人", "加入", "後台", "加成員", "成員改名")
 _DATE = r"^\d{4}-\d{2}-\d{2}$"
 
 MAX_TEXT_ITEMS = 12
@@ -96,7 +96,7 @@ MAX_COMMANDS = 3
 QUERY_VIEWS = ("list", "spending", "personal", "pending")
 _DATE_SCOPE = r"^\d{4}-\d{2}-\d{2}(\.\.\d{4}-\d{2}-\d{2})?$"
 OPTIONAL_TEXT_KEYS = ("items", "commands", "view", "date_scope", "category", "person", "options", "currency",
-                      "portions", "rest", "understanding", "amount_text")
+                      "portions", "rest", "understanding", "amount_text", "new_people")
 AMOUNT_TEXT_CAP = 30
 # 金額的原文寫法（2026-12-10）：原文用中文數字、k 或簡單算式寫的，amount 填換算後的數字、amount_text 抄原文寫法，
 # 程式換算核對；原文就是阿拉伯數字 → null（或等於 amount）
@@ -151,13 +151,22 @@ RESOLVED_SCHEMA: dict[str, Any] = {
     },
 }
 
+# 記帳當下發現名單上沒有的人（virtual-members §5.4-A）：頂層定義一次暫時代號（n1、n2…），成員欄位與選項只引用代號。
+# name＝原句裡的稱呼；label＝name 只是稱謂時，模型給的以發話者暱稱開頭的名字；maybe＝可能就是名單上這位的成員 key。
+MAX_NEW_PEOPLE = 3
+TEMP_KEY_RE = r"^n\d{1,2}$"
+NEW_PEOPLE_SCHEMA: dict[str, Any] = {"type": "array", "maxItems": MAX_NEW_PEOPLE, "items": {
+    "type": "object", "additionalProperties": False, "required": ["key", "name", "label", "maybe"],
+    "properties": {"key": {"type": "string"}, "name": {"type": "string"}, "label": {"type": ["string", "null"]},
+                   "maybe": {"type": "array", "items": {"type": "string"}}}}}
+
 TEXT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     # understanding 放第一個：模型先用一兩句寫出理解，再填其他欄位（只記 log／回歸測試看，不給使用者）
     "required": ["understanding", "intent", "amount", "amount_text", "description", "payer", "participants", "exclude", "portions",
                  "rest", "date", "needs_clarification", "clarification_reason", "settle_currency", "detail", "items", "commands", "view", "date_scope",
-                 "category", "person", "options", "currency"],
+                 "category", "person", "options", "currency", "new_people"],
     "properties": {
         "understanding": {"type": "string"},
         "intent": {"enum": list(INTENTS)},
@@ -183,6 +192,7 @@ TEXT_SCHEMA: dict[str, Any] = {
         "options": {"type": "array", "maxItems": MAX_OPTIONS, "items": {
             "type": "object", "additionalProperties": False, "required": ["label", "resolved"],
             "properties": {"label": {"type": "string", "maxLength": 20}, "resolved": RESOLVED_SCHEMA}}},
+        "new_people": NEW_PEOPLE_SCHEMA,
         "commands": {"type": "array", "maxItems": MAX_COMMANDS, "items": {
             "type": "object", "additionalProperties": False, "required": ["name", "args"],
             "properties": {"name": {"enum": list(COMMAND_NAMES)}, "args": {"type": ["string", "null"]}}}},

@@ -243,8 +243,9 @@ def build(conn, gs: Settings, group_id: str, me_id: int | None, now: datetime | 
     tzinfo = tz(gs)
     names = ledger.all_names(conn, group_id)
     member_rows = {r["member_id"]: r for r in conn.execute(
-        "SELECT member_id, line_user_id, registered, active FROM members WHERE group_id=?", (group_id,))}
-    by_user = {r["line_user_id"]: m for m, r in member_rows.items() if r["line_user_id"]}
+        "SELECT member_id, line_user_id, registered, active, kind FROM members WHERE group_id=?", (group_id,))}
+    # 操作者對照只認真人（virtual-members §5.2 鐵則 5）
+    by_user = {r["line_user_id"]: m for m, r in member_rows.items() if r["line_user_id"] and r["kind"] == "line"}
 
     def name(mid) -> str:
         return str(names.get(mid, f"成員{mid}")) if mid is not None else "?"
@@ -336,11 +337,11 @@ def build(conn, gs: Settings, group_id: str, me_id: int | None, now: datetime | 
     used = {e["payer"] for e in expenses} | {m for e in expenses for m, _ in e["shares"]}
     members = []
     for m, r in sorted(member_rows.items()):
-        if not ((r["registered"] and r["active"]) or m in used):
+        live = bool(r["registered"] and r["active"] and r["kind"] != "void")    # 作廢列不算啟用（看 kind，不靠旗標）
+        if not (live or m in used):
             continue
         n = names[m]
-        members.append({"id": m, "name": str(n), "short": cell_name(n, SHORT_NAME_PX, "xs"),
-                        "active": bool(r["registered"] and r["active"])})
+        members.append({"id": m, "name": str(n), "short": cell_name(n, SHORT_NAME_PX, "xs"), "active": live})
 
     categories = {**{k: v for k, v in summary.CATEGORY_NAMES.items()}, "repayment": "💸 還款"}
     return {

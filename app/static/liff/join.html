@@ -25,6 +25,7 @@
   .preview { font-size: 14px; background: var(--bg); border-radius: 8px; padding: 8px 10px; margin: 6px 0 0; word-break: break-all; }
   #status { text-align: center; color: var(--grey); padding: 48px 16px; white-space: pre-line; }
   #done h2 { font-size: 18px; margin: 0 0 6px; }
+  #done .family { display: block; margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--green); color: #fff; text-align: center; font-weight: 600; text-decoration: none; }
   #fallback textarea { width: 100%; font: inherit; font-size: 14px; min-height: 72px; resize: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
   #fallback .copy { background: var(--green); color: #fff; margin-top: 8px; width: 100%; }
   [hidden] { display: none !important; }
@@ -38,6 +39,7 @@
   <section id="done" class="card" hidden>
     <h2 id="doneTitle"></h2>
     <p class="hint" id="doneHint" style="margin:0"></p>
+    <a id="familyLink" class="family" href="#" hidden>👪 幫家人或朋友加入</a>
   </section>
 
   <form id="form" hidden novalidate>

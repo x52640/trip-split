@@ -97,7 +97,7 @@ def test_llm_member_list_includes_aliases(ready, fake_extractor):
 def test_typo_suggestion_uses_aliases(ready, fake_line):
     ready.send("別名 阿明 明仔", user=ADMIN)
     out = ready.send("晚餐 120 明子付 全部分")
-    assert out.startswith("👤 找不到成員「明子」") and "阿明" in out
+    assert out.startswith("名單上沒有「明子」") and "是名單上的「阿明」" in out     # VM-08：同一張新增卡附候選
 
 
 def test_dinner_word_after_amount_is_not_a_unit():

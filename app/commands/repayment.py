@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .. import entries, ledger
+from .. import entries, group_conf, ledger, virtual
 from .. import format as fmt
 from ..config import Settings
 from .. import currency as cur
@@ -28,10 +28,12 @@ def repay(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
         return Reply([REPAY_FORMAT], {"error": "format"})
     if m[3] and m[5]:
         return Reply(["幣別寫了兩次；" + REPAY_FORMAT], {"error": "format"})
-    ids = [_members(conn, ctx, [w]) for w in (m[1], m[2])]
+    ids = [_members(conn, ctx, [w], repayment=True) for w in (m[1], m[2])]
     for r in ids:
         if isinstance(r, str):
             return Reply([r + "\n" + REPAY_FORMAT], {"error": "member"})
+    if any(len(r) != 1 for r in ids):
+        return Reply([REPAY_FORMAT], {"error": "member"})
     (payer,), (payee,) = ids
     if err := repay_forbidden(conn, settings, ctx, payer, payee):
         return err
@@ -48,13 +50,30 @@ def repay(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
 
 
 def repay_forbidden(conn, settings: Settings, ctx: Ctx, payer: int, payee: int) -> Reply | None:
-    """還款的人要不同；只有付款人、收款人本人或管理員可以登記。可以 → None。"""
+    """還款的人要不同；只有付款人、收款人本人、有效負責人或管理員可以登記。可以 → None。"""
     if payer == payee:
         return Reply(["還款要寫兩個不同的人：還款 小王 給 Remus 700"], {"error": "repay_invalid"})
+    parties = [conn.execute("SELECT * FROM members WHERE group_id=? AND member_id=?",
+                            (ctx.group_id, mid)).fetchone() for mid in (payer, payee)]
+    if any(row is None or not row["registered"] or virtual.is_void(row) for row in parties):
+        return Reply(["找不到已登記的成員"], {"error": "member"})
+    if _is_admin(settings, ctx):
+        return None
     sender = ledger.member_by_user(conn, ctx.group_id, ctx.user_id or "")
-    if not _is_admin(settings, ctx) and (sender is None or sender["member_id"] not in (payer, payee)):
-        return Reply(["只有還錢的人、收錢的人或管理員可以登記這筆還款"], {"error": "forbidden"})
-    return None
+    if sender is not None:
+        mid = sender["member_id"]
+        if mid in (payer, payee) and sender["registered"] and sender["active"]:
+            return None
+        if any(virtual.is_virtual(row) and row["caretaker_id"] == mid
+               and virtual.valid_caretaker(conn, ctx.group_id, mid) for row in parties):
+            return None
+    virtual_ids = [row["member_id"] for row in parties if virtual.is_virtual(row)]
+    message = "只有還錢的人、收錢的人或管理員可以登記這筆還款"
+    if virtual_ids:
+        roster = entries.Roster(conn, ctx.group_id)
+        names = "、".join(roster.label(mid) for mid in virtual_ids)
+        message = f"只有還錢的人、收錢的人、{names}的負責人或管理員可以登記這筆還款"
+    return Reply([message], {"error": "forbidden"})
 
 
 def record_repay(conn, settings: Settings, ctx: Ctx, payer: int, payee: int, amount: int, currency: str,
@@ -63,11 +82,6 @@ def record_repay(conn, settings: Settings, ctx: Ctx, payer: int, payee: int, amo
     occurred_on：YYYY-MM-DD（卡片帶著原句的日期，如「昨晚」）；None → 今天。"""
     if not _sender_ok(conn, settings, ctx):
         return Reply([entries.NOT_REGISTERED], {"error": "not_registered"})
-    for mid in (payer, payee):
-        row = conn.execute("SELECT registered, active FROM members WHERE group_id=? AND member_id=?",
-                           (ctx.group_id, mid)).fetchone()
-        if row is None or not row["registered"] or not row["active"]:
-            return Reply(["找不到已登記、啟用中的成員"], {"error": "member"})
     if err := repay_forbidden(conn, settings, ctx, payer, payee):
         return err
     if not cur.is_supported(currency):
@@ -76,8 +90,9 @@ def record_repay(conn, settings: Settings, ctx: Ctx, payer: int, payee: int, amo
                              occurred_on or local_date(settings, ctx.event_at).isoformat(),
                              "text", 0, description="還款", kind="repayment")
     try:
-        seq = ledger.create_expense(conn, ctx.group_id, ctx.event_id, ctx.user_id, item, settings.max_split,
-                                      max_amount_minor=settings.max_amount_minor)
+        seq = ledger.create_expense(conn, ctx.group_id, ctx.event_id, ctx.user_id, item,
+                                    group_conf.max_split(conn, settings, ctx.group_id),
+                                    max_amount_minor=settings.max_amount_minor)
     except ledger.LedgerError as exc:
         return Reply([str(exc)], {"error": "repay_invalid"})
     v = ledger.expense_view(conn, ctx.group_id, seq)

@@ -6,9 +6,9 @@ import asyncio
 import dataclasses
 import logging
 
-from .. import clarify, commands, hosts, intent, learn, ledger, liff, purge, setup
+from .. import clarify, commands, hosts, inline_add, intent, learn, ledger, liff, purge, setup
 from ..context import BudgetExceeded, Ctx, JobClosed, Reply
-from ..entries import EntryPlan, IntentPlan
+from ..entries import EntryPlan, IntentPlan, UnknownWait
 from ..extractor import ExtractorError
 from .events import STALE_BUTTON, postback_command, replace_mentions, stale_postback, strip_self_mentions
 
@@ -122,6 +122,14 @@ class TextHandlersMixin:
                 raw = msg.get("text", "")
                 await self._handle_quick(job, payload, lambda: commands.write(
                     self.db, self.settings, ctx, lambda conn: commands.liff_join(conn, self.settings, ctx, raw)))
+                return
+            # 家人朋友網頁送出的「👪 代加入：…」「👪 修改家人朋友…」「👪 加回上次同行的人：…」：不用 @，身分是發訊者、照現況重驗（不進 LLM；VM-06）
+            if not mentioned and self.settings.liff_enabled and liff.is_family_message(msg.get("text", "")):
+                raw = msg.get("text", "")
+                handler = (commands.liff_family_add if liff.is_family_add(raw)
+                           else commands.liff_family_readd if liff.is_family_readd(raw) else commands.liff_family_edit)
+                await self._handle_quick(job, payload, lambda: commands.write(
+                    self.db, self.settings, ctx, lambda conn: handler(conn, self.settings, ctx, raw)))
                 return
             # 設定網頁送出的「⚙️ 設定：國家 …｜出發 …｜回程 …｜人數 N」：不用 @，權限用發訊者重查（不進 LLM）
             if not mentioned and self.settings.liff_enabled and liff.is_setup_message(msg.get("text", "")):
@@ -254,6 +262,9 @@ class TextHandlersMixin:
         if isinstance(reply, Ctx):      # 選了正確的成員名字 → 用新內容當一般指令重跑
             await self._handle_command(job, payload, reply)
             return
+        if isinstance(reply, inline_add.RuleRerun):   # 規則路徑的新增卡按了加入 → 重跑原句（第二段）
+            await self._run_rule_rerun(job, payload, reply)
+            return
         if isinstance(reply, learn.Resolved):   # 選了「語義不明」的某個選項 → 照一般意圖路徑
             await self._run_resolved(job, payload, reply)
             return
@@ -261,6 +272,10 @@ class TextHandlersMixin:
 
     async def _handle_command(self, job, payload: dict, ctx: Ctx) -> None:
         if self._remaining(job) <= self.settings.reply_reserve_sec:
+            if (rr := inline_add.RULE_RESUME.get()) is not None:
+                # 規則路徑第二段：人已經加入（第一段已提交）→ 照逾時回「X已加入；這筆還沒記：處理逾時」＋〔接著記這筆〕
+                await self._rule_failed(job, payload, rr, "expired", "budget_exceeded", "處理逾時")
+                return
             await asyncio.to_thread(self._finish, ctx.event_id, "expired", "skipped", "budget_exceeded")
             return
         try:
@@ -272,6 +287,12 @@ class TextHandlersMixin:
             return
         if isinstance(outcome, Ctx):            # 打字回答了「成員是誰」→ 用換好名字的內容重跑
             await self._handle_command(job, payload, outcome)
+            return
+        if isinstance(outcome, inline_add.RuleRerun):
+            await self._run_rule_rerun(job, payload, outcome)
+            return
+        if isinstance(outcome, UnknownWait):    # 名單上沒有這個人、要用的圖還在下載：等下載再出卡（§5.4-F）
+            self._spawn(self._unknown_wait(job, payload, ctx, outcome))
             return
         if isinstance(outcome, learn.Resolved):
             await self._run_resolved(job, payload, outcome)
@@ -292,6 +313,40 @@ class TextHandlersMixin:
             self._spawn(self._run_fx(job, payload, ctx))   # 連網，不擋其他指令
             return
         await self._deliver(job, payload, outcome)
+
+    async def _run_rule_rerun(self, job, payload: dict, rr) -> None:
+        """規則路徑的第二段（virtual-members §5.4-F）：原句照一般路由重跑（模型可用就用）。
+        - 群組設定重新載入（第一段改了名單與人數）；「今天」與圖片照題目存的（rr.ctx 已換好）；
+        - Ctx.resume：寫帳與關掉「接著記這筆」在同一個交易（重按、重送只記一筆）；
+        - RULE_RESUME：這個事件（含背景的模型／讀圖工作）送出回覆前照三種結果組回覆（_deliver）。"""
+        from .. import group_conf
+        from ..context import ResumeGone, respond
+        from .events import _GROUP_SETTINGS
+        token = rule = None
+        try:
+            if rr.resume is not None:
+                await asyncio.to_thread(self._restart_resume, rr.resume, rr.ctx.event_id)
+                gs = await asyncio.to_thread(group_conf.for_group, self.db, self._settings, rr.ctx.group_id)
+                token = _GROUP_SETTINGS.set(gs)
+            rule = inline_add.RULE_RESUME.set(rr if rr.resume is not None else None)
+            try:
+                await self._handle_command(job, payload, rr.ctx)
+            except ResumeGone:            # 別的按鈕事件已經記好或關掉
+                reply = await asyncio.to_thread(respond, self.db, self.settings, dataclasses.replace(rr.ctx, resume=None),
+                                                Reply([inline_add.DONE], {"choice": inline_add.GO_KIND, "error": "choice"}))
+                await self._deliver(job, payload, reply)
+            except (JobClosed, BudgetExceeded):
+                raise
+            except Exception:
+                if rr.resume is None:
+                    raise
+                log.exception("規則路徑重跑原句失敗 event=%s", rr.ctx.event_id)
+                await self._fail_open(job, payload, "internal_error", "處理失敗，請稍後再試")
+        finally:
+            if rule is not None:
+                inline_add.RULE_RESUME.reset(rule)
+            if token is not None:
+                _GROUP_SETTINGS.reset(token)
 
     # ---- 成員名稱 ----
 

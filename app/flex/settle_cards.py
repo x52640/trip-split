@@ -29,8 +29,11 @@ def _notes(d: Derivation, rate, pending: int) -> list[str]:
     return notes
 
 
-def _transfers(d: Derivation, names: dict[int, str], width: float = PHONE_GIGA_PX - 20) -> list[dict]:
-    """「👉 A → B 金額」一行放得下最好：名字太長時兩邊各分一半剩下的寬度，放不下就換別名（仍會換行，不會切字）。"""
+def _transfers(d: Derivation, names: dict[int, str], width: float = PHONE_GIGA_PX - 20,
+               who: dict[int, str] | None = None) -> list[dict]:
+    """「👉 A → B 金額」一行放得下最好：名字太長時兩邊各分一半剩下的寬度，放不下就換別名（仍會換行，不會切字）。
+    who：轉帳行專用的名字（代加入的人寫「奶奶（阿明負責）」，virtual-members §5.7）；None＝names。"""
+    names = who or names
     if not d.transfers:
         return [_t(offset_text(d.currency) if d.offset else "已結清 🎉", "sm", color=GREEN, margin="sm", wrap=True)]
     out = []
@@ -61,7 +64,7 @@ def _people_table(d: Derivation, names: dict[int, str], labels: tuple[str, str, 
 
 def summary_bubble(d: Derivation, names: dict[int, str], rate, pending: int,
                    check: bool = False, extra_note: str | None = None, note: str | None = None,
-                   target: str | None = None) -> dict:
+                   target: str | None = None, who: dict[int, str] | None = None) -> dict:
     """應負擔｜實付｜淨額 表＋轉帳。target：一次性結算目標（〔明細〕帶著，§5.4）。"""
     notes = ([note] if note else []) + _notes(d, rate, pending) + ([extra_note] if extra_note else [])
     body = _people_table(d, names, ("應負擔", "實付", "淨額"), "none")
@@ -70,7 +73,7 @@ def summary_bubble(d: Derivation, names: dict[int, str], rate, pending: int,
         body.append(_t(f"驗算：淨額加總 = {amount(d.currency, total)} " + ("✅" if total == 0 else "❌"), "xxs",
                        color=GREY, margin="sm"))
     body.append(_sep())
-    body += _transfers(d, names)
+    body += _transfers(d, names, who=who)
     detail = pb_button(POSTBACKS["settle_detail"][0], f"cmd=settle_detail&cur={target}",
                        POSTBACKS["settle_detail"][1]) if target else "settle_detail"
     return _wide(_bubble(_header(f"💰 結算（{d.currency}，{d.count} 筆）", notes), body, "giga",
@@ -201,7 +204,8 @@ def list_bubbles(d: Derivation, names: dict[int, str], desc: dict[int, str], rat
     return bubbles
 
 
-def alt_text(derivs: list[Derivation], names: dict[int, str], rate=None) -> str:
+def alt_text(derivs: list[Derivation], names: dict[int, str], rate=None, who: dict[int, str] | None = None) -> str:
+    names = who or names
     parts = []
     for d in derivs:
         for a, b, v in d.transfers:
@@ -227,10 +231,10 @@ def _with_report(bubbles: list[dict], report_url: str | None) -> list[dict]:
 
 
 def compact_summary_bubble(d: Derivation, names: dict[int, str], rate, pending: int, ledger_url: str,
-                           note: str | None = None) -> dict:
+                           note: str | None = None, who: dict[int, str] | None = None) -> dict:
     """人多的群組（≥ COMPACT_FROM）的結算卡：只留「誰給誰多少」；每人一列的表交給網頁帳本。"""
     notes = ([note] if note else []) + _notes(d, rate, pending)
-    body = [_t("誰給誰", "xs", weight="bold"), *_transfers(d, names),
+    body = [_t("誰給誰", "xs", weight="bold"), *_transfers(d, names, who=who),
             _t(LEDGER_HINT, "xxs", color=GREY, wrap=True, margin="md")]
     return _wide(_bubble(_header(f"💰 結算（{d.currency}，{d.count} 筆）", notes), body, "giga",
                          buttons=[uri_button(LEDGER_OPEN_LABEL, ledger_url), "today"]))
@@ -263,17 +267,18 @@ def compact_detail_bubble(derivs: list[Derivation], names: dict[int, str], rate,
 def settle_message(derivs: list[Derivation], pending: int, names: dict[int, str],
                    rate=None, ledger_url: str | None = None, note: str | None = None,
                    target: str | None = None, group_size: int | None = None,
-                   report_url: str | None = None) -> dict | None:
+                   report_url: str | None = None, who: dict[int, str] | None = None) -> dict | None:
     """note：例「台幣結算需要匯率…」（要台幣但沒有任何匯率，退回原幣分開時），放在每張卡的灰字說明最前面。
-    group_size ≥ COMPACT_FROM 且有網頁帳本 → 精簡卡（只留轉帳＋開網頁）；沒有網頁帳本 → 照舊完整卡。"""
+    group_size ≥ COMPACT_FROM 且有網頁帳本 → 精簡卡（只留轉帳＋開網頁）；沒有網頁帳本 → 照舊完整卡。
+    who：轉帳行專用的名字（代加入的人寫「奶奶（阿明負責）」）；每人一列的表照舊用 names。"""
     if not derivs:
         return None
-    alt = (note + "｜" if note else "") + alt_text(derivs, names, rate)
+    alt = (note + "｜" if note else "") + alt_text(derivs, names, rate, who)
     alt = alt if len(alt) <= MAX_ALT else alt[: MAX_ALT - 1] + "…"
     if compact(group_size) and ledger_url:
-        return message(_with_report([compact_summary_bubble(d, names, rate, pending, ledger_url, note)
+        return message(_with_report([compact_summary_bubble(d, names, rate, pending, ledger_url, note, who)
                                      for d in derivs], report_url), alt)
-    return message(_with_ledger([summary_bubble(d, names, rate, pending, note=note, target=target)
+    return message(_with_ledger([summary_bubble(d, names, rate, pending, note=note, target=target, who=who)
                                  for d in derivs], ledger_url, report_url), alt)
 
 

@@ -21,7 +21,7 @@ def _split_text(roster: Roster, payer: int, ids: list[int], item: NewExpense | N
         return [f"付款人：{roster.label(payer)}",
                 "分攤：" + "、".join(f"{roster.label(m)} {cur_tbl.format_amount(item.currency or None, v)}"
                                      for m, v in shares)]
-    everyone = sorted(ids) == sorted(r["member_id"] for r in roster.active)
+    everyone = sorted(ids) == sorted(r["member_id"] for r in roster.default)   # 「全部」＝預設名單
     who = f"全部 {len(ids)} 人" if everyone else "、".join(roster.label(i) for i in ids)
     return [f"付款人：{roster.label(payer)}", f"分攤：{who}"]
 
@@ -65,11 +65,10 @@ def ask_reply(conn, settings: Settings, ctx: Ctx, ask: Ask) -> Reply:
         hint = ("也可以打幣別回答，例：@我 日圓／@我 取消" if pl.get("any")
                 else f"也可以打：{'／'.join(f'@我 {c}' for c in pl['choices'])}／@我 取消")
     elif ask.kind == "member":
-        title = f"👤 找不到成員「{pl['name']}」"
-        read = [f"你剛剛說：{pl['shown']}"]
-        question = "你是指誰？"
-        options = [(f"m{c['id']}", c["name"]) for c in pl["candidates"]] + [("cancel", "取消")]
-        hint = "也可以直接打名字，例：@我 " + pl["candidates"][0]["name"]
+        # 名單上沒有這個人（規則路徑；virtual-members §5.4-F）：跟模型路徑同一張新增卡（加入／是名單上的某某），
+        # 零候選也出卡；N 人分對不上又沒有候選、或不能加又沒有候選 → 不出題目，回文字（inline_add.rule_card）
+        from .. import inline_add
+        return inline_add.rule_card(conn, settings, ctx, pl)
     else:   # clarify
         title = "❓ 需要確認"
         read = [pl["reason"].removeprefix("需要確認：")]
@@ -110,14 +109,19 @@ def currency_choice(db: Database, settings: Settings, ctx: Ctx, item: NewExpense
         return ask_reply(conn, settings, ctx, Ask("currency", payload))
 
 
-def member_choice(db: Database, settings: Settings, ctx: Ctx, exc: UnknownMember) -> Reply:
-    """名字打錯：有相近成員 → 按鈕選；沒有 → 照舊回錯誤文字。選了之後用正確名字重跑這句。"""
-    if not exc.candidates or not ctx.user_id:
+def member_choice(db: Database, settings: Settings, ctx: Ctx, exc: UnknownMember, info: dict | None = None,
+                  images: list[str] | None = None) -> Reply:
+    """名單上沒有這個名字（規則路徑；virtual-members §5.4-F）：出新增卡（加入／是名單上的某某／取消）。
+    info：分法對到 §5.4-B 的哪一列（plan.split_info）；images：出卡前選定的圖片訊息編號（重跑只用這幾張）。
+    按了之後用原句（或換成選的名字）照一般路由重跑；「今天」照原句那則訊息的時間。"""
+    from ..inline_add import MAX_CANDIDATES
+    if not ctx.user_id:
         return Reply([str(exc)], {"error": "entry"})
     shown = re.sub(r"⟦\d+⟧", "@某人", ctx.text)[:60]
     payload = {"name": exc.name, "text": ctx.text, "mentions": list(ctx.mentions), "quoted": ctx.quoted_id,
                "shown": shown, "candidates": [{"id": r["member_id"], "name": ledger.label(r), "aliases": aliases_of(r)}
-                               for r in exc.candidates]}
+                                              for r in exc.candidates[:MAX_CANDIDATES]],
+               "split": info or {"row": 4}, "images": images, "said_at": ctx.said_at or ctx.event_at}
     with db.write() as conn:
         ensure_open(conn, ctx, settings)
         return ask_reply(conn, settings, ctx, Ask("member", payload))

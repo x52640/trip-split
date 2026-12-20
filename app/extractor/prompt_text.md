@@ -13,9 +13,22 @@ match it. Unused fields: null / false / [] (rest null, amount_text null).
 
 General rules
 - People: member fields (payer, participants, exclude, portions, rest, weights, person) use ONLY the member keys
-  given; command args use names (see command). 我 = the sender. Names may be nicknames or aliases (the member list
-  shows both); "@Name" is that member and must appear in a member field of your answer. Never invent a key; a
-  named person who is not a member → for an expense, ask (needs_clarification).
+  given (or a new_people key, below); command args use names (see command). 我 = the sender. Names may be
+  nicknames or aliases (the member list shows both); "@Name" is that member and must appear in a member field of
+  your answer. Never invent a key.
+- A person clearly taking part in this expense or repayment who is not in members: still read the whole message,
+  without asking. Add them to new_people [{key: "n1", "n2"…, name: how the message calls them (the whole phrase if
+  it says whose: 「阿明的老婆」), label: null, except when name is only a relation word saying nobody's (老婆、我媽、小孩):
+  then the sender's name + 的 + that word (sender Remus: 「Remus的老婆」); maybe: keys of members who may be this person}] and use the key
+  in member fields (not person). Put them in a list of who shares only if the message says they share (not for
+  全部／大家 or no stated sharers). Not sure it is a person (老婆餅) or who it is → ask as before. A relation word
+  without whose means the sender's relative; cared_by never proves a member is that relative: if unsure, new_people
+  with maybe.
+- Some members have extra fields. cared_by = the key of another member who handles the money matters of this
+  person (who has no LINE account): only a hint, never proof of a family relation. in_all false = this person is
+  not part of 「全部／大家」 or of an unstated "who shares": never put them in a list you write (participants, rest)
+  unless the message names them. When the message adds them to everyone (「全部加小宇」), list the sharers one by
+  one: every member without in_all false, plus them.
 - Amounts: only numbers WRITTEN in the message. If written in Chinese numerals, with k, or as a simple calculation,
   put the converted number in amount and copy that part of the message exactly into amount_text (the program
   converts it again and checks); otherwise amount_text null. Never derive anyone's share or a remainder (the
@@ -78,9 +91,10 @@ Commands (all exist; the user types "@bot" + the command). If the user wants one
   from the member list first ("@Name" → Name): "帥哥馬克 M 小馬", "帥哥馬克 刪 M"; replace = the same two commands with
   the name first. Never put a name first for the sender's own aliases. A question about aliases (「我的別名有哪些」)
   sets nothing: it is 成員.
-- 成員 — member list.  名單確認 — confirm the roster.  成員停用 X / 成員啟用 X — (admin) deactivate / reactivate.
+- 成員 — member list; 成員 X — X's member card.  成員改名 X Y — rename added person X to Y.  名單確認 — confirm the roster.  成員停用 X / 成員啟用 X — (admin) deactivate / reactivate.
 - 加人 — steps for adding a NEW person to the group (「我們要加人」「新朋友怎麼加入」「多一個人怎麼辦」).
   加入 — the SENDER wants to join the ledger themselves (「我也要一起記帳」「我要怎麼加入」).
+  加成員 X Y — add NAMED people who are not in the LINE group, e.g. family (「奶奶沒有LINE，幫她加進來」 → args "奶奶").
 - 明細 / 明細 今天 / 明細 YYYY-MM-DD.  結算 / 結算 明細 / 結算 台幣 / 結算 原幣.  確認 #N.  改 #N 金額 350 / 改 #N 付款人 X.
   刪 #N.  還款 我 給 阿明 700.
 - 匯率 CODE 數字 — (admin) set the settlement rate (「日幣匯率設成 0.21」 → args "JPY 0.21"). When the message names
@@ -135,9 +149,11 @@ Expense
   put those portions or weights at the top level, without asking (the program tells the user to record it
   separately); never turn a split into a different one. Single expense → [].
 - Asking: needs_clarification true ONLY for recording an expense that misses a fact or has two or more real
-  readings: no amount, two numbers that could be the amount, a person who is not a member, a number that could be
+  readings: no amount, two numbers that could be the amount, a number that could be
   inside the total or a separate purchase, an amount that could be someone's own item or their whole share, a group
-  word (我們、他們) that could mean different sets of people.
+  word (我們、他們) that could mean different sets of people, a word (小孩、老婆) that could be a listed member or
+  just extra shares when the two give different amounts (members include 小宇: 「阿明帶小孩算兩份」 = 阿明 two shares,
+  or 阿明 and 小宇 one share each; no such member → weights, do not ask).
   Ratios or halves (三七分、我出一半) cannot be stored: ask how they want it split. A request to SEE or SETTLE the
   accounts is never needs_clarification. clarification_reason = ONE short, polite Traditional Chinese question (max
   60 characters) to the sender about exactly what is missing (「金額是 299 還是 29.9？」「這筆是誰付的？」
@@ -146,7 +162,9 @@ Expense
   amount_text (same rule as amount), payer, participants (everyone sharing; null = the whole group; never exclude),
   description, portions, rest}; other resolved fields null / false / []. Each option is one full reading of the
   message: only the doubtful part differs between options; everything else written (each share, person, payer)
-  stays in every option, never dropped. The program keeps
+  stays in every option, never dropped. When written numbers disagree (shares adding up to more than the total), one
+  option keeps every written share (amount = their total, rest {members: []}) and another keeps the total without
+  those shares; every option must add up. The program keeps
   the top-level date and currency for every option. Otherwise options [].
 
 Currency
@@ -188,6 +206,8 @@ Examples (members m1=Remus (sender), m2=阿明, m3=小王, m4=阿傑; omitted fi
 - "晚餐 3000，酒 600 阿明出，其他大家分" → expense, amount "3000", payer null, portions [{"amount":"600","members":["m2"]}],
   rest {"members":["m1","m2","m3","m4"]} (阿明出 = 阿明 bears the 600, not the payer)
 - "計程車 300 阿明付" → expense, amount "300", payer "m2", participants null, description "計程車"
+- "晚餐 2000 奶奶付" → expense, amount "2000", payer "n1", participants null,
+  new_people [{"key":"n1","name":"奶奶","label":null,"maybe":[]}]
 - (sender m4) "計程車 300 我付，Remus 出 100 就好，剩下我出" → expense, amount "300", payer "m4",
   portions [{"amount":"100","members":["m1"]}], rest {"members":["m4"]}
 - "燒烤 3000 我付，啤酒 600 裡阿明喝 400、小王喝 200，其他大家分" → expense, amount "3000", payer "m1",

@@ -201,6 +201,7 @@ def test_api_line_name_usable(bot, client, settings, fake_line):
 def test_api_joined_and_inactive(bot, client, settings):
     three(bot)
     body = api(client, settings, "tok-ming").json()
+    assert body.pop("family").startswith("/liff/add/family?t=")     # 〔👪 幫家人或朋友加入〕（VM-06）
     assert body == {"status": "joined", "name": "阿明", "aliases": ["M"]}
     bot.send("成員停用 阿明", user=ADMIN)
     assert api(client, settings, "tok-ming").json()["status"] == "inactive"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .. import entries, ledger
+from .. import entries, ledger, virtual
 from ..config import Settings
 from ..context import Ctx, Reply
 from ..entries import Roster
@@ -33,9 +33,9 @@ def alias_cmd(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
     me = roster.by_user.get(ctx.user_id or "")
     words = arg.split()
     target = me
-    if (row := _alias_target(roster, ctx, words)) is not None:   # 第一個詞是某位成員 → 改那個人的（不是自己就要管理員）
-        if (me is None or row["member_id"] != me["member_id"]) and not _is_admin(settings, ctx):
-            return Reply([ALIAS_FORBIDDEN], {"error": "forbidden"})
+    if (row := _alias_target(roster, ctx, words)) is not None:   # 第一個詞是某位成員 → 改那個人的
+        if not may_edit(conn, settings, ctx, me, row):            # 別人的：管理員，或他的有效負責人
+            return Reply([forbidden_text(row)], {"error": "forbidden"})
         target, words = row, words[1:]
     if target is None:
         return Reply([entries.NOT_REGISTERED], {"error": "not_registered"})
@@ -73,6 +73,23 @@ def alias_cmd(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
 
 
 ALIAS_FORBIDDEN = "只有管理員可以幫別人設別名；幫自己加請打：別名 R Re"
+
+
+def may_edit(conn, settings: Settings, ctx: Ctx, me, row) -> bool:
+    """可以改 row 的別名：自己、管理員，或 row 是代加入的人而發話者是他現在有效的負責人（virtual-members §5.13）。"""
+    if me is not None and row["member_id"] == me["member_id"]:
+        return True
+    if _is_admin(settings, ctx):
+        return True
+    return (me is not None and virtual.is_virtual(row) and row["caretaker_id"] == me["member_id"]
+            and virtual.valid_caretaker(conn, ctx.group_id, me["member_id"]))
+
+
+def forbidden_text(row) -> str:
+    if virtual.is_virtual(row):
+        name = ledger.label(row)
+        return f"只有負責{name}的人或管理員可以幫{name}設別名；幫自己加請打：別名 R Re"
+    return ALIAS_FORBIDDEN
 
 
 def _alias_target(roster: Roster, ctx: Ctx, words: list[str]):

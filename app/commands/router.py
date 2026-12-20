@@ -31,6 +31,7 @@ from .aliases import alias_cmd
 from .natural import defers
 from .choice_resolve import resolve_choice, typed_choice
 from .learned import forget_learned, learned_list, reject_learned
+from . import family, member_card, readd
 
 HELP_WORDS = {"", "說明", "help", "幫助", "用法", "?"}
 SETUP_WORDS = {"設定", "群組設定", "設置", "settings", "setting"}
@@ -108,14 +109,20 @@ def run(db: Database, settings: Settings, ctx: Ctx, llm: bool = True) -> Reply |
         return free_text(db, settings, ctx)       # 固定指令開頭但參數是口語（「我是 Remus, 別名 R」）→ 交給 LLM
     if text == "別名" or text.startswith("別名 "):
         return write(db, settings, ctx, lambda conn: alias_cmd(conn, settings, ctx, text[2:].strip()))
+    if m := re.fullmatch(r"加成員\s*(.+)", text):   # 幫家人或朋友加入：新增卡（只有「加成員」＝上面的加人步驟卡）
+        return write(db, settings, ctx, lambda conn: family.ask_card(conn, settings, ctx, m[1]))
     if text.startswith("我是"):
         return write(db, settings, ctx, lambda conn: register(conn, settings, ctx, text[2:].strip()))
     if text == "成員":
         return write(db, settings, ctx, lambda conn: list_members(conn, settings, ctx))
+    if m := re.fullmatch(r"成員改名\s*(.*)", text):   # 代加入的人改名字（負責人或管理員；member_card.rename 自己驗）
+        return write(db, settings, ctx, lambda conn: member_card.rename(conn, settings, ctx, m[1]))
     if text == "名單確認":
         return write(db, settings, ctx, lambda conn: confirm_roster(conn, settings, ctx))
     if m := re.fullmatch(r"成員(停用|啟用)\s*(.*)", text):
         return write(db, settings, ctx, lambda conn: set_active(conn, settings, ctx, m[1] == "啟用", m[2]))
+    if m := re.fullmatch(r"成員\s+(\S.*)", text):      # 成員卡：@我 成員 奶奶（virtual-members §5.10）
+        return write(db, settings, ctx, lambda conn: member_card.card_by_name(conn, settings, ctx, m[1]))
     if text.startswith("明細"):
         return write(db, settings, ctx, lambda conn: details(conn, settings, ctx, text[2:].strip()))
     if text.startswith("確認"):
@@ -158,7 +165,12 @@ POSTBACK_COMMANDS = {"settle": "結算", "settle_detail": "結算 明細", "toda
                      "spending": "花了多少", "pending": "待確認", "settle_twd": "結算 台幣", "fx": "匯率",
                      "settle_orig": "結算 原幣",
                      "members": "成員", "menu": "選單", "text_hint": "（記帳提示）",
-                     "roster_fix": "名單確認", "welcome": "我是", "join": "加入"}
+                     "roster_fix": "名單確認", "welcome": "我是", "join": "加入",
+                     "family_add": "加成員", "vm_alias": "別名",
+                     "vm_card": "成員", "vm_take": "（我來負責）", "vm_drop": "（不再負責）",
+                     "vm_default": "（全部分切換）", "vm_back": "（算回去）", "vm_void": "（這個人建錯了）",
+                     "vm_rename": "成員改名", "vm_entries": "明細",
+                     "vm_readd": "（加回上次的家人朋友）", "vm_readd_go": "（加回）", "vm_readd_no": "（這次都不同行）"}
 # 可能要連網查牌價：用打字指令同一條路（回傳 Ctx 讓 worker 重跑）。結算幣別預設台幣，所以「結算」也算。
 RERUN_POSTBACKS = {"settle", "settle_detail", "settle_twd", "settle_orig", "fx"}
 SEQ_POSTBACKS = {"confirm", "delete", "delete_yes"}     # 這幾個要帶 seq=N
@@ -166,7 +178,7 @@ SEQ_POSTBACKS = {"confirm", "delete", "delete_yes"}     # 這幾個要帶 seq=N
 # tr 由 delivery.stamp_trip 在送出前統一補上（seq 系列在產卡時就帶了）。
 # 不帶的：choice（答案 token 存在 pending_choices，結束這趟會清掉 → 舊按鈕自然失效）、welcome／join（加入群組
 # 跟哪一趟無關）、forget（學到的說法跨旅程保留）、其他都是唯讀查詢（結算、明細、成員、選單…）。
-TRIP_POSTBACKS = SEQ_POSTBACKS | {"roster_fix", "fx_set"}
+TRIP_POSTBACKS = SEQ_POSTBACKS | {"roster_fix", "fx_set", "vm_alias", *member_card.TRIP_CMDS, readd.GO, readd.NO}
 DETAIL_ARGS = {"all": "", "today": "今天", "yesterday": "昨天"}
 
 
@@ -187,6 +199,31 @@ def run_postback(db: Database, settings: Settings, ctx: Ctx, cmd: str, seq: int 
         return write(db, settings, ctx, lambda conn: welcome_register(conn, settings, ctx, params["u"]))
     if cmd == "join":                            # 加入卡〔🙋 我要加入記帳〕：任何人按（還沒登記，不走 _sender_ok）
         return write(db, settings, ctx, lambda conn: join_press(conn, settings, ctx))
+    if cmd == "family_add":                      # 〔👪 幫家人或朋友加入〕：打字說明（唯讀，誰按都可以）
+        return respond(db, settings, ctx, family.hint_reply(settings, ctx.group_id))
+    if cmd == "vm_alias":                        # 〔就是上次那位，帶回別名〕：負責人按才有效（family.reclaim 自己驗）
+        def take(conn) -> Reply:
+            if not group_conf.trip_matches(conn, ctx.group_id, params.get("tr")):   # 上一趟／整群刪除前的按鈕
+                return Reply([group_conf.STALE_BUTTON], {"postback": cmd, "error": "stale_trip"})
+            return family.reclaim(conn, settings, ctx, params["m"], params["o"])
+        return write(db, settings, ctx, take)
+    if cmd == readd.SHOW:                        # 〔加回上次的 N 位家人朋友〕：列名字的卡（唯讀）
+        return write(db, settings, ctx, lambda conn: readd.show(conn, settings, ctx, (params or {}).get("b")))
+    if cmd in (readd.GO, readd.NO):              # 〔加回…〕〔這次都不同行〕：不是題目，照現況重驗；比對旅程記號
+        def back_trip(conn) -> Reply:
+            if not group_conf.trip_matches(conn, ctx.group_id, params.get("tr")):
+                return Reply([group_conf.STALE_BUTTON], {"postback": cmd, "error": "stale_trip"})
+            if cmd == readd.GO:
+                return readd.readd(conn, settings, ctx, params["ms"])
+            return readd.decline(conn, settings, ctx, params["ms"])
+        return write(db, settings, ctx, back_trip)
+    if cmd in member_card.TRIP_CMDS or cmd in (member_card.CARD, member_card.RENAME, member_card.ENTRIES):
+        # 成員卡與負責人的按鈕：不是題目，按下時照現況與權限重驗（member_card 自己驗）；會改資料的比對旅程記號
+        def vm(conn) -> Reply:
+            if cmd in member_card.TRIP_CMDS and not group_conf.trip_matches(conn, ctx.group_id, params.get("tr")):
+                return Reply([group_conf.STALE_BUTTON], {"postback": cmd, "error": "stale_trip"})
+            return _vm_postback(conn, settings, ctx, cmd, params)
+        return write(db, settings, ctx, vm)
     if cmd in RERUN_POSTBACKS:
         with db.read() as conn:
             ok = _sender_ok(conn, settings, ctx)
@@ -234,3 +271,22 @@ def run_postback(db: Database, settings: Settings, ctx: Ctx, cmd: str, seq: int 
     reply = write(db, settings, ctx, go)
     reply.result.setdefault("postback", cmd)
     return reply
+
+
+def _vm_postback(conn, settings: Settings, ctx: Ctx, cmd: str, params: dict) -> Reply:
+    m = params["m"] if cmd != member_card.BACK else None
+    if cmd == member_card.CARD:
+        return member_card.card_press(conn, settings, ctx, m)
+    if cmd == member_card.TAKE:
+        return member_card.take(conn, settings, ctx, m)
+    if cmd == member_card.DROP:
+        return member_card.drop(conn, settings, ctx, m, params.get("ok", False), params.get("c"))
+    if cmd == member_card.DEFAULT:
+        return member_card.toggle(conn, settings, ctx, m, params["v"])
+    if cmd == member_card.BACK:
+        return member_card.back(conn, settings, ctx, params["ms"])
+    if cmd == member_card.VOID:
+        return member_card.void_press(conn, settings, ctx, m, params.get("ok", False))
+    if cmd == member_card.RENAME:
+        return member_card.rename_hint(conn, settings, ctx, m)
+    return member_card.entries_view(conn, settings, ctx, m)

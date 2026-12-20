@@ -606,7 +606,62 @@ def test_option_full_checks_payer_and_every_share():
     assert rr.validate_case({**case, "expect": {**want, "option_full": {"shares": {"Remus": "1"}}}})
 
 
+def test_option_full_list_accepts_any_reading():
+    """option_full 寫成清單：任一種讀法完全相符就算過；都不符才錯；清單裡每一項都要合法。"""
+    a = {"payer": "Remus", "shares": {"Remus": "600", "帥哥馬克": "600"}}
+    b = {"payer": "Remus", "shares": {"Remus": "400", "帥哥馬克": "400", "阿明": "400"}}
+    act = {**OPT_ACT, "sender": "Remus"}
+    two = _opt("兩人", "1200", participants=["m1", "m2"])
+    three = _opt("三人", "1200", participants=["m1", "m2", "m3"])
+    four = _opt("兩人 1800", "1800", participants=["m1", "m2"])
+    want = {"kind": "clarify", "choice": "ask", "option_full": [a, b]}
+    assert rr.compare(want, {**act, "options": [two]}) == []
+    assert rr.compare(want, {**act, "options": [three]}) == []
+    assert rr.compare(want, {**act, "options": [four]})
+    case = {"id": "x", "text": "t", "sender": "Remus", "quoted": None, "roster": ["Remus", "帥哥馬克", "阿明"],
+            "expect": want}
+    assert rr.validate_case(case) == []
+    assert rr.validate_case({**case, "expect": {**want, "option_full": [a, {"shares": {"Remus": "1"}}]}})
+    assert rr.validate_case({**case, "expect": {**want, "option_full": []}})
+
+
 def test_slim_option_sum_cases_check_m_and_r():
     slim = {c["id"]: c for c in rr.load_cases(ROOT / "tests" / "fixtures" / "real_sentences_slim.json")}
     for cid in ("slim-opt-sum-sender-r", "slim-opt-sum-sender-other"):
         assert slim[cid]["expect"]["option_any"] == {"帥哥馬克": "600", "Remus": "600"}
+
+
+def test_new_person_card_classified_and_compared():
+    """VM-07：記帳當下的新增卡 → kind new_person，每位的名字、label、maybe（成員名字）、在輸出裡的角色。"""
+    payload = {"output": {"intent": "expense", "payer": "n1", "participants": ["m1", "n2"], "exclude": [],
+                          "items": [], "portions": [], "rest": None},
+               "people": [{"key": "n1", "name": "老婆", "label": "Remus的老婆", "maybe": ["m3"]},
+                          {"key": "n2", "name": "小美", "label": None, "maybe": []}]}
+    out = rr.classify(obs(result={"intent": "expense", "choice": "vm_new", "choice_id": "t"},
+                          choice={"kind": "vm_new", "payload": payload}, names={1: "Remus", 3: "阿明"}))
+    assert out["kind"] == "new_person" and out["people"] == [
+        {"name": "老婆", "label": "Remus的老婆", "maybe": ["阿明"], "roles": ["payer"]},
+        {"name": "小美", "label": None, "maybe": [], "roles": ["share"]}]
+    want = {"kind": "new_person", "new_people": [{"name": "小美", "roles": ["share"]},
+                                                 {"name": "老婆", "label": "^Remus", "maybe": ["阿明"],
+                                                  "roles": ["payer"]}]}
+    assert rr.compare(want, out) == []
+    assert rr.compare({**want, "new_people": want["new_people"][:1]}, out)            # 人數不對
+    assert rr.compare({"kind": "new_person", "new_people": [want["new_people"][0],
+                                                            {"name": "老婆", "label": None}]}, out)  # label 應是 null
+    assert rr.compare({"kind": "new_person", "new_people": [want["new_people"][0],
+                                                            {"name": "老婆", "roles": ["payer", "share"]}]}, out)
+    assert rr.compare({"kind": "new_person", "new_people": [want["new_people"][0],
+                                                            {"name": "老婆", "maybe": ["小王"]}]}, out)
+    assert "新的人[老婆 label=Remus的老婆 角色=payer maybe=阿明]" in rr.describe_actual(out)
+    assert rr.summary_of(out)["new_people"] == out["people"]
+    ok = {"id": "x", "text": "老婆付 1", "sender": "Remus", "quoted": None,
+          "expect": {"kind": "new_person", "new_people": [{"name": "老婆", "label": None, "roles": ["payer"]}]}}
+    assert rr.validate_case(ok) == []
+    for bad in ([], [{"label": "x"}], [{"name": "("}], [{"name": "x", "roles": ["boss"]}],
+                [{"name": "x", "maybe": ["誰"]}], [{"name": "x", "other": 1}]):
+        assert rr.validate_case({**ok, "expect": {"kind": "new_person", "new_people": bad}}), bad
+    vm = rr.load_cases(rr.FIXTURE.parent / "vm_sentences.json")
+    assert all(not rr.validate_case(c) for c in vm)
+    assert {"vm-new-payer-and-sharer", "vm-new-rest-all", "vm-no-new-wife-cake", "vm-new-relation-label",
+            "vm-new-whose-wife", "vm-new-cross-sender"} <= {c["id"] for c in vm}

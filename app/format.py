@@ -71,8 +71,8 @@ def expense_created(seq_no: int, description: str | None, merchant: str | None, 
     return "\n".join(lines)
 
 
-def details(rows: list[dict], heading: str, page: int, command: str) -> str:
-    """command：重查這份明細的指令（例「明細 今天」），用來提示下一頁。"""
+def details(rows: list[dict], heading: str, page: int, command: str | None) -> str:
+    """command：重查這份明細的指令（例「明細 今天」），用來提示下一頁；None → 不提示（沒有能翻頁的指令）。"""
     if not rows:
         return f"📋 {heading}：沒有帳目"
     pages = (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE
@@ -89,7 +89,7 @@ def details(rows: list[dict], heading: str, page: int, command: str) -> str:
         out.append(f"　分：{shares_text(r['shares'], r['currency'])}" + (f"（{r['split_note']}）" if r.get("split_note") else "")
                    + ("（待確認）" if r["needs_review"] else ""))
     out.append(detail_totals(rows))
-    if page < pages:
+    if page < pages and command:
         out.append(f"下一頁：{command} 第{page + 1}頁")
     return "\n".join(out)
 

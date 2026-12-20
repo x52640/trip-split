@@ -6,7 +6,7 @@ import re
 from datetime import date, timedelta
 
 from .. import currency as cur
-from .. import entries, ledger
+from .. import entries, group_conf, ledger, virtual
 from .. import format as fmt
 from ..config import Settings
 from ..context import Ctx, Reply
@@ -16,6 +16,7 @@ from ..text_parser import normalize
 
 from .common import _is_admin, _sender_ok, entry_card, write
 from .members import _members
+from .repayment import repay_forbidden
 
 EDIT_FORMAT = ("修改格式：改 #12 金額 84.60／改 #12 幣別 TWD／改 #12 日期 2027-01-12／"
                "改 #12 付款人 阿明／改 #12 分 阿明 小王／改 #12 說明 晚餐（還款改：收款人 Remus）\n"
@@ -59,7 +60,24 @@ def _editable(conn, settings: Settings, ctx: Ctx, seq: int, verb: str):
         return None, Reply([f"找不到 #{seq}"], {"error": "not_found"})
     if exp["created_by"] != ctx.user_id and not _is_admin(settings, ctx):
         return None, Reply([f"只有建立者或管理員可以{verb} #{seq}"], {"error": "forbidden"})
+    if exp["kind"] == "repayment" and verb in ("修改", "刪除"):
+        payer, payee = _repayment_parties(conn, exp)
+        if err := repay_forbidden(conn, settings, ctx, payer, payee):
+            if err.result.get("error") == "forbidden":
+                roster = entries.Roster(conn, ctx.group_id)
+                names = [roster.label(mid) for mid in (payer, payee)
+                         if virtual.is_virtual(roster.by_id[mid])]
+                if names:
+                    name = "、".join(names)
+                    err.texts = [f"這筆是你之前代{name}登記的，你現在不是她的負責人了，請管理員修改"]
+            return None, err
     return exp, None
+
+
+def _repayment_parties(conn, exp) -> tuple[int, int]:
+    payee = conn.execute("SELECT member_id FROM expense_shares WHERE expense_id=?",
+                         (exp["expense_id"],)).fetchone()[0]
+    return exp["payer_member_id"], payee
 
 
 def delete_expense(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
@@ -121,6 +139,7 @@ def edit_expense(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
     participants = None
     split = None
     bad = None
+    max_split = group_conf.max_split(conn, settings, ctx.group_id)     # 當下資料庫的上限（同一批指令剛改過也算）
     if field == "金額":
         word, v = None, value                         # 「金額 TWD 350」「金額 1200 日圓」＝連幣別一起改（別名表）
         if cm := re.match(rf"({cur.ALIAS_RX})\s*", value, flags=re.I):
@@ -150,13 +169,13 @@ def edit_expense(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
         except ValueError:
             bad = "日期格式：改 #12 日期 2027-01-12"
     elif field == "付款人":
-        ids = _members(conn, ctx, value.split())
+        ids = _members(conn, ctx, value.split(), repayment=is_repay)
         if isinstance(ids, str) or len(ids) != 1:
             bad = ids if isinstance(ids, str) else "付款人只能一位，例：改 #12 付款人 阿明"
         else:
             changes["payer_member_id"] = ids[0]
     elif field == "收款人":
-        ids = _members(conn, ctx, value.split())
+        ids = _members(conn, ctx, value.split(), repayment=True)
         if isinstance(ids, str) or len(ids) != 1:
             bad = ids if isinstance(ids, str) else "收款人只能一位"
         else:
@@ -165,8 +184,8 @@ def edit_expense(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
         parsed = _split_args(conn, settings, ctx, exp, value)
         if isinstance(parsed, str):
             bad = parsed
-        elif not 1 <= len(parsed[0]) <= settings.max_split:
-            bad = f"每筆限 1–{settings.max_split} 人分攤"
+        elif not 1 <= len(parsed[0]) <= max_split:
+            bad = f"每筆限 1–{max_split} 人分攤"
         else:
             participants, fixed, weights = parsed  # 名字＋金額＝這人負擔這筆錢；沒寫金額的人按份數分剩下的（§8.4a）
             split = ledger.make_split([(v, [m]) for m, v in fixed.items()],
@@ -175,9 +194,14 @@ def edit_expense(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
         changes["description"] = value[:40] or None
     if bad:
         return Reply([bad], {"error": "edit_invalid"})
+    if is_repay:
+        payer, payee = _repayment_parties(conn, exp)
+        if err := repay_forbidden(conn, settings, ctx, changes.get("payer_member_id", payer),
+                                  participants[0] if participants is not None else payee):
+            return err
     try:
         ledger.update_expense(conn, ctx.group_id, ctx.event_id, ctx.user_id, exp, changes, participants,
-                              max_split=settings.max_split, split=split,
+                              max_split=max_split, split=split,
                               max_amount_minor=settings.max_amount_minor)
     except ledger.LedgerError as exc:
         return Reply([str(exc)], {"error": "edit_invalid"})

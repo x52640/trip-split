@@ -359,20 +359,44 @@ def named(row) -> Name:
     return n
 
 
+# 兩個集合（virtual-members §5.5）：
+# - 啟用成員（active_*）：已登記、啟用中（不含作廢列）。可以當付款人、分攤的人；選單、給模型的名單、精簡卡人數門檻。
+# - 預設名單（default_*）：啟用成員裡 in_default=1 的人。「全部分／沒寫誰分／N 人分／除了某某」、人數設定、
+#   名單確認、加入卡進度、卡片上「是不是全部」。
+# 其他地方一律從這裡（或 entries.Roster 的 .active／.default）拿，不各自寫 SQL。
+
 def active_roster(conn: sqlite3.Connection, group_id: str) -> list[sqlite3.Row]:
     return conn.execute(
-        "SELECT * FROM members WHERE group_id=? AND registered=1 AND active=1 ORDER BY member_id",
+        "SELECT * FROM members WHERE group_id=? AND registered=1 AND active=1 AND kind<>'void' ORDER BY member_id",
         (group_id,),
     ).fetchall()
 
 
+def default_roster(conn: sqlite3.Connection, group_id: str) -> list[sqlite3.Row]:
+    """預設名單：「全部分」展開成的這些人。"""
+    return [r for r in active_roster(conn, group_id) if r["in_default"]]
+
+
+def default_ids(conn: sqlite3.Connection, group_id: str) -> set[int]:
+    return {r["member_id"] for r in default_roster(conn, group_id)}
+
+
 def mark_members_left(conn: sqlite3.Connection, group_id: str, user_ids: list[str]) -> int:
     """成員離開群組（memberLeft）：標 active=0；有變動就撤銷名單確認（SPEC §6.2、§7.1）、ledger_version+1。
-    呼叫端持有交易。worker（啟用中）與 webhook（停用期間；擁有者後台規格 §5.4）共用。回傳變動人數。"""
-    changed = 0
+    呼叫端持有交易。worker（啟用中）與 webhook（停用期間；擁有者後台規格 §5.4）共用。回傳變動人數。
+    只認真人（kind='line'；virtual-members §5.2 鐵則 5）。離開的人負責的代加入者，同一個交易裡解除負責關係
+    （鐵則 4；他回來不會自己恢復）。"""
+    from . import virtual
+    left: list[int] = []
     for uid in user_ids:
-        changed += conn.execute("UPDATE members SET active=0 WHERE group_id=? AND line_user_id=? AND active=1",
-                                (group_id, uid)).rowcount
+        row = conn.execute("SELECT member_id FROM members WHERE group_id=? AND line_user_id=? AND active=1 "
+                           "AND kind='line'", (group_id, uid)).fetchone()
+        if row is None:
+            continue
+        conn.execute("UPDATE members SET active=0 WHERE member_id=?", (row["member_id"],))
+        left.append(row["member_id"])
+    changed = len(left)
+    virtual.release_cared(conn, group_id, left)
     if changed:
         conn.execute("UPDATE groups SET roster_ready=0, ledger_version=ledger_version+1 WHERE group_id=?",
                      (group_id,))
@@ -382,8 +406,8 @@ def mark_members_left(conn: sqlite3.Connection, group_id: str, user_ids: list[st
 def active_ids(conn: sqlite3.Connection, group_id: str) -> set[int]:
     """已登記且啟用的成員 id。len()＝群組人數（卡片要不要精簡用，flex.COMPACT_FROM）；不用設定的預期人數
     （名單還沒到齊時預期人數可能比實際多，卡片長度看的是實際有幾個人）。"""
-    return {r[0] for r in conn.execute("SELECT member_id FROM members WHERE group_id=? AND registered=1 AND active=1",
-                                       (group_id,))}
+    return {r[0] for r in conn.execute("SELECT member_id FROM members WHERE group_id=? AND registered=1 AND active=1 "
+                                       "AND kind<>'void'", (group_id,))}
 
 
 def active_count(conn: sqlite3.Connection, group_id: str) -> int:
@@ -391,8 +415,9 @@ def active_count(conn: sqlite3.Connection, group_id: str) -> int:
 
 
 def member_by_user(conn: sqlite3.Connection, group_id: str, user_id: str) -> sqlite3.Row | None:
+    """用 LINE userId 找成員：只認真人（kind='line'；virtual-members §5.2 鐵則 5）。"""
     return conn.execute(
-        "SELECT * FROM members WHERE group_id=? AND line_user_id=?", (group_id, user_id)
+        "SELECT * FROM members WHERE group_id=? AND line_user_id=? AND kind='line'", (group_id, user_id)
     ).fetchone()
 
 
@@ -427,6 +452,20 @@ def image_owner(conn, group_id: str, message_id: str) -> sqlite3.Row | None:
     ).fetchone()
 
 
+def _check_expense_members(conn, group_id: str, ids: set[int], kind: str) -> None:
+    if not ids:
+        return
+    marks = ",".join("?" * len(ids))
+    active = "" if kind == "repayment" else "AND active=1 "
+    found = conn.execute(
+        f"SELECT COUNT(*) FROM members WHERE group_id=? AND registered=1 AND kind<>'void' "
+        f"{active}AND member_id IN ({marks})", (group_id, *ids)).fetchone()[0]
+    if found != len(ids):
+        if kind == "repayment":
+            raise LedgerError("還款的付款人或收款人不是本群組已登記的旅伴")
+        raise LedgerError("付款人或分攤者不是本群組已登記、啟用中的旅伴")
+
+
 def create_expense(conn, group_id: str, event_id: str, created_by: str, item: NewExpense,
                    max_split: int = MAX_SPLIT, max_amount_minor: int = cur.DEFAULT_MAX_MINOR) -> int:
     """寫一筆帳目＋份額＋圖片關聯＋audit＋版本。回傳 seq_no。失敗丟例外，由呼叫端 rollback。
@@ -439,14 +478,7 @@ def create_expense(conn, group_id: str, event_id: str, created_by: str, item: Ne
                                      or item.participant_ids[0] == item.payer_member_id):
         raise LedgerError("還款要寫兩個不同的人：還款 小王 給 Remus 700")
     ids = set(item.participant_ids) | {item.payer_member_id}
-    marks = ",".join("?" * len(ids))
-    found = conn.execute(
-        f"SELECT COUNT(*) FROM members WHERE group_id=? AND registered=1 AND active=1 "
-        f"AND member_id IN ({marks})",
-        (group_id, *ids),
-    ).fetchone()[0]
-    if found != len(ids):
-        raise LedgerError("付款人或分攤者不是本群組已登記、啟用中的旅伴")
+    _check_expense_members(conn, group_id, ids, item.kind)
     if item.split and item.kind != "expense":
         raise LedgerError("還款不能指定分攤金額")
     shares = item_shares(item)
@@ -540,7 +572,7 @@ def _expense_rows(conn, where: str, args: list) -> list[dict]:
 # ---- 結算、修改、刪除、匯率（M4）----
 
 def all_names(conn, group_id: str) -> dict[int, str]:
-    """含停用、未登記成員（歷史餘額照算）。"""
+    """含停用、未登記成員與作廢列（歷史餘額照算、舊帳查得到名字）。"""
     rows = conn.execute("SELECT * FROM members WHERE group_id=?", (group_id,)).fetchall()
     return {r["member_id"]: named(r) for r in rows}
 
@@ -689,15 +721,13 @@ def update_expense(conn, group_id: str, event_id: str, by_user: str, expense, ch
     amount = changes.get("amount_minor", expense["amount_minor"])
     ids = participant_ids if participant_ids is not None else [m for m, _ in before["shares"]]
     check = set(participant_ids or []) | ({payer} if "payer_member_id" in changes else set())
-    if check:
-        marks = ",".join("?" * len(check))
-        found = conn.execute(
-            f"SELECT COUNT(*) FROM members WHERE group_id=? AND registered=1 AND active=1 "
-            f"AND member_id IN ({marks})", (group_id, *check)).fetchone()[0]
-        if found != len(check):
-            raise LedgerError("付款人或分攤者不是本群組已登記、啟用中的旅伴")
+    if expense["kind"] == "repayment":
+        check = set(ids) | {payer}
+    _check_expense_members(conn, group_id, check, expense["kind"])
     max_split = min(max_split, MAX_SPLIT_HARD)
-    if not 1 <= len(ids) <= max_split:
+    # 每筆上限只在「改分攤名單」時套用：上限會跟著人數設定與名單變（virtual-members §5.5），沒動分攤者的修改
+    # （金額、名目、付款人）要保留舊帳原本的分攤方式（SPEC §8.4：停用的人留在原分攤裡照樣能改其他欄位）
+    if not 1 <= len(ids) <= (max_split if participant_ids is not None else MAX_SPLIT_HARD):
         raise LedgerError(f"每筆限 1–{max_split} 人平分")
     if expense["kind"] == "repayment" and (len(ids) != 1 or ids[0] == payer):
         raise LedgerError("還款的付款人與收款人必須是兩個不同的人")

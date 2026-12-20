@@ -8,15 +8,14 @@ from .. import ledger
 from ..config import Settings
 from ..context import Ctx, Reply, local_date
 from ..db import Database
-from ..extractor import MemberRef
 from ..ledger import AmountError, NewExpense
-from ..text_parser import PLACEHOLDER, normalize, parse_entry
+from ..text_parser import PLACEHOLDER, norm_name, normalize, parse_entry
 from .asks import currency_choice, foreign_choice, member_choice
 from .foreign import pick_currency
 from .commit import commit_text
-from .images import select_images
-from .model import NO_SIGNAL, NOT_REGISTERED, PENDING, EntryError, EntryPlan, IntentPlan, UnknownMember
-from .roster import Roster, llm_name, resolve_split
+from .images import pinned_images, select_images
+from .model import NO_SIGNAL, NOT_REGISTERED, PENDING, EntryError, EntryPlan, IntentPlan, UnknownMember, UnknownWait
+from .roster import Roster, member_refs, resolve_split
 
 RECENT_N = re.compile(r"記最近\s*(\d+|[一二兩三四五])\s*張\s*(.*)")
 _CN = {"一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5}
@@ -32,7 +31,7 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
     sender = roster.by_user.get(ctx.user_id or "")
     registered = sender is not None and bool(sender["registered"])
     text = normalize(ctx.text)
-    members = [MemberRef(f"m{r['member_id']}", llm_name(r)) for r in roster.active]
+    members = member_refs(roster)
     if not registered:
         # 未登記者：跟帳無關的訊息回固定一句、介紹／加入等指令照常；記帳一律請他先登記
         if intent and ctx.user_id and not ctx.quoted_id and not RECENT_N.fullmatch(text):
@@ -75,7 +74,7 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
 
     pick = pick_currency(parsed, settings.default_currency)   # 幣別（§5.5；規則路徑沒有模型的 M）
     try:
-        payer_id, participant_ids = resolve_split(roster, ctx, sender, parsed, settings.max_split)
+        payer_id, participant_ids = resolve_split(roster, ctx, sender, parsed, roster.max_split(settings))
         override = None
         if parsed.amount is not None:
             if mode == "recent":
@@ -87,7 +86,9 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
         elif parsed.needs_llm:
             raise EntryError("金額寫了不只一個，請只寫一個")
     except UnknownMember as exc:
-        return member_choice(db, settings, ctx, exc)
+        fallback = (IntentPlan(parsed, sender["member_id"], _llm_text(ctx, roster), members, today)
+                    if mode == "lookback" and intent and parsed.description else None)
+        return _unknown(db, settings, ctx, exc, split_info(roster, ctx, parsed, exc.name), mode, count, fallback)
     except EntryError as exc:
         return Reply([str(exc)], {"error": "entry"})
     except AmountError as exc:
@@ -109,9 +110,10 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
         mode=mode, sender_id=sender["member_id"], payer_id=payer_id,
         payer_explicit=parsed.payer is not None, participant_ids=participant_ids,
         split_explicit=parsed.split is not None and parsed.split.kind not in ("default", "all"),
-        roster_ids=[r["member_id"] for r in roster.active], occurred_on=occurred,
+        roster_ids=[r["member_id"] for r in roster.active],
+        default_ids=[r["member_id"] for r in roster.default], occurred_on=occurred,
         date_explicit=parsed.occurred_on is not None, user_text=_llm_text(ctx, roster),
-        members=[MemberRef(f"m{r['member_id']}", llm_name(r)) for r in roster.active],
+        members=members,
         count=count, quoted_id=ctx.quoted_id, description=parsed.description,
         override_minor=override if mode == "quote" else None,
         # 引用圖片時文字寫的幣別是手動覆蓋；單獨 $／¥ 有歧義 → 不覆蓋，照收據讀到的幣別
@@ -123,8 +125,11 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
         # 回找圖片只是猜測：句子不只分攤子句（「買了3瓶水 大家分」）時，找不到圖就當文字記帳交給模型讀
         # （下載中的圖之後才確定找不到 → worker 用同一個 text_fallback）
         p.text_fallback = IntentPlan(parsed, sender["member_id"], _llm_text(ctx, roster), members, today)
+    if ctx.images is not None:          # 「名單上沒有這個人」的卡按下後重跑：只用出卡前選定的那幾張（§5.4-F）
+        p.text_fallback = None
     with db.read() as conn:
-        selected = select_images(conn, settings, ctx, p)
+        selected = pinned_images(conn, ctx, ctx.images) if ctx.images is not None \
+            else select_images(conn, settings, ctx, p)
     if isinstance(selected, str) and selected != PENDING:
         if p.text_fallback is not None:
             return p.text_fallback
@@ -132,6 +137,65 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
     p.pending = selected == PENDING
     p.images = [] if p.pending else selected
     return p
+
+
+IMAGE_MODES = ("quote", "lookback", "recent")
+
+
+def _unknown(db: Database, settings: Settings, ctx: Ctx, exc: UnknownMember, info: dict, mode: str, count: int,
+             fallback: IntentPlan | None) -> Reply | IntentPlan | UnknownWait:
+    """規則路徑遇到名單上沒有的名字（virtual-members §5.4-F）：用到圖片的先照現有規則選圖（選圖在出卡前），
+    選不出來 → 不出卡，照現有流程（有文字備援交給模型路徑，沒有回選圖訊息）；選到 → 圖片訊息編號存進題目。
+    重跑時又碰到下一個名字 → 沿用題目存的那幾張（ctx.images）。還在下載 → UnknownWait（worker 在時限內等）。"""
+    if mode not in IMAGE_MODES:
+        return member_choice(db, settings, ctx, exc, info)
+    wait = UnknownWait(mode, ctx.quoted_id, count, exc, info, fallback if ctx.images is None else None)
+    with db.read() as conn:
+        selected = pinned_images(conn, ctx, ctx.images) if ctx.images is not None \
+            else select_images(conn, settings, ctx, wait)
+    if selected == PENDING:
+        return wait
+    if isinstance(selected, str):
+        if wait.text_fallback is not None:
+            return wait.text_fallback
+        return Reply([selected], {"error": "image_selection"})
+    return member_choice(db, settings, ctx, exc, info, [i.message_id for i in selected])
+
+
+def split_info(roster: Roster, ctx: Ctx, parsed, name: str) -> dict:
+    """規則解析出來的分法對到 §5.4-B 表的哪一列（§5.4-F 第一張表）。row：2 明寫名單有她、3 被排除的是她、
+    4 沒寫誰分／全部／排除的是別人、5 明寫名單沒有她；N 人分：same（N＝預設名單人數）、plus（＝人數＋1）、off（其他）。
+    n＝出題當下的預設名單人數；names＝第 5 列卡片上列出的分攤者。"""
+    key = norm_name(name)
+    split = parsed.split
+    n = len(roster.default)
+
+    def her(w) -> bool:
+        return w.kind == "name" and norm_name(w.value) == key
+    if split is None or split.kind in ("default", "all"):
+        return {"row": 4, "n": n}
+    if split.kind == "exclude":
+        return {"row": 3 if any(her(w) for w in split.people) else 4, "n": n}
+    if split.kind == "count":
+        row = "same" if split.count == n else "plus" if split.count == n + 1 else "off"
+        return {"row": row, "n": n, "count": split.count}
+    if any(her(w) for w in split.people):
+        return {"row": 2, "n": n}
+    return {"row": 5, "n": n, "names": [_who_label(roster, ctx, w) for w in split.people]}
+
+
+def _who_label(roster: Roster, ctx: Ctx, w) -> str:
+    if w.kind == "me":
+        return "你"
+    if w.kind == "mention":
+        idx = int(w.value)
+        uid = ctx.mentions[idx] if idx < len(ctx.mentions) else None
+        row = roster.by_user.get(uid) if uid else None
+        return ledger.label(row) if row is not None else "@某人"
+    row = roster.by_name.get(norm_name(w.value))
+    if row is not None and ctx.user_id and row["line_user_id"] == ctx.user_id:
+        return "你"
+    return ledger.label(row) if row is not None else w.value
 
 
 def _llm_text(ctx: Ctx, roster: Roster) -> str:

@@ -209,6 +209,12 @@ class CoreMixin:
 
     async def _fail_open(self, job, payload, code: str, text: str | None) -> None:
         """事件仍在 processing 才標 failed（不覆蓋已提交的結果），盡力回覆。"""
+        from .. import inline_add
+        if (rr := inline_add.RULE_RESUME.get()) is not None:
+            # 規則路徑第二段（含背景的讀圖／模型工作）出錯：人已加入 → 按鈕事件也要回「X已加入；這筆還沒記：處理失敗」
+            # ＋〔接著記這筆〕〔取消這筆〕（題目已失效就不給按鈕）；跟模型路徑共用 _resume_failed
+            await self._rule_failed(job, payload, rr, "failed", code, "處理失敗")
+            return
         eid = job["webhook_event_id"]
 
         def fail() -> bool:
@@ -322,6 +328,21 @@ class CoreMixin:
     def _group_enabled(self) -> bool:
         conf = self.settings.group
         return conf is not None and conf.enabled
+
+    def _restart_resume(self, resume: str, event_id: str) -> None:
+        """記帳當下加人的第二段開始：清掉同一事件上一次嘗試（重啟前）留下的下一題記號（context.restart_resume）。"""
+        from ..context import restart_resume
+        with self.db.write() as conn:
+            restart_resume(conn, resume, event_id)
+
+    async def _rule_failed(self, job, payload, rr, state: str, code: str, reason: str) -> None:
+        """_resume_failed 自己組好回覆（inline_add.finish）→ 送出時不再經 RULE_RESUME 的 settle。"""
+        from .. import inline_add
+        token = inline_add.RULE_RESUME.set(None)
+        try:
+            await self._resume_failed(job, payload, rr, state, code, reason)
+        finally:
+            inline_add.RULE_RESUME.reset(token)
 
     async def _expire(self, job, payload: dict) -> None:
         def expire() -> bool:

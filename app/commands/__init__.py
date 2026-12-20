@@ -34,6 +34,9 @@ from .onboarding import (  # noqa: F401
 from .liff_join import (  # noqa: F401
     join_data, liff_join, suggest_nickname,
 )
+from .liff_family import (  # noqa: F401
+    family_data, liff_family_add, liff_family_edit, liff_family_readd,
+)
 from .liff_setup import (  # noqa: F401
     liff_setup, setup_data,
 )

@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from . import currency, ledger
 from . import format as fmt
 from .config import Settings
-from .context import Ctx, Reply
+from .context import RESUME_NEXT_BY, RESUME_NEXT_CHOICE, Ctx, Reply
 from .db import parse_iso, utc_iso
 from .ledger import NewExpense
 from .text_parser import norm_name, normalize
@@ -46,14 +46,26 @@ def create(conn, ctx: Ctx, kind: str, payload: dict, options: list[tuple[str, st
     now = datetime.now(UTC)
     token = secrets.token_urlsafe(8)
     payload = {**payload, "options": options}
+    if ctx.said_at and "said_at" not in payload:     # 原句時間（記帳當下加人的第二段出的題目）：按下時照它算「今天」
+        payload["said_at"] = ctx.said_at
     conn.execute(
         "INSERT INTO pending_choices (choice_id, group_id, user_id, kind, payload, created_at, expires_at) "
         "VALUES (?,?,?,?,?,?,?)",
         (token, ctx.group_id, ctx.user_id or "", kind, json.dumps(payload, ensure_ascii=False),
          utc_iso(now), utc_iso(now + timedelta(minutes=EXPIRE_MIN))))
-    # 同一人舊的未決問題作廢（只留最新一題，打字回答才不會對到舊題）
+    if ctx.resume is not None:
+        # 記帳當下加人的第二段出了下一題：「接著記這筆」先不關，只記下是本事件出的題（RESUME_NEXT_BY）；
+        # 結束事件的同一個交易（context.close_job）才關。兩個交易之間重啟 → 同一個按鈕事件重跑時題目還開著，
+        # 會重新出一次下一題（舊的那張被下面作廢），不會回「已經處理過了」而把下一題弄丟。
+        # 連題目編號一起記（RESUME_NEXT_CHOICE）：第二段每次開始先清掉上一次的記號（context.restart_resume），
+        # 並作廢那次沒送出的題；close_job 因此只認這一次真的出了下一題
+        conn.execute("UPDATE pending_choices SET payload=json_set(payload, ?, ?, ?, ?) "
+                     "WHERE choice_id=? AND state='open'",
+                     (f"$.{RESUME_NEXT_BY}", ctx.event_id, f"$.{RESUME_NEXT_CHOICE}", token, ctx.resume))
+    # 同一人舊的未決問題作廢（只留最新一題，打字回答才不會對到舊題）；進行中的「接著記這筆」不算
     conn.execute("UPDATE pending_choices SET state='cancelled', resolved_at=? WHERE group_id=? AND user_id=? "
-                 "AND state='open' AND choice_id<>?", (utc_iso(now), ctx.group_id, ctx.user_id or "", token))
+                 "AND state='open' AND choice_id<>? AND choice_id<>?",
+                 (utc_iso(now), ctx.group_id, ctx.user_id or "", token, ctx.resume or ""))
     conn.execute("DELETE FROM pending_choices WHERE expires_at<?", (utc_iso(now - timedelta(days=7)),))
     return token
 

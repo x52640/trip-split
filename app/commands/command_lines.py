@@ -4,20 +4,22 @@ from __future__ import annotations
 
 import re
 
-from .. import entries, ledger, liff
+from .. import entries, ledger, liff, virtual
 from ..config import Settings
 from ..context import Ctx, Reply, respond
 from ..db import Database
 from ..entries import Roster
 from ..text_parser import PLACEHOLDER, norm_name, normalize
 
-from .common import EDIT_RE, FX_CMD_RE, FX_SUB_RE, REPAY_RE, SETTLE_RE, _is_admin, dataclasses_replace, write
+from .common import EDIT_RE, FX_CMD_RE, FX_SUB_RE, REPAY_RE, SETTLE_RE, _is_admin, combine, dataclasses_replace, write
+from . import family, member_card
 from .members import ADD_MEMBER_WORDS, add_guide, confirm_roster, list_members, register, set_active
 from .views import details
 from .expenses import confirm_expense, delete_expense, edit_expense
 from .settle_fx import fx_quotes_cmd, set_fx, settle, settle_prefix, settle_words
 from .repayment import repay
-from .aliases import ALIAS_FORBIDDEN, _ALIAS_CHANGE_WORDS, _alias_args, _alias_other, alias_cmd
+from .aliases import (ALIAS_FORBIDDEN, _ALIAS_CHANGE_WORDS, _alias_args, _alias_other, alias_cmd, forbidden_text,
+                      may_edit)
 from .natural import defers_to_llm
 from .help_menu import INTRO_WORDS, intro_for, ledger_reply, liff_open_reply, liff_split_reply
 from .learned import forget_learned
@@ -27,14 +29,14 @@ READ_ONLY = {"成員", "明細", "結算", "說明", "選單", "設定", "學到
 COMMAND_FORMATS = {
     "我是": "我是 阿明", "別名": "別名 R Re", "成員停用": "成員停用 阿明", "成員啟用": "成員啟用 阿明",
     "確認": "確認 #12", "改": "改 #12 金額 350", "刪": "刪 #12", "還款": "還款 我 給 阿明 700", "匯率": "匯率 JPY 0.21",
-    "忘記": "忘記 3",
+    "忘記": "忘記 3", "加成員": family.FORMAT, "成員改名": member_card.RENAME_FORMAT,
 }
 FORM_OFF = "這個群組還沒開記帳表單，直接跟我說就好，例：@我 晚餐 120 全部分"
 FORGET_RE = re.compile(r"忘記\s*#?\s*(\d{1,9})")
 
 
 def command_card(conn, settings: Settings, ctx: Ctx, lines: list[str] | str,
-                 title: str = "🛠 要這樣設定嗎？", notes: list[str] | None = None) -> Reply:
+                 title: str = "🛠 要這樣設定嗎？", notes: list[str] | None = None, model: bool = False) -> Reply:
     """「要這樣設定嗎？」：列出每一行完整指令（沒變化的略過並註明），按「✅ 執行」才照一般指令跑。"""
     from .. import choices
     from ..flex import choice_message, choice_quick
@@ -53,7 +55,8 @@ def command_card(conn, settings: Settings, ctx: Ctx, lines: list[str] | str,
                                                                                        "noop": True})
     label = "✅ 全部執行" if len(lines) > 1 else "✅ 執行"
     options = [("run", label), ("cancel", "取消")]
-    token = choices.create(conn, ctx, "command", {"lines": run_lines, "mentions": list(ctx.mentions)}, options)
+    payload = {"lines": run_lines, "mentions": list(ctx.mentions), **({"model": True} if model else {})}
+    token = choices.create(conn, ctx, "command", payload, options)
     shown = [re.sub(r"⟦\d+⟧", "@某人", x) for x in run_lines]
     read = [f"指令：{x}" + (f"（改 {ledger.label(o)} 的別名）" if (o := _alias_other(roster, ctx, line)) else "")
             for x, line in zip(shown, run_lines)] + notes
@@ -68,20 +71,33 @@ def command_card(conn, settings: Settings, ctx: Ctx, lines: list[str] | str,
     return reply
 
 
-def run_lines(conn, settings: Settings, ctx: Ctx, lines: list[str]) -> Reply:
-    """依序執行（同一交易內，各自 SAVEPOINT）；一個失敗不影響其他，最後一張總結卡。"""
+def run_lines(conn, settings: Settings, ctx: Ctx, lines: list[str], model: bool = False) -> Reply:
+    """依序執行（同一交易內，各自 SAVEPOINT）；一個失敗不影響其他，最後一張總結卡。
+    遇到要按按鈕才完成的指令（加成員 → 新增卡）停在那裡：總結列出前面做完的、這一行、後面「還沒做」的，
+    後面接那張卡（原樣）；不標成 ✅（virtual-members §5.13）。"""
     out = ["🛠 執行結果"]
     failed = 0
     for i, line in enumerate(lines):
         conn.execute(f"SAVEPOINT cmd{i}")
         try:
-            r = inline(conn, settings, dataclasses_replace(ctx, text=line), line)
+            r = inline(conn, settings, dataclasses_replace(ctx, text=line), line, model=model)
         except (ledger.LedgerError, entries.EntryError) as exc:
             r = Reply([str(exc)], {"error": "ledger"})
         if "error" in r.result:
             conn.execute(f"ROLLBACK TO cmd{i}")
             failed += 1
         conn.execute(f"RELEASE cmd{i}")
+        if r.result.get("choice") == family.ASK_KIND:   # 新增卡：停在這裡，卡原樣回出去
+            out.append(f"⏸ {re.sub(r'⟦\\d+⟧', '@某人', line)}")
+            out.append("・請在下一張卡選要怎麼加入")
+            rest = lines[i + 1:]
+            out += [f"⏳ 還沒做：{re.sub(r'⟦\\d+⟧', '@某人', x)}" for x in rest]
+            if rest:
+                out.append("（還沒做的，選完之後請再打一次）")
+            summary = Reply(["\n".join(out)], {"command": "commands", "failed": failed, "count": len(lines),
+                                               "stopped": i, "choice": r.result["choice"],
+                                               "choice_id": r.result["choice_id"]})
+            return combine(settings, summary, r)
         first = (r.texts[0] if r.texts else "").split("\n")[0]
         mark = "❌" if "error" in r.result else "✅"
         out.append(f"{mark} {re.sub(r'⟦\\d+⟧', '@某人', line)}")
@@ -91,15 +107,22 @@ def run_lines(conn, settings: Settings, ctx: Ctx, lines: list[str]) -> Reply:
     return Reply(["\n".join(out)], {"command": "commands", "failed": failed, "count": len(lines)})
 
 
-def inline(conn, settings: Settings, ctx: Ctx, text: str) -> Reply:
-    """在呼叫端的交易內執行一行固定指令（不結束事件）；跟 run() 同一套函式、同樣的權限與驗證。"""
+def inline(conn, settings: Settings, ctx: Ctx, text: str, model: bool = False) -> Reply:
+    """在呼叫端的交易內執行一行固定指令（不結束事件）；跟 run() 同一套函式、同樣的權限與驗證。
+    model：這行是模型抽好的指令（確認卡按下）→ 加成員的名字只照名字規則驗，不再當成一句話猜（raw=False）。"""
     text = normalize(text)
     if text == "別名" or text.startswith("別名 "):
         return alias_cmd(conn, settings, ctx, text[2:].strip())
     if text.startswith("我是"):
         return register(conn, settings, ctx, text[2:].strip())
+    if m := family.ADD_RE.fullmatch(text):
+        return family.ask_card(conn, settings, ctx, m[1], raw=not model)
     if text == "成員":
         return list_members(conn, settings, ctx)
+    if m := member_card.RENAME_RE.fullmatch(text):
+        return member_card.rename(conn, settings, ctx, m[1])
+    if m := member_card.CARD_RE.fullmatch(text):
+        return member_card.card_by_name(conn, settings, ctx, m[1])
     if text in INTRO_WORDS:
         return intro_for(conn, settings, ctx)
     if text in ADD_MEMBER_WORDS:
@@ -167,7 +190,22 @@ def _form_reply(db: Database, settings: Settings, ctx: Ctx, name: str) -> Reply 
 def llm_commands(db: Database, settings: Settings, ctx: Ctx, cmds: list[tuple[str, str | None]]) -> Reply | Ctx:
     """LLM 判斷出的固定指令：只有一個而且唯讀 → 直接跑（回傳 Ctx 讓 worker 重跑）；
     其他（會寫入、或一句多個）→ 確認卡；缺參數 → 教格式。
-    表單／分帳／學到的／介紹：唯讀，直接回；忘記 N：會改資料（管理員）→ 確認卡；沒給編號 → 列出學到的說法。"""
+    表單／分帳／學到的／介紹：唯讀，直接回；忘記 N：會改資料（管理員）→ 確認卡；沒給編號 → 列出學到的說法。
+    加成員：沒給名字＝加人步驟卡；只有它一個 → 直接回新增卡（那張卡本身就要按，不再多一張確認卡）；
+    名字被截斷（參數超過 60 字）→ 回格式說明，不拿截斷的名字去加（virtual-members §5.13）。"""
+    def clean(args, keep_at: bool = False):
+        # 加成員的名字不把 @ 換成空白：「A@B」要整個交給名字規則擋，不能拆成 A、B 兩個人
+        return " ".join((args if keep_at else (args or "").replace("@", " ")).split()) if args else ""
+    if any(name == "加成員" and len(clean(args, True)) > 60 for name, args in cmds):
+        return respond(db, settings, ctx, Reply([f"名字太長了，請分次打：@我 {family.FORMAT}（一次最多 {family.MAX_BATCH} 個）"],
+                                                {"intent": "command", "command": family.COMMAND, "error": "format"}))
+    cmds = [("加人", None) if name == "加成員" and not clean(args, True) else (name, args) for name, args in cmds]
+    if len(cmds) == 1 and cmds[0][0] == "加成員":          # 新增卡（題目；按下時照現況重驗）
+        return write(db, settings, ctx, lambda conn: family.ask_card(conn, settings, ctx, clean(cmds[0][1], True), raw=False))
+    if len(cmds) == 1 and cmds[0][0] == "成員" and clean(cmds[0][1]):    # 成員 奶奶 → 成員卡（找不到 → 名單）
+        target = clean(cmds[0][1])[:60]
+        return write(db, settings, ctx, lambda conn: member_card.card_by_name(conn, settings, ctx, target,
+                                                                              fallback_list=True))
     if len(cmds) == 1 and cmds[0][0] in ("表單", "分帳"):
         return _form_reply(db, settings, ctx, cmds[0][0])
     if len(cmds) == 1 and cmds[0][0] == "帳本":            # 網頁帳本卡（唯讀）
@@ -183,7 +221,7 @@ def llm_commands(db: Database, settings: Settings, ctx: Ctx, cmds: list[tuple[st
         return write(db, settings, ctx, lambda conn: join_card(conn, settings, ctx))
     lines, missing = [], []
     for name, args in cmds:
-        args = " ".join((args or "").replace("@", " ").split())[:60]
+        args = clean(args, name == "加成員")[:60]
         if name == "別名":
             args = _alias_args(args)
         if name == "忘記":
@@ -207,17 +245,22 @@ def llm_commands(db: Database, settings: Settings, ctx: Ctx, cmds: list[tuple[st
                 return write(db, settings, ctx, lambda conn: inline(conn, settings, dataclasses_replace(
                     ctx, text=line, quoted_id=None), line))
             return dataclasses_replace(ctx, text=line, quoted_id=None)
-    skipped = []
-    if not _is_admin(settings, ctx):              # 幫別人改別名只有管理員能做：先拿掉，不放進確認卡
+    skipped, others = [], {}
+    if not _is_admin(settings, ctx):              # 幫別人改別名只有管理員或他的負責人能做：先拿掉，不放進確認卡
         with db.read() as conn:
             roster = Roster(conn, ctx.group_id)
-        skipped = [x for x in lines if _alias_other(roster, ctx, x) is not None]
+            me = roster.by_user.get(ctx.user_id or "")
+            others = {x: o for x in lines if (o := _alias_other(roster, ctx, x)) is not None}
+            skipped = [x for x, o in others.items() if not may_edit(conn, settings, ctx, me, o)]
+            forbidden = forbidden_text(others[skipped[0]]) if skipped else ALIAS_FORBIDDEN
         lines = [x for x in lines if x not in skipped]
         if skipped and not lines and not missing:
-            return respond(db, settings, ctx, Reply([ALIAS_FORBIDDEN], {"intent": "command", "error": "forbidden"}))
+            return respond(db, settings, ctx, Reply([forbidden], {"intent": "command", "error": "forbidden"}))
     if not lines:
         fmts = "／".join(f"@我 {COMMAND_FORMATS.get(n, n)}" for n in missing)
         return respond(db, settings, ctx, Reply([f"要這樣做的話請打：{fmts}"],
                                                 {"intent": "command", "error": "format"}))
-    skip_notes = [f"・{x}：只有管理員可以幫別人設別名（略過）" for x in skipped]
-    return write(db, settings, ctx, lambda conn: command_card(conn, settings, ctx, lines, notes=skip_notes))
+    skip_notes = [f"・{x}：只有管理員或{ledger.label(others[x])}的負責人可以設別名（略過）" if virtual.is_virtual(others[x])
+                  else f"・{x}：只有管理員可以幫別人設別名（略過）" for x in skipped]
+    return write(db, settings, ctx, lambda conn: command_card(conn, settings, ctx, lines, notes=skip_notes,
+                                                                     model=True))

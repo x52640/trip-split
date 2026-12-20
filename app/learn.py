@@ -44,13 +44,21 @@ class Resolved:
     note: str | None = None        # 回覆最後加的小字
     learned_id: int | None = None  # 依學到的說法直接回答時
     amount_confirmed: bool = False  # 按的是程式出的〔✅ 是，記 N〕（ask 題目 payload 的 confirmed 清單）
+    # 記帳當下加人的第二段（virtual-members §5.4-D；app/inline_add.py）：resume＝「接著記這筆」的題目編號；
+    # said_at＝原句那則訊息的時間（「今天」照它算）；named＝視同句子有寫到的成員；added＝加入通知（第一次才有）
+    resume: str | None = None
+    said_at: str | None = None
+    named: tuple[int, ...] = ()
+    added: dict | None = None
 
 
 # ---- 正規化與相似度 ----
 
 def member_names(conn, group_id: str) -> list[tuple[int, str]]:
+    """不含作廢列與還沒加回這一趟的代加入成員（virtual-members §5.2 鐵則 6）；未加入的真人照舊算。"""
     out = []
-    for r in conn.execute("SELECT member_id, nickname, aliases FROM members WHERE group_id=?", (group_id,)):
+    for r in conn.execute("SELECT member_id, nickname, aliases FROM members WHERE group_id=? AND kind<>'void' "
+                          "AND NOT (kind='virtual' AND registered=0)", (group_id,)):
         for n in [r["nickname"], *json.loads(r["aliases"] or "[]")]:
             if n:
                 out.append((r["member_id"], unicodedata.normalize("NFKC", n).casefold()))
@@ -133,6 +141,9 @@ def specialize(gen: dict, sender_key: str | None, ids: list[int], member_keys: s
 def learn(conn, settings: Settings, ctx: Ctx, llm_text: str, sender_key: str | None, obj: dict,
           options: list) -> int | None:
     """發問者按了選項 → 記住（唯讀才可直接執行；指令類只記意圖種類）。"""
+    from .inline_add import has_codes
+    if has_codes(obj) or any(isinstance(o, dict) and has_codes(o) for o in _option_objs(options)):
+        return None                       # 含暫時代號（n1）的理解不保存（virtual-members §5.4-A）
     norm, ids = normalize(llm_text, member_names(conn, ctx.group_id))
     if not norm:
         return None
@@ -150,6 +161,17 @@ def learn(conn, settings: Settings, ctx: Ctx, llm_text: str, sender_key: str | N
     row = conn.execute("SELECT id FROM learned_phrases WHERE group_id=? AND phrase_norm=?",
                        (ctx.group_id, norm)).fetchone()
     return row["id"]
+
+
+def _option_objs(options) -> list:
+    """options_json 的內容（[(label, resolved)] 或其他形狀）裡的意圖物件。"""
+    out = []
+    for o in options or []:
+        if isinstance(o, (list, tuple)):
+            out += [x for x in o if isinstance(x, dict)]
+        elif isinstance(o, dict):
+            out.append(o.get("resolved") if isinstance(o.get("resolved"), dict) else o)
+    return out
 
 
 def match(conn, ctx: Ctx, llm_text: str, sender_key: str | None, member_keys: set[str]):

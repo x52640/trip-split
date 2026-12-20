@@ -65,7 +65,7 @@ function addDays(iso, days) {
 
 /* 整張表檢查：f＝{country（代碼）, start, end, members}；回 {countryErr, dateErr, membersErr}（空字串＝可以）。
  * 規則同機器人：出發日有改才檢查「30 天前～一年內」；回程日不能早於出發日、旅程最長 90 天；
- * 回程日有改才檢查「最早 14 天前」；人數 2–12 且不少於已登記人數。 */
+ * 回程日有改才檢查「最早 14 天前」；人數 2–12 且不少於「全部分」的人數。 */
 function todayFor(country, data) {
   const c = data.countries.find((x) => x.code === country);
   return (c && c.today) || data.rules.today;
@@ -88,7 +88,8 @@ function checkSetup(f, data) {
   if (!Number.isInteger(f.members) || f.members < r.minMembers || f.members > r.maxMembers) {
     out.membersErr = `⚠ 人數要在 ${r.minMembers}–${r.maxMembers} 人`;
   } else if (f.members < r.registered) {
-    out.membersErr = `⚠ 已經有 ${r.registered} 人登記，人數不能設成 ${f.members}；要先停用成員`;
+    // 同 app/setup.py members_error（registered＝預設名單人數，算進全部分的人）
+    out.membersErr = `⚠ 「全部分」已經有 ${r.registered} 人，人數不能設成 ${f.members}；要先停用成員，或把人切出全部分（@我 成員 名字）`;
   }
   return out;
 }
@@ -199,7 +200,7 @@ if (typeof document !== "undefined") (function () {
       if (n < r.registered) b.disabled = true;
     }
     $("membersHint").textContent = r.registered
-      ? `目前已登記 ${r.registered} 人；人數不能少於已登記人數。` : "人到齊（已登記人數＝這個數字）會自動確認名單。";
+      ? `目前「全部分」有 ${r.registered} 人；人數不能少於這個數字。` : "人到齊（「全部分」的人數＝這個數字）會自動確認名單。";
     ["start", "end"].forEach((id) => { $(id).addEventListener("input", refresh); $(id).addEventListener("change", refresh); });
     $("undecided").addEventListener("change", refresh);
     $("status").hidden = true;

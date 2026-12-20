@@ -104,8 +104,8 @@ def test_mention_text_escapes_braces_and_caps_lines():
         transfers = [(9, 1, 100)] * (MAX_MENTION_LINES + 2)
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.execute("CREATE TABLE members (member_id, group_id, line_user_id, active)")
-    conn.execute("INSERT INTO members VALUES (1, 'g', 'Uabc', 1), (9, 'g', 'x', 1)")
+    conn.execute("CREATE TABLE members (member_id, group_id, line_user_id, active, kind, registered, caretaker_id)")
+    conn.execute("INSERT INTO members VALUES (1, 'g', 'Uabc', 1, 'line', 1, NULL), (9, 'g', 'x', 1, 'line', 1, NULL)")
     m = transfer_mentions(conn, "g", [D()], {1: "Remus", 9: "{怪}名"})
     assert m["type"] == "textV2" and m["text"].startswith("{{怪}}名 要轉 MYR 1.00 給 {m1}")
     assert m["text"].count("\n") == MAX_MENTION_LINES and "還有 2 筆" in m["text"]

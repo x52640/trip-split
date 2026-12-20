@@ -337,7 +337,7 @@ def test_rule_payer_differs_llm_wins(ready, fake_extractor):
 
 def test_fallback_unknown_payer_still_reported(ready, fake_extractor):
     fake_extractor.text_results = [ExtractorError("timeout")]
-    assert "找不到成員「老大」" in ready.send("水果300 老大付 全部分")
+    assert "名單上沒有「老大」" in ready.send("水果300 老大付 全部分")         # VM-08：新增卡
     assert expenses(ready) == []
 
 

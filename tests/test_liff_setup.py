@@ -376,7 +376,7 @@ def test_first_setup_applies_and_posts_one_card(bot, tap):
     out = all_text(msgs)
     assert "設定好了" in out and "馬來西亞" in out and "MYR" in out and "4 人" in out
     assert "還沒有人加入（0／4）" in out
-    assert [a["label"] for a in acts(msgs)] == ["🙋 我要加入記帳"] and is_join_uri(uris(msgs)[0])
+    assert [a["label"] for a in acts(msgs)] == ["🙋 我要加入記帳", "👪 幫家人或朋友加入"] and is_join_uri(uris(msgs)[0])
 
 
 def test_first_setup_undecided_dates(bot, tap):
@@ -445,7 +445,7 @@ def test_members_fewer_than_registered_rejected(bot, tap):
     for uid, name in (("Uuser1", "Remus"), ("Uming", "阿明"), ("Uwang", "小王")):
         bot.send(f"我是 {name}", user=uid, group=NEW)
     out = all_text(say(bot, msg(n=2)))
-    assert "已經有 3 人登記" in out and gconf(bot)["expected_members"] is None     # 沒寫（照預設 4）
+    assert "「全部分」已經有 3 人" in out and gconf(bot)["expected_members"] is None     # 沒寫（照預設 4）
 
 
 def test_ignored_liff_off(bot, tap):

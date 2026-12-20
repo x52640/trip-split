@@ -92,9 +92,10 @@ def edit_url(settings: Settings, group_id: str, seq: int, repayment: bool = Fals
 
 
 def compact_info(conn, group_id: str, share_ids) -> dict:
-    """記帳卡精簡版要的：群組人數、分攤的人是不是剛好＝目前啟用的全部成員（比的是人，不是人數）。"""
-    active = ledger.active_ids(conn, group_id)
-    return {"group_size": len(active), "everyone": set(share_ids) == active}
+    """記帳卡精簡版要的：群組人數（啟用成員）、分攤的人是不是剛好＝預設名單（「全部分」的那些人；比的是人，
+    不是人數。virtual-members §5.5）。"""
+    return {"group_size": ledger.active_count(conn, group_id),
+            "everyone": set(share_ids) == ledger.default_ids(conn, group_id)}
 
 
 def entry_card(conn, settings: Settings, ctx: Ctx, reply: Reply, seq: int, status: tuple[str, str]) -> Reply:

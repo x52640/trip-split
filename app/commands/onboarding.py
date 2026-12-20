@@ -13,14 +13,15 @@
 
 from __future__ import annotations
 
-from .. import group_conf, ledger
+from .. import group_conf, ledger, virtual
 from ..config import Settings
 from ..context import Ctx, Reply
 from ..text_parser import normalize
 
 from .common import _is_admin, combine
-from .members import (JOIN_LABEL, TYPE_NAME, WEB_NOTE, _bad_nickname, _name_taken, join_action_pair,
-                      join_web_action, register, roster_action)
+from .readd import entry_pair as readd_pair, stale_count
+from .members import (FAMILY_DATA, JOIN_LABEL, NAMED_ONLY, TYPE_NAME, WEB_NOTE, _bad_nickname, _name_taken, family_pair,
+                      family_web_action, join_action_pair, join_web_action, over_limit, register, roster_action)
 
 JOIN_WORDS = {"加入", "我要加入", "加入記帳"}       # 整句只有這個字才算；口語（「我也要一起記帳」）由 LLM 對應到「加入」
 JOIN_TITLE = "🙋 誰要一起記帳？"
@@ -31,21 +32,34 @@ TYPE_FALLBACK = "請改打：@我 我是 暱稱"
 
 
 def join_view(names: list[str], expected: int | None, ready: bool, shrink: bool,
-              web: bool = False) -> tuple[str, list[str], list, str]:
-    """加入卡（純函式；flex_preview 也用）。names：目前啟用的已登記成員；expected None＝精靈還沒設人數。
+              web: bool = False, over: bool = False, named: list[str] | None = None,
+              readd: int = 0) -> tuple[str, list[str], list, str]:
+    """加入卡（純函式；flex_preview 也用）。names：預設名單（算進全部分的人；人數設定比的是這份）；
+    expected None＝精靈還沒設人數。over：啟用成員超過 12 人（名單不能確認，不給名單按鈕）。
     shrink：人數不足時給〔不等了，就這 N 人〕（管理員主動看的卡才給；有人剛加入的回覆不給，同 2026-12-11 決定）。
     web：有加入網頁 → 說明改成「填名字和別名」（按鈕仍回 (字, "cmd=join")，由 join_card 換成開網頁）。
+    named：已加入、但只在指定時才算的人（不算進進度；另列一行，自己切出去的人也看得到自己的名字）。
+    readd：上一趟、還沒加回的家人朋友人數 → 〔加回上次的 N 位家人朋友〕（0 不出；virtual-members §5.12）。
     回傳 (title, lines, actions〔(字, data)〕, note)。"""
     count = len(names)
     total = f"{count}／{expected}" if expected else f"{count} 人"
+    progress = f"已加入 {count}／{expected} 人" if expected else f"已加入 {count} 人"
+    if expected and count < expected:
+        progress += f"，還差 {expected - count} 人"
     lines = [JOIN_HOW_WEB if web else JOIN_HOW,
-             f"已加入（{total}）：{'、'.join(names)}" if names else f"還沒有人加入（{total}）"]
-    actions = [join_action_pair()]
-    action = None if ready or expected is None else roster_action(count, expected, allow_shrink=shrink)
+             f"{progress}：{'、'.join(names)}" if names else f"還沒有人加入（{total}）"]
+    if named:
+        lines.append(f"{NAMED_ONLY}：{'、'.join(named)}")
+    actions = [join_action_pair(), family_pair()]       # 〔👪 幫家人或朋友加入〕：沒進群組的人（virtual-members §5.5 文案）
+    if (back := readd_pair(readd)) is not None:
+        actions.append(back)
+    action = None if ready or expected is None else roster_action(count, expected, allow_shrink=shrink, over=over)
     if ready:
         lines.append("・名單已確認，可以開始記帳；之後才來的新朋友也按這顆加入")
     elif expected is None:
         lines.append("・管理員設好人數後，人到齊會自動確認名單")
+    elif over:
+        lines.append(f"・超過 {group_conf.MAX_MEMBERS} 人上限：請管理員停用不一起分帳的成員")
     elif count < expected:
         lines.append(f"・人到齊（{expected} 人）會自動確認名單，就能開始記帳")
         lines.append(f"・有人不來了：管理員按〔{action[0]}〕" if action else "・有人不來了：管理員 @我 一下，會給〔不等了〕按鈕")
@@ -66,15 +80,19 @@ def join_card(conn, settings: Settings, ctx: Ctx, prefix: str | None = None, shr
     title／head：換標題、在說明前面多放幾行（設定網頁送出後的「設定好了」卡：設定摘要＋加入進度一張卡）。"""
     from .. import flex
     conf = group_conf.load(conn, ctx.group_id, settings)
-    names = [ledger.label(r) for r in ledger.active_roster(conn, ctx.group_id)]
+    labels = virtual.labels(conn, ctx.group_id)                                     # 「奶奶（阿明負責）」
+    names = [labels[r["member_id"]] for r in ledger.default_roster(conn, ctx.group_id)]     # 進度比的是預設名單
+    named = [labels[r["member_id"]] for r in ledger.active_roster(conn, ctx.group_id) if not r["in_default"]]
     expected = None if conf.setup_step in WIZARD_STEPS else conf.expected_members
     web = join_web_action(settings, ctx.group_id)
     default_title, lines, pairs, note = join_view(names, expected, ledger.roster_ready(conn, ctx.group_id), shrink,
-                                                  web=web is not None)
+                                                  web=web is not None, over=over_limit(conn, ctx.group_id),
+                                                  named=named, readd=stale_count(conn, ctx.group_id))
     title = title or default_title
     lines = ([prefix] if prefix else []) + (head or []) + lines
-    acts = [web if web is not None and data == "cmd=join" else flex.postback_action(label, data, f"（{label}）")
-            for label, data in pairs]
+    family = family_web_action(settings, ctx.group_id)                              # 有 LIFF：開家人朋友頁
+    acts = [web if web is not None and data == "cmd=join" else family if family is not None and data == FAMILY_DATA
+            else flex.postback_action(label, data, f"（{label}）") for label, data in pairs]
     msg = flex.action_card(title, lines, acts, note, accent=flex.GREEN, primary=1) if settings.settle_flex else None
     return Reply(["\n".join([title, *lines, note])], {"command": "join_card", **(result or {})},
                  messages=[msg] if msg else None, quick=None if msg else acts)

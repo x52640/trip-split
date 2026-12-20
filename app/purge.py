@@ -312,16 +312,25 @@ def end_view(conn, settings: Settings, conf: GroupConf, at: int) -> tuple:
     m = conn.execute("SELECT COUNT(*) FROM images WHERE group_id=? AND expense_id IS NOT NULL AND purged_at IS NULL",
                      (gid,)).fetchone()[0]
     reports, _ = st.settle(ledger.settle_expenses(conn, gid))
-    return end_card(settings, conf, at, n, m, any(r.transfers for r in reports))
+    family = conn.execute("SELECT 1 FROM members WHERE group_id=? AND kind='virtual' AND registered=1 LIMIT 1",
+                          (gid,)).fetchone() is not None
+    return end_card(settings, conf, at, n, m, any(r.transfers for r in reports), family)
 
 
-def end_card(settings: Settings, conf: GroupConf, at: int, n: int, m: int, unsettled: bool) -> tuple:
+FAMILY_LINE = "幫忙加入的家人朋友，新旅程按一下就能加回。"     # virtual-members §5.12（不說「代加入」，§5.0）
+
+
+def end_card(settings: Settings, conf: GroupConf, at: int, n: int, m: int, unsettled: bool,
+             family: bool = False) -> tuple:
+    """family：這趟有幫忙加入的家人朋友（kind='virtual' 且已加入）→ 多一句新旅程怎麼加回。"""
     gid, tr = conf.group_id, conf.trip_ref
     lines = [f"會清掉這趟 {n} 筆帳、{m} 張收據與修改紀錄；清掉之後就不能再下載這趟的報告。"]
     if unsettled:
         lines.append("⚠ 還有人沒結清（結算還有轉帳）；確定結束也可以，但之後就查不到了。")
-    lines += ["成員名單保留暱稱和別名；新旅程每個人再按一下加入就好。", "我會留在群組，接著設定新旅程。",
-              "・〔確定結束這趟〕10 分鐘內有效"]
+    lines.append("成員名單保留暱稱和別名；新旅程每個人再按一下加入就好。")
+    if family:
+        lines.append(FAMILY_LINE)
+    lines += ["我會留在群組，接著設定新旅程。", "・〔確定結束這趟〕10 分鐘內有效"]
     actions = [a for a in (report_action(settings, gid),) if a]
     actions += [pb("🏁 確定結束這趟", "end_yes", tr, at), pb("取消", "cancel", tr)]
     return ("🏁 結束這趟、開新旅程？", lines, actions, {"per_row": 1, "primary": 0, "accent": flex.RED})

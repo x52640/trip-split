@@ -23,6 +23,9 @@ class ExtractorError(Exception):
 class MemberRef:
     key: str      # m<member_id>，只在本群組有效
     name: str
+    # 代加入的成員（virtual-members §5.6）才有：負責人的 key；沒有有效的負責人、或是真人 → None（不送給模型）
+    cared_by: str | None = None
+    in_all: bool = True       # 算不算進「全部分」（預設名單）；只有 False 才送給模型
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,7 @@ class TextItem:
     participant_keys: list[str] | None = None
     exclude_keys: list[str] = field(default_factory=list)
     amount_text: str | None = None       # 原文裡這個金額的寫法（中文數字、k、算式時才有意義；程式換算核對）
+    include_keys: list[str] = field(default_factory=list)   # 「這筆也算她」（只給程式用，見 TextIntent.include_keys）
 
 
 @dataclass
@@ -113,6 +117,12 @@ class TextIntent:
     rest_weights: dict[str, int] = field(default_factory=dict)      # rest 的份數 {key: 份數}
     amount_text: str | None = None       # amount 的原文寫法（「1千2」「兩百五」「1.2k」「90*3」）；程式換算後要等於 amount
     understanding: str | None = None     # 模型先寫的理解（只記 log／回歸測試看）
+    # 名單上沒有的人（virtual-members §5.4-A）：[{key, name, label, maybe}]，只做了格式整理；程式另做語意檢查
+    # （app/inline_add.py），不過就當沒給。只在 expense／repay／unclear 帶出來。
+    new_people: list[dict] = field(default_factory=list)
+    # 「這筆也算她」（§5.4-B 〔一起分〕遇到「誰分」是空的）：只給程式用（意圖物件的 "_also"，模型輸出的一律丟掉），
+    # 跟 exclude_keys 相反：照一般全部分展開後，這些人不在裡面就加進去
+    include_keys: list[str] = field(default_factory=list)
     raw: dict | None = field(default=None, repr=False, compare=False)
     # 使用者按了程式出的〔✅ 是，記 N〕（存在伺服器端的按鈕題目裡）才是 True；parse_text_intent 永遠不設，
     # 模型輸出寫什麼都改不了它（intent._amount 數量確認）

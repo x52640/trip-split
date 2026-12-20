@@ -25,7 +25,7 @@ from ..usage import UsageCall, UsageRecorder
 
 from .base import (
     FX_SCHEMA, RESULT_SCHEMA, TEXT_SCHEMA, CommandConstraints, FxReceipt, parse_fx_result, ExtractionResult, ExtractorError, MemberRef,
-    TextIntent, parse_result, parse_text_intent,
+    TextIntent, drop_internal, parse_result, parse_text_intent,
 )
 from . import quota
 from .route import Applied, Choice, Observation, RouteStore, now_utc
@@ -143,6 +143,17 @@ def media_type(data: bytes) -> str:
     raise ExtractorError("cli", "不支援的圖片格式")
 
 
+def _member(m: MemberRef) -> dict:
+    """context.members 的一個元素。cared_by／in_all 只在有意義時才出現（virtual-members §5.6）：
+    沒有代加入成員的群組，送給模型的內容跟以前逐位元組相同。"""
+    out = {"key": m.key, "name": m.name}
+    if m.cared_by:
+        out["cared_by"] = m.cared_by
+    if not m.in_all:
+        out["in_all"] = False
+    return out
+
+
 def build_user_message(images: list[Path], user_text: str, members: list[MemberRef],
                        sender_key: str, constraints: CommandConstraints) -> bytes:
     content: list[dict] = []
@@ -160,7 +171,7 @@ def build_user_message(images: list[Path], user_text: str, members: list[MemberR
     }.items() if v is not None}
     context = {
         "images": len(images),
-        "members": [{"key": m.key, "name": m.name} for m in members],
+        "members": [_member(m) for m in members],
         "sender": sender_key,
         "fixed": fixed,
         "user_text": user_text,
@@ -260,7 +271,7 @@ def build_fx_message(image: Path) -> bytes:
 def build_text_message(user_text: str, members: list[MemberRef], sender_key: str, today: str,
                        examples: list[dict] | None = None, quoted_entry: dict | None = None,
                        followup: list[dict] | None = None) -> bytes:
-    context = {"today": today, "members": [{"key": m.key, "name": m.name} for m in members],
+    context = {"today": today, "members": [_member(m) for m in members],
                "sender": sender_key, "message": user_text}
     if followup:   # 機器人問過、發話者回答了（見 prompt_text.md「clarifications」）：原句＋每一輪問答分開放
         context["clarifications"] = [{"bot_question": h["q"], "sender_answer": h["a"]} for h in followup]
@@ -609,7 +620,7 @@ class ClaudeCliExtractor:
             self.text_model, text_prompt(), TEXT_SCHEMA,
             lambda: build_text_message(user_text, members, sender_key, today, examples, quoted_entry, followup),
             timeout, "text")
-        return parse_text_intent(output)
+        return parse_text_intent(drop_internal(output))
 
     async def extract_fx(self, image: Path, timeout: float) -> FxReceipt:
         """換匯收據：讀圖模型（CLAUDE_MODEL），無工具；只抄印出的數字，計算由程式做。"""

@@ -17,9 +17,9 @@ from .fx import _DIGITS, FX_DIRECTIONS, FX_SCHEMA, FxReceipt, parse_fx_result
 from .models import (CommandConstraints, ExtractionResult, Extractor, ExtractorError, MemberRef,
                      Receipt, TextIntent, TextItem)
 from .parse import (_bad, _commands, _currency_code, _keys, _line_items, _opt_amount, _opt_text, _options,
-                    _query_fields, _receipt, _text_items, blank_intent, parse_result, parse_text_intent,
-                    resolved_intent)
+                    _query_fields, _receipt, _text_items, ALSO, blank_intent, drop_internal, parse_result,
+                    parse_text_intent, resolved_intent)
 from .schemas import (_DATE, _DATE_SCOPE, _TEXT_CAP, AMOUNT_RE, CATEGORIES, COMMAND_NAMES, CONFIDENCES, INTENTS,
-                      MAX_COMMANDS, MAX_LINE_ITEMS, MAX_OPTIONS, MAX_TEXT_ITEMS, OPTIONAL_TEXT_KEYS,
+                      MAX_COMMANDS, MAX_LINE_ITEMS, MAX_NEW_PEOPLE, MAX_OPTIONS, MAX_TEXT_ITEMS, TEMP_KEY_RE, OPTIONAL_TEXT_KEYS,
                       POSITIVE_AMOUNT_RE, QUERY_VIEWS, RECEIPT_SCHEMA, RESOLVED_INTENTS, RESOLVED_KEYS,
                       RESOLVED_SCHEMA, RESULT_SCHEMA, TEXT_SCHEMA, _nullable_amount)

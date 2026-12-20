@@ -81,6 +81,38 @@ def postback_command(event: dict) -> tuple[str, int | None, dict] | None:
                 and group_conf.MIN_MEMBERS <= int(one("n")) <= group_conf.MAX_MEMBERS):
             return None
         return cmd, None, {"n": int(one("n")), **_tr(q)}
+    if cmd == "vm_alias":                        # 帶回別名：m＝新列、o＝作廢的舊列（成員編號）
+        if not (re.fullmatch(r"[1-9]\d{0,8}", one("m")) and re.fullmatch(r"[1-9]\d{0,8}", one("o"))):
+            return None
+        return cmd, None, {"m": int(one("m")), "o": int(one("o")), **_tr(q)}
+    if cmd in ("vm_card", "vm_take", "vm_drop", "vm_default", "vm_void", "vm_rename", "vm_entries"):
+        # 成員卡與負責人的按鈕（virtual-members §5.7、§5.10）：m＝成員編號；v＝切成 0/1；ok=1＝確認；c＝出卡時的負責人
+        if not re.fullmatch(r"[1-9]\d{0,8}", one("m")):
+            return None
+        out: dict = {"m": int(one("m")), **_tr(q)}
+        if cmd == "vm_default":
+            if one("v") not in ("0", "1"):
+                return None
+            out["v"] = int(one("v"))
+        if cmd in ("vm_drop", "vm_void") and one("ok"):
+            if one("ok") != "1" or (cmd == "vm_drop" and not re.fullmatch(r"[1-9]\d{0,8}", one("c"))):
+                return None
+            out["ok"] = True
+            if cmd == "vm_drop":
+                out["c"] = int(one("c"))
+        return cmd, None, out
+    if cmd == "vm_readd":                        # 〔加回上次的 N 位家人朋友〕；b＝翻到編號比它小的（〔更早的 N 位〕）
+        if not one("b"):
+            return cmd, None, {}
+        if not re.fullmatch(r"[1-9]\d{0,8}", one("b")):
+            return None
+        return cmd, None, {"b": int(one("b"))}
+    if cmd in ("vm_back", "vm_readd_go", "vm_readd_no"):
+        # 把○○算回去／加回上次的家人朋友／這次都不同行：ms＝成員編號（逗號隔開，最多 12 個）
+        ids = one("ms").split(",")
+        if not (1 <= len(ids) <= 12 and all(re.fullmatch(r"[1-9]\d{0,8}", x) for x in ids)):
+            return None
+        return cmd, None, {"ms": list(dict.fromkeys(int(x) for x in ids)), **_tr(q)}
     if cmd == "welcome":
         if not re.fullmatch(r"U[0-9A-Za-z_-]{1,48}", one("u")):
             return None
