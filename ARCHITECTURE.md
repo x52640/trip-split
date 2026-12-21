@@ -11,6 +11,7 @@ LINE 群組（@機器人 文字／收據照片／按鈕）
    │  webhook POST
    ▼
 FastAPI  app/main.py
+   ├─ body 超過 1MB 直接回 413（邊讀邊數，不整包讀進記憶體）
    ├─ 驗證 X-Line-Signature、群組是否啟用
    ├─ 短交易寫入 SQLite event_jobs（webhookEventId 唯一 → 重送不重複）
    └─ 立刻回 200（不等模型）
