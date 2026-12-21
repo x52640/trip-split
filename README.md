@@ -1,5 +1,15 @@
 # LINE 群組分帳機器人
 
+[![tests](https://github.com/x52640/trip-split/actions/workflows/test.yml/badge.svg)](https://github.com/x52640/trip-split/actions/workflows/test.yml)
+
+> **English summary** — A LINE group bot for splitting travel expenses among friends. People log expenses in plain Chinese ("dinner 1500, I paid, the drinks 600 were M's, split the rest") or by snapping a receipt; the bot records each entry and works out who should pay whom at the end, across 19 currencies.
+>
+> - **The model understands, the code verifies.** Claude turns sentences and receipt photos into structured JSON; the program re-checks every number (receipt arithmetic, amounts must appear in the original text or on the receipt, members must exist) before anything touches the ledger. When unsure, the bot asks with buttons instead of guessing. Receipt reading: 32/32 correct totals on real SROIE receipts, 0 guesses on unreadable ones.
+> - **Privacy by default.** The bot only acts when @-mentioned, never stores ignored chat text, keeps unclaimed photos for 30 minutes, and can delete a whole group's data when the trip ends.
+> - **Built with AI, with guardrails.** Implemented largely with Claude Code and reviewed by Codex, under a written process: specs debated before coding, one task card per change, a gate of ~3,900 offline tests, mutation checks on new tests, and a log of every "won't fix". See [How it was built](docs/HOW_IT_WAS_BUILT.md) (in Chinese) and [ARCHITECTURE.md](ARCHITECTURE.md).
+>
+> Stack: Python 3.12, FastAPI, SQLite, LINE Messaging API + LIFF, Claude via the Claude Code CLI. Docs are in Traditional Chinese.
+
 把 LINE 機器人拉進旅行群組，大家用平常講話的方式記帳（「晚餐 1500 我付的，酒 600 是 M 喝的，其他平分」），或丟收據照片，機器人記下每一筆、算出最後誰該轉多少給誰。
 
 > 個人作品，不保證維護。
@@ -49,9 +59,24 @@
 
 細節見 [ARCHITECTURE.md §7](ARCHITECTURE.md)。
 
+## 亮點：跟 AI 協作，但每一步都有人和程式把關
+
+這個專案大部分程式是跟 AI 一起寫的：Claude Code 實作、Codex 質疑規格與審查程式，我負責產品判斷和最後的決定。管錢的系統不能只靠「AI 寫得快」，所以流程是：
+
+- **規格先吵完**：大功能先讓另一個模型挑規格的毛病，每條質疑都要有「接受／不採用＋理由」，談不攏的給我裁決。
+- **一件事一張卡**：未決問題沒清空，閘門就不讓卡片開工。
+- **測試要有牙**：新測試寫完，故意把程式改壞一行確認它會紅；約 3,900 個測試每次推送由 GitHub Actions 自動跑。
+- **審查要查證**：Codex 的每條指控都開檔確認才接受；不修的寫理由、登記到問題清單。
+
+真實例子（審查抓到「引用收據改帳會改到錯的那一筆」「按鈕重跑會把暱稱改掉」）見 [開發方式](docs/HOW_IT_WAS_BUILT.md)。
+
 ## 畫面
 
 一趟 4 人日本行程的範例：丟收據 → 記帳卡 → 用台幣結算 → 網頁帳本看完整表格。
+
+<p align="center"><img src="docs/demo/cards/demo.gif" alt="示範動畫：傳收據、@機器人 全部分、記帳卡、隔天結算" width="360"></p>
+
+<p align="center"><sub>示範動畫（約 20 秒）：卡片由 bot 實際輸出的 Flex JSON 重繪、示範資料，產生腳本 <a href="docs/demo/cards/src/build_gif.py"><code>build_gif.py</code></a></sub></p>
 
 <table>
 <tr>
@@ -139,7 +164,7 @@ LINE 需要 https 的 webhook，可用 Cloudflare Tunnel、ngrok 等把 `https:/
 .venv/bin/python -m pytest -q
 ```
 
-測試全部用假的 LINE 與假的 `claude` 腳本，不連網、不花模型費用。`scripts/regress_real.py` 才會呼叫真模型。
+測試全部用假的 LINE 與假的 `claude` 腳本，不連網、不花模型費用。不需要 `.env`；每次推送與 PR 由 GitHub Actions 自動跑（Python 3.12＋node，見 `.github/workflows/test.yml`）。`scripts/regress_real.py` 才會呼叫真模型。
 
 **收據測試圖片未收錄**：`tests/fixtures/receipts/` 不在這個 repo；要跑 `scripts/bench_extract.py`（用專案 venv：`.venv/bin/python scripts/bench_extract.py --fixtures 你的資料夾 ...`，走跟機器人相同的讀圖程式）請自備收據圖片與 `manifest.json`（例如 ICDAR 2019 SROIE 資料集）。
 
