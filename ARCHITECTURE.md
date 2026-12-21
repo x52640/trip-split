@@ -188,6 +188,7 @@ LIFF 是在 LINE 裡開啟的網頁，可以用 LINE 身分登入。本專案的
 - 管理員可以自己動手（`app/purge.py`）：〔現在就刪〕提早刪除；〔結束這趟〕清掉這趟的帳、沿用群組開新旅程。確定按鈕 10 分鐘內有效。每趟旅程有一個隨機記號，舊旅程的按鈕與連結在新旅程一律失效。
 - 刪除前可以下載最終報告（`app/report.py`）：單一 HTML 檔（收據轉 WebP 內嵌、沒有 script、帶 CSP）與 Excel，離線可看；下載連結 30 分鐘有效。
 - 機器人沒理的訊息（沒 @ 它、也沒觸發任何動作的一般聊天）處理完就只留事件編號與狀態，不存訊息原文，不必等到期（`scripts/strip_ignored_payloads.py` 清掉改版前留下的舊原文）。
+- 群組裡的照片先暫存（讓使用者能先傳照片再 @機器人），沒被要求記帳就不送模型；30 分鐘（`IMAGE_UNLINKED_TTL_MIN`）內沒連到任何一筆帳就刪檔（`worker.cleanup_unlinked_images`）。
 - 每日用 SQLite backup API 做一致性備份（不直接複製正在寫入的資料庫檔），保留 14 天；可選擇鏡像到另一個磁碟（`scripts/backup.py`）。
 - `scripts/restore_drill.py` 做還原演練：把最新備份複製到暫存處，比對各表筆數，不動現行資料庫。
 
