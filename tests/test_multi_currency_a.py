@@ -549,7 +549,7 @@ def test_line_items_use_decided_currency_cap():
              {"date": "2023-11-13", "merchant": "B", "amount": "50"}]
     r = parse_result(result(receipt(total=None, currency="TWD", line_items=items)), 1).receipts[0]
     s = Settings("sec", "tok", frozenset(), Path("/nonexistent"))
-    ctx = SimpleNamespace(event_at="2023-11-14T12:00:00.000Z")
+    ctx = SimpleNamespace(event_at="2023-11-14T12:00:00.000Z", said_at=None)
     assert _line_items(s, ctx, r, "TWD") is None
     # 幣別未決定：上限取所有幣別裡最寬的（C 批起是 IDR 等的 1,000,000,000）→ 照收，等選了幣別、寫入時再驗
     assert [x["amount_minor"] for x in _line_items(s, ctx, r)] == [200000000, 5000]

@@ -16,7 +16,7 @@ from .. import group_conf
 from ..group_conf import trip_ref_of
 from ..extractor import ExtractionResult, Receipt, arithmetic_check
 from ..ledger import AmountError, LedgerError, NewExpense
-from .asks import ask_reply, clarify_reply
+from .asks import clarify_reply
 from .foreign import foreign_label
 from .images import _owner_text, pinned_images
 from .model import DATE_PAST_DAYS, Ask, EntryError, EntryPlan, ImageRef, _Abort
@@ -133,7 +133,7 @@ def _read_items(r: Receipt) -> str:
 def _receipt_date(settings: Settings, ctx: Ctx, r: Receipt, default: str) -> tuple[str, str | None]:
     if not r.date:
         return default, None
-    event_day = local_date(settings, ctx.event_at)
+    event_day = local_date(settings, ctx.said_at or ctx.event_at)   # 原句的時間（按鈕、長按回覆在之後才到）
     try:
         d = date.fromisoformat(r.date)
     except ValueError:
@@ -151,7 +151,7 @@ def _line_items(settings, ctx, r: Receipt, currency: str | None = None) -> list[
         return None
     if len({x["date"] for x in r.line_items}) < 2 and len({x["merchant"] for x in r.line_items}) < 2:
         return None
-    event_day = local_date(settings, ctx.event_at)
+    event_day = local_date(settings, ctx.said_at or ctx.event_at)   # 原句的時間（按鈕、長按回覆在之後才到）
     out = []
     for x in r.line_items:
         try:
@@ -173,12 +173,15 @@ def _line_items(settings, ctx, r: Receipt, currency: str | None = None) -> list[
 class _Clarify(Exception):
     """收據的分法對不上、或要問發話者（image-custom-split §5.2）→ 不記帳，出收據分攤提問卡（§5.4；receipt_ask）。
     mismatch：指定金額加總跟總額對不上時的 (總額, 幣別)——提問卡照 Q2 給按鈕；其他原因 None。
-    review：到這裡已知的待確認原因（收據本身的：幣別、驗算），存進提問卡 payload。"""
+    review：到這裡已知的待確認原因（收據本身的：幣別、驗算），存進提問卡 payload。
+    per_image：是這張圖自己的問題（指定金額加總跟這張的總額對不上；§5.2 表的「分攤對不上」）→ 好幾張時排隊一張一張問；
+    False＝整句的分法本身不明（誰付、誰分、模型要問）→ 好幾張時照舊只問一次（不排隊）。"""
 
-    def __init__(self, reason: str, mismatch: tuple[int, str | None] | None = None):
+    def __init__(self, reason: str, mismatch: tuple[int, str | None] | None = None, per_image: bool = False):
         super().__init__(reason)
         self.reason = reason
         self.mismatch = mismatch
+        self.per_image = per_image
         self.review: list[str] = []
 
 
@@ -236,7 +239,7 @@ def _people(settings: Settings, ctx: Ctx, p: EntryPlan, result: ExtractionResult
     except intent.NeedsAnswer as exc:
         mismatch = _sum_reason(roster, result, amount, currency, override) if exc.field == "sum" else None
         raise _Clarify(mismatch or result.clarification_reason or exc.question,
-                       (amount, currency) if mismatch else None) from None
+                       (amount, currency) if mismatch else None, per_image=exc.field == "sum") from None
 
 
 def _all_written(p: EntryPlan, result: ExtractionResult) -> Decimal | None:
@@ -417,9 +420,6 @@ IMAGE_EXAMPLE = "長按照片回覆：@我 金額 MYR 86.40 全部分"
 TEXT_EXAMPLE = "@我 晚餐 120 全部分"
 
 
-RECENT_AMOUNT = "記最近幾張時不能指定金額或每人金額；請引用單張圖片再寫"
-
-
 def _clarify(db: Database, settings: Settings, ctx: Ctx, reason: str, images: list[ImageRef]) -> Reply:
     with db.write() as conn:
         ensure_open(conn, ctx, settings)
@@ -432,64 +432,99 @@ def _clarify(db: Database, settings: Settings, ctx: Ctx, reason: str, images: li
 def commit_extraction(db: Database, settings: Settings, ctx: Ctx, p: EntryPlan,
                       images: list[ImageRef], result: ExtractionResult, follow: dict | None = None) -> Reply:
     """follow：長按回覆收據分攤提問卡之後的再理解（receipt_ask.followup_plan 給的）：寫帳或出下一題的
-    同一個交易裡才關掉那一題（receipt_ask.settle；題目已關或圖不能用 → 不寫）。"""
-    from . import receipt_ask
+    同一個交易裡才關掉那一題（receipt_ask.settle；題目已關或圖不能用 → 不寫）。
+
+    好幾張圖都要按按鈕（幣別、一張多筆、分攤對不上；§5.2 表）→ 能入帳的照記，要問的排隊（image_queue）一題一題問：
+    同一次回覆是記帳卡＋第一題，答完自動出下一題。整句的分法本身不明（模型整句要問、給了選項、誰付誰分對不上）
+    → 不是哪一張的問題，照舊只問一次「需要確認」（不排隊）。"""
+    from . import image_queue, receipt_ask
     has_list = any(len(r.line_items) >= 2 for r in result.receipts)
-    # 收據分攤提問卡（§5.4）只給單張收據；多張（記最近 N 張）照舊用「需要確認」（多張排隊是 IS-06）
     single = len(images) == 1 and p.count == 1
+    follow_n = (follow or {}).get("n")
+
+    def n_of(idx: int) -> int | None:      # 好幾張時「第幾張」；單張（含長按回覆排隊中的那張：用題目記的）
+        return follow_n if single else idx + 1
+
     with db.read() as conn:
         roster = Roster(conn, ctx.group_id)
+    if _recent_needs_pick(p, images, result):
+        # 記最近 N 張＋這句只能套在一張上（每人金額、總額、含數字的選項或疑問；擁有者裁決 Q3 (a)）：
+        # 先出卡列出這 N 張，按一張才照這句記那張（要問的在按下後出那張的收據分攤提問卡）
+        from . import recent_pick
+        return recent_pick.ask(db, settings, ctx, p, images, result)
     # 模型自己要問（needs_clarification 或給了選項）→ 不記帳，出收據分攤提問卡、選項做成按鈕（§5.2、§5.4）。
     # 只有「沒寫字＋多筆品項」照舊略過模型的疑問、出合併／分開卡（那時疑問不可能是分法）
     if (result.needs_clarification and (p.wrote or not has_list)) or result.options:
         reason = result.clarification_reason or "看不懂這則記帳"
         if single:
-            return receipt_ask.ask(db, settings, ctx, p, images[0], roster, result, reason, None, [], follow)
+            sp = receipt_ask.spec(settings, ctx, p, images[0], 0, result.receipts[0], roster, result, reason, None,
+                                  [], follow, follow_n)
+            return _finish(db, settings, ctx, [], [], [image_queue.receipt_entry(sp)], follow)
         return _clarify(db, settings, ctx, reason, images)
-    if p.mode == "recent" and (result.total_override is not None or result.portions):
-        return Reply([RECENT_AMOUNT], {"error": "entry"})        # 記最近 N 張＋金額（Q3）在 IS-08
 
     planned: list[tuple[NewExpense, list[str]]] = []
-    asks: list[Ask] = []
+    pending: list[dict] = []           # 要按按鈕的：排隊（image_queue 的項目）
     blocks: list[str] = []
     try:
         for idx, (r, img) in enumerate(zip(result.receipts, images)):
-            out = _image_item(settings, ctx, p, r, img, idx, roster, result)
+            try:
+                out = _image_item(settings, ctx, p, r, img, idx, roster, result)
+            except _Clarify as exc:
+                if not single and not exc.per_image:
+                    raise
+                pending.append(image_queue.receipt_entry(receipt_ask.spec(
+                    settings, ctx, p, img, idx, r, roster, result, exc.reason, exc.mismatch, exc.review, follow,
+                    n_of(idx))))
+                continue
             if isinstance(out, Ask):
-                asks.append(out)
+                pending.append(image_queue.ask_entry(n_of(idx), img, out))
             elif isinstance(out, tuple):
                 planned.append(out)
             else:
                 blocks.append(out)
     except _Clarify as exc:
-        if single:
-            return receipt_ask.ask(db, settings, ctx, p, images[0], roster, result, exc.reason, exc.mismatch,
-                                   exc.review, follow)
         return _clarify(db, settings, ctx, exc.reason, images)
     except EntryError as exc:
         return Reply([str(exc)], {"error": "entry"})
+    return _finish(db, settings, ctx, planned, blocks, pending, follow)
 
+
+def _recent_needs_pick(p: EntryPlan, images: list[ImageRef], result: ExtractionResult) -> bool:
+    """記最近 N 張（N ≥ 2）而這句只能套在一張上 → 先選套在哪一張（Q3 (a)）：寫了每人金額（portions）或總額
+    （total_override）；或模型給了選項／要問、而句子寫了數字（「阿明出 100」：總額還是阿明的份，兩種讀法都要
+    照某一張的總額算）。只有份數（weights）→ 每張各自套用（§5.2）；沒寫數字的整句疑問（誰付不清楚）→ 照舊問一次。"""
+    if p.mode != "recent" or len(images) < 2:
+        return False
+    if result.total_override is not None or result.portions:
+        return True
+    # 模型的選項裡有金額（某人的份或總額；「阿明出 五十」規則解析抓不到數字，模型讀得到）→ 也只能套在一張上
+    if result.options:     # 有選項就照模型的讀法判斷（只有份數的選項：每張各自套用，不選圖；Codex IS-08 r3）
+        return any(o.get("portions") or o.get("total_override") for _, o in result.options)
+    return result.needs_clarification and bool(p.parsed.numbers or p.parsed.chinese_amount)
+
+
+def _finish(db: Database, settings: Settings, ctx: Ctx, planned: list[tuple[NewExpense, list[str]]],
+            blocks: list[str], pending: list[dict], follow: dict | None) -> Reply:
+    """寫入交易：能入帳的記下、要問的排隊出第一題（排在長按回覆那題後面的圖接在最後）；同一次回覆＝記帳卡＋第一題。"""
+    from . import image_queue, receipt_ask
+    carried = list((follow or {}).get(image_queue.QKEY) or [])     # 長按回覆的那題後面還在排隊的圖
     with db.write() as conn:
         ensure_open(conn, ctx, settings)
         _pinned_still_usable(conn, ctx)
         if follow is not None and (gone := receipt_ask.settle(conn, settings, ctx, follow)) is not None:
+            if (gone.result or {}).get("error") != "expired":     # 圖不能用（題目已關）：接著下一張
+                gone = image_queue.walk(conn, settings, ctx, gone, carried) or gone
             close_job(conn, ctx, gone)
             return gone
-        if asks and not planned:
-            reply = ask_reply(conn, settings, ctx, asks[0])
-            if len(asks) > 1:
-                reply.texts.append(f"另外 {len(asks) - 1} 張也需要確認，選完這題後請再引用那幾張")
-            if blocks:
-                reply.texts += blocks
-                if reply.messages:
-                    reply.messages.append(fmt.pack(blocks)[0])
-            close_job(conn, ctx, reply)
-            return reply
-        created, cards, seq_nos, more = commit_items(conn, settings, ctx, planned)
-        blocks += more
-        if asks:
-            blocks.append(f"另外 {len(asks)} 張需要你選擇（例如幣別或要不要合併），請單獨引用那張再叫我一次")
-        reply = items_reply(settings, created, cards, seq_nos, blocks)
+        queue = pending + carried
+        head = None
+        if planned:
+            created, cards, seq_nos, more = commit_items(conn, settings, ctx, planned)
+            head = items_reply(settings, created, cards, seq_nos, blocks + more)
+        elif blocks and queue:
+            head = Reply(list(blocks), {"skipped": len(blocks)})
+        reply = (image_queue.walk(conn, settings, ctx, head, queue) if queue else None) \
+            or head or items_reply(settings, [], [], [], blocks)
         close_job(conn, ctx, reply)
         return reply
 

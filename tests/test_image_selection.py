@@ -151,7 +151,11 @@ def test_record_recent_n_exact(bot, fake_extractor):
     upload(bot, "b", ts=T0 - 2 * MIN)
     upload(bot, "c", ts=T0 - 1 * MIN)
     assert "有 3 張未記帳圖片" in bot.send("記最近 2 張 全部分", ts=T0)
-    assert "不能指定單一金額" in bot.send("記最近 3 張 金額 50 全部分", ts=T0)
+    # 記最近 N 張＋總額：不在讀圖前擋，交給模型；模型讀成實付總額 → 選一張的卡、不記帳（IS-08）
+    fake_extractor.results = [result(receipt(idx=0), receipt(idx=1), receipt(idx=2),
+                                     total_override={"amount": "50", "amount_text": None})]
+    assert "這句要記哪一張" in bot.send("記最近 3 張 金額 50 全部分", ts=T0)
+    assert bot.rows("SELECT COUNT(*) FROM expenses")[0][0] == 0
     assert "一次最多記 3 張" in bot.send("記最近 4 張 全部分", ts=T0)
     fake_extractor.results = [result(receipt(idx=0, total="10.00"), receipt(idx=1, total=None),
                                      receipt(idx=2, total="30.00"))]

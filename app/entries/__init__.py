@@ -17,6 +17,7 @@
 - commit：寫入（commit_text、commit_items、commit_extraction*）
 - plan：plan() 入口
 - recent_receipt：傳完圖直接打字（沒引用）先問要不要用剛才的收據（image-custom-split §5.2 Q5）
+- recent_pick：記最近 N 張＋每人金額或總額 → 選一張套用（image-custom-split Q3）
 - receipt_ask：收據分攤提問卡（引用收據的分法對不上或模型要問；按鈕、長按回覆；image-custom-split §5.4）
 外部一律 `from app import entries` 或 `from app.entries import X`；這裡轉出所有原本的名字。
 """
@@ -36,3 +37,4 @@ from .commit import (IMAGE_EXAMPLE, TEXT_EXAMPLE, _card, _created_text, _image_i
 from .plan import _CN, RECENT_N, _llm_text, plan
 from . import receipt_ask  # noqa: E402
 from . import recent_receipt  # noqa: E402
+from . import recent_pick  # noqa: E402

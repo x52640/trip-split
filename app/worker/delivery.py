@@ -76,15 +76,25 @@ class DeliveryMixin:
             token, outgoing,
             timeout=min(self.settings.reply_reserve_sec, remaining))
         await asyncio.to_thread(self._set_reply_status, eid, status)
-        seqs = entry_seqs(reply.result)
         trip = self._job_trip()
-        if status == "sent" and sent_ids and seqs:
-            await asyncio.to_thread(self._remember_sent, job["group_id"], sent_ids[0], seqs, trip)
+        if status == "sent" and sent_ids and reply.parts is not None and reply.messages:
+            # 一次回覆有好幾種用途（記帳卡＋下一題）：照實際送出的 id 逐則記（sent_ids 跟送出的訊息同順序；
+            # parts 跟 reply.messages 逐則對齊，截到 5 則的、parts 沒標到的都不關聯）
+            for mid, part in zip(sent_ids, reply.parts):
+                if part.get("seqs"):
+                    await asyncio.to_thread(self._remember_sent, job["group_id"], mid, list(part["seqs"]), trip)
+            asked = [mid for mid, part in zip(sent_ids, reply.parts) if part.get("clarify")]
+            if asked and reply.clarify:
+                await asyncio.to_thread(self._remember_clarify, job["group_id"], asked, reply.clarify, trip)
+        else:
+            seqs = entry_seqs(reply.result)
+            if status == "sent" and sent_ids and seqs:
+                await asyncio.to_thread(self._remember_sent, job["group_id"], sent_ids[0], seqs, trip)
+            if status == "sent" and sent_ids and reply.clarify:
+                await asyncio.to_thread(self._remember_clarify, job["group_id"], sent_ids, reply.clarify, trip)
         if status == "sent" and sent_ids and (reply.result or {}).get("learned_id"):
             await asyncio.to_thread(self._remember_learned, job["group_id"], sent_ids, reply.result["learned_id"],
                                     trip)
-        if status == "sent" and sent_ids and reply.clarify:
-            await asyncio.to_thread(self._remember_clarify, job["group_id"], sent_ids, reply.clarify, trip)
         if (reply.result or {}).get("leave_group"):
             await self._leave(job["group_id"])                    # 管理員確認退出：先回覆再離開
 

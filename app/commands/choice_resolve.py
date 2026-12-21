@@ -31,7 +31,8 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
     import dataclasses
     import json
     from .. import choices
-    from ..entries import Ask, _Abort, ask_reply, commit_items, items_reply, receipt_ask, recent_receipt
+    from ..entries import (Ask, _Abort, ask_reply, commit_items, image_queue, items_reply, receipt_ask, recent_pick,
+                          recent_receipt)
     try:
         with db.write() as conn:
             ensure_open(conn, ctx, settings)
@@ -55,6 +56,12 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 return reply
             payload = json.loads(row["payload"])
             kind = row["kind"]
+            if opt == "skip":                             # 好幾張排隊（image_queue）：這張不記，接著出下一題
+                choices.close(conn, row, "cancelled")
+                done = Reply([image_queue.skipped(payload.get("n"))], {"choice": kind, "opt": opt})
+                reply = image_queue.after(conn, settings, _as_creator(ctx, row), payload, done)
+                close_job(conn, ctx, reply)
+                return reply
             if opt == "cancel":
                 choices.close(conn, row, "cancelled")
                 reply = Reply(["好，已取消" + ("" if kind in ("command", family.ASK_KIND) else "，沒有記帳")],
@@ -73,6 +80,15 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                     out.result.update(choice=kind, opt=opt)
                     close_job(conn, ctx, out)
                 return out
+            if kind in ("list", "currency") and (mid := _image_of(kind, payload)) \
+                    and (gone := image_queue.gone_text(conn, ctx, {"n": payload.get("n"), "image": mid})):
+                # 收據的清單／幣別題：寫入交易內先重查原圖（在合併上限之類的檢查之前）——出題後被別人記走或被清掉
+                # → 不寫任何一筆（不只寫一部分）、關題、回說明；排隊中 → 接著出下一題（記帳者、持有人＝原發話者）
+                choices.close(conn, row, "done")
+                reply = Reply([gone], {"choice": kind, "opt": opt, "error": "image_gone"})
+                reply = image_queue.after(conn, settings, _as_creator(ctx, row), payload, reply)
+                close_job(conn, ctx, reply)
+                return reply
             if kind == "list" and opt == "merge" and (block := _merge_blocked(conn, settings, ctx, payload)):
                 reply = Reply([block], {"choice": kind, "error": "merge_too_large"})   # 不關題：還能選「分開記」
                 close_job(conn, ctx, reply)
@@ -85,9 +101,16 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 return recent_receipt.press(ctx, row, payload, opt)
             if kind == "multi":
                 return _resolve_multi(conn, settings, ctx, row, payload, opt)
+            if kind == recent_pick.KIND:                  # 記最近 N 張＋每人金額／總額：照這句記選的那一張（Q3）
+                reply = recent_pick.press(conn, settings, ctx, row, payload, opt)
+                reply.result.setdefault("choice", kind)
+                reply.result["opt"] = opt
+                close_job(conn, ctx, reply)
+                return reply
             if kind == receipt_ask.KIND:                  # 收據分攤提問卡：圖還能用才照按鈕的完整帳寫入
                 reply = receipt_ask.press(conn, settings, ctx, row, payload, opt)
-                reply.result.update(choice=kind, opt=opt)
+                reply.result.setdefault("choice", kind)      # 接著出了下一題 → 留下一題的
+                reply.result["opt"] = opt
                 close_job(conn, ctx, reply)
                 return reply
             if kind == family.ASK_KIND:                   # 新增卡〔加入…〕：照現況重驗（權限、名字、上限）再加
@@ -123,15 +146,17 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 reply = run_lines(conn, settings, as_creator, payload["lines"], model=bool(payload.get("model")))
                 close_job(conn, ctx, reply)
                 return reply
+            # 收據的清單／幣別題：記帳者、下一題的持有人都是原發話者（管理員代按也一樣；付款人照題目存的帳）
+            as_creator = _as_creator(ctx, row)
             if kind == "list":
                 try:
                     planned = choices.list_items(payload, opt)
                 except ledger.LedgerError as exc:       # 含指定金額的分法不能分開記：不記、題目留著
                     raise _Abort(str(exc)) from None
-                if not payload["currency"]:
-                    reply = ask_reply(conn, settings, ctx, Ask(
-                        "currency", {"items": [choices.item_dict(i, n) for i, n in planned],
-                                     **({"foreign": payload["foreign"]} if payload.get("foreign") else {})}))
+                if not payload["currency"]:             # 一題答完又要問（幣別）：新題繼續帶著後面排隊的圖
+                    reply = ask_reply(conn, settings, as_creator, Ask("currency", image_queue.carry(
+                        {"items": [choices.item_dict(i, n) for i, n in planned],
+                         **({"foreign": payload["foreign"]} if payload.get("foreign") else {})}, payload)))
                     close_job(conn, ctx, reply)
                     return reply
             else:   # currency
@@ -145,13 +170,26 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                         ledger.check_split(item.amount_minor, item.participant_ids, item.split, opt)
                     except ledger.LedgerError as exc:
                         raise _Abort(f"記成 {opt} 不行：{exc}。可以改選別的幣別，或重新引用照片寫分法") from None
-            created, cards, seq_nos, blocks = commit_items(conn, settings, ctx, planned)
+            created, cards, seq_nos, blocks = commit_items(conn, settings, as_creator, planned)
             reply = items_reply(settings, created, cards, seq_nos, blocks)
             reply.result.update(choice=kind, opt=opt)
+            reply = image_queue.after(conn, settings, as_creator, payload, reply)   # 後面還有排隊 → 接著出下一題
             close_job(conn, ctx, reply)
             return reply
     except _Abort as exc:
         return respond(db, settings, ctx, Reply([str(exc)], {"error": "ledger"}))
+
+
+def _image_of(kind: str, payload: dict) -> str | None:
+    """收據的清單／幣別題是哪張圖（帳上的 image_message_id；分開記只有第一筆連圖）；文字記帳的幣別題 → None。"""
+    items = [payload["base"]] if kind == "list" else payload.get("items") or []
+    return next((d["item"].get("image_message_id") for d in items if d["item"].get("image_message_id")), None)
+
+
+def _as_creator(ctx: Ctx, row) -> Ctx:
+    """用發問者（原發話者）的身分：管理員代按時記帳者、下一題的持有人都不換成按的人。"""
+    import dataclasses
+    return dataclasses.replace(ctx, user_id=row["user_id"], mentions=[], quoted_id=None)
 
 
 def _resolve_multi(conn, settings: Settings, ctx: Ctx, row, payload: dict, opt: str) -> Reply:

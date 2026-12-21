@@ -185,14 +185,14 @@ def details_message(rows: list[dict], heading: str, page: int, totals: str, summ
 
 def choice_message(title: str, read: list[str], question: str, options: list[tuple[str, str]],
                    token: str, note: str | None = None) -> dict | None:
-    """options：[(opt, 按鈕文字)]；opt＝cancel 的按鈕放最後、灰色。"""
+    """options：[(opt, 按鈕文字)]；opt＝cancel（或排隊時的 skip）的按鈕放最後、灰色。"""
     body = _text_lines(read)
     body.append(_sep())
     body.append(_t(question, "sm", weight="bold", wrap=True, margin="md"))
     if note:
         body.append(_t(note, "xxs", color=GREY, wrap=True, margin="sm"))
     btns = [pb_button(label, f"cmd=choice&id={token}&opt={opt}", f"（{label}）",
-                      "secondary" if opt == "cancel" else "primary") for opt, label in options]
+                      "secondary" if opt in ("cancel", "skip") else "primary") for opt, label in options]
     bubble = {"type": "bubble", "size": "mega",
               "header": {"type": "box", "layout": "vertical", "contents": [
                   _t(title, "md", weight="bold", color=ORANGE, wrap=True)]},
