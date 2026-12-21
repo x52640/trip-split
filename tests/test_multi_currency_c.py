@@ -502,9 +502,12 @@ def test_quote_override_decimal_in_jpy_group_usd_receipt(ready, fake_extractor):
 
 
 def test_quote_override_written_currency_checked_and_write_error_readable(ready, fake_extractor):
-    out = send_image(ready, fake_extractor, result(receipt(total="12", currency="USD")), text="金額 JPY 12.5 全部分")
+    out = send_image(ready, fake_extractor, result(receipt(total="12", currency="USD"),
+                                                   total_override={"amount": "12.5", "amount_text": None}),
+                     text="金額 JPY 12.5 全部分")
     assert "日圓" in out and "小數" in out and expenses(ready) == []        # 原文明寫 JPY → 照它先驗
-    out = send_image(ready, fake_extractor, result(receipt(total="12.50", currency="JPY")), mid="501",
+    out = send_image(ready, fake_extractor, result(receipt(total="12.50", currency="JPY"),
+                                                   total_override={"amount": "12.50", "amount_text": None}), mid="501",
                      text="金額 12.50 全部分")
     assert "小數" in out and "JPY" in out and expenses(ready) == []         # 讀圖定 JPY → 寫入驗證擋、訊息看得懂
 

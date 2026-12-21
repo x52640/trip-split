@@ -20,7 +20,7 @@ from app import entries, group_conf, ledger
 from app.commands import command_lines, common, members, onboarding
 from app.context import Ctx
 from app.entries import Roster
-from app.entries.commit import _card, _llm_split
+from app.entries.commit import _card, _people
 from app.entries.model import EntryPlan
 from app.extractor import parse_result
 from app.ledger import NewExpense
@@ -261,7 +261,7 @@ def test_extra_split_never_negative(ready):
         assert group_conf.extra_split(conn, GROUP) == 0
 
 
-# ---- 圖片路徑（EntryPlan.roster_ids／default_ids、_llm_split）----
+# ---- 圖片路徑（commit._people＝intent.resolve_people：key 看啟用成員、排除從預設名單扣）----
 
 def _quote_image(bot, fake_extractor, res, text="記這張"):
     post_events(bot.client, [image_at("I500", "500")])
@@ -288,9 +288,15 @@ def test_llm_split_plan_has_two_lists(ready, settings):
     post_events(ready.client, [image_at("I500", "500")])
     ready.drain()
     p = entries.plan(ready.client.app_state.db, settings, ctx)
-    assert isinstance(p, EntryPlan) and p.roster_ids == [1, 2, 3, 4, 6] and p.default_ids == [1, 2, 3, 4]
+    assert isinstance(p, EntryPlan)
     res = parse_result(result(receipt(total="300", currency="TWD"), payer="m6", exclude=["m1", "m6"]), 1)
-    assert _llm_split(p, res, 5) == (6, [2, 3, 4])
+    with ready.db() as conn:
+        roster = Roster(conn, GROUP)
+    # 只指定時才算的小宇（m6）是合法的付款人；「除了 Remus、小宇」從預設名單扣（participants 與 exclude 合併同文字路徑）
+    assert _people(settings, ctx, p, res, roster, 30000, "TWD", False) == (6, [2, 3, 4], None)
+    res = parse_result(result(receipt(total="300", currency="TWD"), participants=["m1", "m2", "m6"],
+                              exclude=["m6"]), 1)
+    assert _people(settings, ctx, p, res, roster, 30000, "TWD", False) == (1, [1, 2], None)
 
 
 # ---- 固定指令（commands.members._members）與表單訊息（commands.liff_form）----

@@ -31,7 +31,7 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
     import dataclasses
     import json
     from .. import choices
-    from ..entries import Ask, _Abort, ask_reply, commit_items, items_reply
+    from ..entries import Ask, _Abort, ask_reply, commit_items, items_reply, receipt_ask
     try:
         with db.write() as conn:
             ensure_open(conn, ctx, settings)
@@ -83,6 +83,11 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 return reply
             if kind == "multi":
                 return _resolve_multi(conn, settings, ctx, row, payload, opt)
+            if kind == receipt_ask.KIND:                  # 收據分攤提問卡：圖還能用才照按鈕的完整帳寫入
+                reply = receipt_ask.press(conn, settings, ctx, row, payload, opt)
+                reply.result.update(choice=kind, opt=opt)
+                close_job(conn, ctx, reply)
+                return reply
             if kind == family.ASK_KIND:                   # 新增卡〔加入…〕：照現況重驗（權限、名字、上限）再加
                 reply = family.press(conn, settings, ctx, payload, opt)
                 reply.result.update(choice=kind, opt=opt)
@@ -117,7 +122,10 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 close_job(conn, ctx, reply)
                 return reply
             if kind == "list":
-                planned = choices.list_items(payload, opt)
+                try:
+                    planned = choices.list_items(payload, opt)
+                except ledger.LedgerError as exc:       # 含指定金額的分法不能分開記：不記、題目留著
+                    raise _Abort(str(exc)) from None
                 if not payload["currency"]:
                     reply = ask_reply(conn, settings, ctx, Ask(
                         "currency", {"items": [choices.item_dict(i, n) for i, n in planned],
@@ -127,6 +135,14 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
             else:   # currency
                 planned = [(dataclasses.replace(i, currency=opt), n)
                            for i, n in (choices.item_from(d) for d in payload["items"])]
+                for item, _ in (x for x in planned if x[0].split):
+                    # 帳帶著分法（指定金額、份數）：照選的幣別重驗（零小數幣別的指定金額不能有小數）；
+                    # 不合 → 整個交易 rollback，題目留著（可以改選別的幣別；image-custom-split §5.2）
+                    try:
+                        ledger.validate_amounts(opt, item.amount_minor, item.split, settings.max_amount_minor)
+                        ledger.check_split(item.amount_minor, item.participant_ids, item.split, opt)
+                    except ledger.LedgerError as exc:
+                        raise _Abort(f"記成 {opt} 不行：{exc}。可以改選別的幣別，或重新引用照片寫分法") from None
             created, cards, seq_nos, blocks = commit_items(conn, settings, ctx, planned)
             reply = items_reply(settings, created, cards, seq_nos, blocks)
             reply.result.update(choice=kind, opt=opt)

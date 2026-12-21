@@ -29,6 +29,7 @@ def test_quoted_image_only(bot, fake_extractor):
     bot.setup_roster()
     upload(bot, "501", ts=T0)
     upload(bot, "502", ts=T0 + MIN)
+    fake_extractor.results = [result(receipt(), description="午餐")]    # 描述由讀圖模型寫（IS-04 起規則不再固定）
     out = bot.send("午餐 全部分", quoted="501", ts=T0 + 2 * MIN)
     assert out.startswith("✅ #1 午餐｜Nasi Kandar")
     assert [p.name for p in fake_extractor.calls[0]["images"]] == ["501.jpg"]
@@ -67,10 +68,12 @@ def test_quoted_other_users_image_sender_pays(bot):
 def test_quote_with_amount_override(bot, fake_extractor):
     bot.setup_roster()
     upload(bot, "501")
-    fake_extractor.results = [result(receipt(total=None, currency=None))]
+    # 補金額由讀圖模型理解成使用者寫的實付總額（IS-04；規則不再先決定、不再放進 fixed）
+    fake_extractor.results = [result(receipt(total=None, currency=None), total_override={"amount": "50", "amount_text": None})]
     out = bot.send("金額 MYR 50 全部分", quoted="501")
     assert "MYR 50.00" in out and "手動指定" in out
-    assert fake_extractor.calls[0]["constraints"].amount == "50.00"
+    assert fake_extractor.calls[0]["constraints"].amount is None
+    assert fake_extractor.calls[0]["constraints"].currency == "MYR"
     e = bot.rows("SELECT amount_minor, currency, raw_extraction FROM expenses")[0]
     assert (e[0], e[1]) == (5000, "MYR") and '"override"' in e[2]
 

@@ -574,11 +574,11 @@ def test_quoted_image_with_written_currency_over_cap_is_amount_error(ready, fake
     from .conftest import image_at, post_events
     post_events(ready.client, [image_at("I900", "900")])
     ready.drain()
-    calls = len(fake_extractor.calls)
+    from .conftest import receipt, result
+    fake_extractor.results = [result(receipt(), total_override={"amount": "2000000", "amount_text": None})]
     out = ready.send("金額 TWD 2000000 全部分", quoted="900")
-    assert out == "金額超過上限"
+    assert out == "金額超過上限"                                       # 讀圖模型讀成實付總額，照原文的 TWD 驗
     assert ready.rows("SELECT COUNT(*) FROM expenses")[0][0] == 0
-    assert len(fake_extractor.calls) == calls                         # 沒進讀圖
 
 
 def test_text_expense_over_cap_is_amount_error_before_asking(ready, fake_extractor):

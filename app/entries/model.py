@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date
 
-from .. import ledger
 from ..extractor import CommandConstraints, MemberRef
 from ..text_parser import Parsed
 
@@ -30,18 +29,6 @@ class UnknownMember(EntryError):
 
 
 @dataclass
-class UnknownWait:
-    """規則路徑遇到名單上沒有的名字、要用的圖還在下載（virtual-members §5.4-F：選圖在出卡前）→ worker 在時限內
-    等下載（同 EntryPlan.pending），選到圖再出卡（asks.member_choice）。mode／quoted_id／count 給 select_images 用。"""
-    mode: str
-    quoted_id: str | None
-    count: int
-    exc: UnknownMember
-    info: dict
-    text_fallback: "IntentPlan | None" = None
-
-
-@dataclass
 class Ask:
     """需要使用者按按鈕決定的事（多筆清單、幣別…）。"""
     kind: str
@@ -61,23 +48,18 @@ class ImageRef:
 
 @dataclass
 class EntryPlan:
-    """需要 LLM 的記帳工作（交給 worker 在 LLM 名額內執行）。"""
+    """需要 LLM 的記帳工作（交給 worker 在 LLM 名額內執行）。
+    選到圖之後句子一律交給讀圖模型理解（image-custom-split §5.2、D7）：付款人、分攤者、分法、使用者寫的總額、描述
+    都以模型為準；規則解析（parsed）只留原文數字候選（事實檢查用）、明寫的幣別與日期、混幣錯誤。"""
     mode: str
     sender_id: int
-    payer_id: int
-    payer_explicit: bool
-    participant_ids: list[int]
-    split_explicit: bool
-    roster_ids: list[int]          # 啟用成員：模型回的 key 合不合法看這份（只付錢、只在指定時才算的人也是合法的）
-    default_ids: list[int]         # 預設名單：模型回「除了某人」時從這份扣（virtual-members §5.5）
+    parsed: Parsed                 # 規則解析結果：只給事實檢查用（intent.resolve_people／_written）
     occurred_on: str
     date_explicit: bool
     user_text: str
     members: list[MemberRef]
     count: int = 1
     quoted_id: str | None = None
-    description: str | None = None
-    override_minor: int | None = None
     override_currency: str | None = None
     images: list[ImageRef] = field(default_factory=list)
     pending: bool = False
@@ -89,15 +71,12 @@ class EntryPlan:
     symbol_ask: tuple[str, ...] = ()
     # 回找圖片只是猜測：找不到圖（含等下載後才確定）時改當文字記帳交給模型讀；None＝照舊回找不到圖片
     text_fallback: IntentPlan | None = None
+    # 使用者除了選圖（引用、「記最近 N 張」）之外有沒有寫字（@提及也算）：有寫 → 模型的疑問可能是分法，一律先問（IS-04）
+    wrote: bool = False
 
     def constraints(self) -> CommandConstraints:
-        return CommandConstraints(
-            payer_key=f"m{self.payer_id}" if self.payer_explicit else None,
-            participant_keys=tuple(f"m{i}" for i in self.participant_ids) if self.split_explicit else None,
-            amount=ledger.format_minor(self.override_minor) if self.override_minor else None,
-            currency=self.override_currency,
-            description=self.description,
-        )
+        """給讀圖模型的 fixed：只剩原文明寫的幣別（付款人、分攤者、金額、描述都交給模型；§5.2）。"""
+        return CommandConstraints(currency=self.override_currency)
 
 
 @dataclass

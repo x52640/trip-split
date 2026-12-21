@@ -553,11 +553,18 @@ def test_edit_api_expired_link_explains_how_to_get_new_button(bot, client, setti
     assert "過期" in msg and "@我 改 #1" in msg
 
 
-def test_edit_api_custom_split_locked(bot, client, settings):
+def test_edit_api_custom_split_restorable_data(bot, client, settings):
+    """可照原樣還原的自訂分攤：edit_data 給分法、每人份額、可還原成哪一種（鎖不鎖由 IS-02 的網頁看 splitForm 決定）。
+    splitLocked／splitNote 是給還沒更新的舊網頁的（舊網頁照舊鎖住、送「分：不變」）。"""
     bot.setup_roster()
     bot.send("晚餐 300 我付 全部分")
     bot.send("改 #1 分 阿明 100 我 小王")
     ed = edit_api(client, settings, 1).json()["edit"]
+    ming = next(p["id"] for p in edit_api(client, settings, 1).json()["members"] if p["name"] == "阿明")
+    assert ed["splitForm"]["mode"] == "amounts"
+    assert {p["id"]: p["minor"] for p in ed["splitForm"]["people"]}[ming] == 10000
+    assert ed["splitSpec"]["portions"] == [{"amount": 10000, "members": [ming]}]
+    assert {s["id"]: s["minor"] for s in ed["shares"]}[ming] == 10000
     assert ed["splitLocked"] is True and "自訂分攤" in ed["splitNote"] and "阿明" in ed["splitNote"]
 
 

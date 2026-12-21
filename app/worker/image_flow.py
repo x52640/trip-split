@@ -53,41 +53,6 @@ class ImageFlowMixin:
         # 背景執行，讓不需 LLM 的指令與圖片下載繼續被處理
         self._spawn(self._run_llm(job, payload, ctx, plan))
 
-    async def _unknown_wait(self, job, payload: dict, ctx: Ctx, wait) -> None:
-        """名單上沒有這個人、要用的圖還在下載（virtual-members §5.4-F）：在剩餘預算內等下載（同 _wait_images），
-        選到圖才出新增卡；選不出來 → 不出卡（有文字備援交給模型路徑，沒有回選圖訊息）。"""
-        try:
-            while True:
-                def select():
-                    with self.db.read() as conn:
-                        return entries.select_images(conn, self.settings, ctx, wait)
-                selected = await asyncio.to_thread(select)
-                if selected != PENDING:
-                    break
-                if _pkg.work_left(self.settings, ctx.deadline_at) <= DOWNLOAD_WAIT_RESERVE:
-                    selected = STILL_DOWNLOADING
-                    break
-                await asyncio.sleep(0.2)
-            if isinstance(selected, str) and selected != STILL_DOWNLOADING and wait.text_fallback is not None:
-                await self._start_intent(job, payload, ctx, wait.text_fallback)
-                return
-            if isinstance(selected, str):
-                reply = Reply([selected], {"error": "image_selection"})
-            else:
-                reply = await asyncio.to_thread(entries.member_choice, self.db, self.settings, ctx, wait.exc, wait.info,
-                                                [i.message_id for i in selected])
-            reply = await asyncio.to_thread(respond, self.db, self.settings, ctx, reply)
-        except JobClosed:
-            return
-        except BudgetExceeded:
-            await self._expire(job, payload)
-            return
-        except Exception:
-            log.exception("等圖片出新增卡失敗 event=%s", ctx.event_id)
-            await self._fail_open(job, payload, "internal_error", "處理失敗，請稍後再試")
-            return
-        await self._deliver(job, payload, reply)
-
     async def _run_llm(self, job, payload: dict, ctx: Ctx, plan: EntryPlan) -> None:
         from ..context import ResumeGone
         reply: Reply | None = None
@@ -167,6 +132,66 @@ class ImageFlowMixin:
                     raise
                 log.info("抽取結果不合 schema，重試一次 event=%s", ctx.event_id)
         raise AssertionError("unreachable")
+
+    # ---- 長按回覆收據分攤提問卡（image-custom-split §5.4）----
+
+    async def _start_receipt_followup(self, job, payload: dict, ctx: Ctx, asked: dict) -> None:
+        """只看這一題（已關、被取代、過期 → 回過期，不動其他題）；名額滿或沒有模型 → 題目留著，請他晚點再回覆。"""
+        from .. import intent
+        try:
+            planned = await asyncio.to_thread(entries.receipt_ask.followup_plan, self.db, self.settings, ctx, asked)
+            if isinstance(planned, Reply):
+                await self._deliver(job, payload, planned)
+                return
+            reserved = self.extractor is not None and \
+                await asyncio.to_thread(self._reserve_slot, ctx, False)
+            if not reserved:
+                reply = await asyncio.to_thread(respond, self.db, self.settings, ctx,
+                                                Reply([intent.BUSY_FOLLOWUP], {"clarify": "busy"}))
+                await self._deliver(job, payload, reply)
+                return
+        except JobClosed:
+            return
+        except BudgetExceeded:
+            await self._expire(job, payload)
+            return
+        self._spawn(self._run_receipt_followup(job, payload, *planned))
+
+    async def _run_receipt_followup(self, job, payload: dict, ctx: Ctx, fp) -> None:
+        """模型呼叫在交易外；寫帳或出下一題的同一個短交易才關題（receipt_ask.settle）。
+        模型失敗、逾時 → 題目留著（回「晚點再長按回覆一次」）。"""
+        from .. import intent
+        reply: Reply | None = None
+        try:
+            result = None
+            left = _pkg.work_left(self.settings, ctx.deadline_at)
+            if left > _pkg.MIN_EXTRACT_SEC:
+                try:
+                    result = await self.extractor.extract_receipt_followup(
+                        fp.receipts, fp.llm_text, fp.plan.members, f"m{fp.plan.sender_id}", fp.plan.constraints(),
+                        fp.history, timeout=min(self.settings.extract_text_timeout_sec, left))
+                except ExtractorError as exc:
+                    log.warning("收據接續的理解失敗 event=%s code=%s", ctx.event_id, exc.code)
+            if result is None:
+                reply = await asyncio.to_thread(respond, self.db, self.settings, ctx,
+                                                Reply([intent.BUSY_FOLLOWUP], {"clarify": "busy"}))
+            else:
+                reply = await asyncio.to_thread(entries.receipt_ask.commit_followup, self.db, self.settings, ctx,
+                                                fp, result)
+        except JobClosed:
+            return
+        except BudgetExceeded:
+            reply = None
+        except Exception:
+            log.exception("收據接續處理失敗 event=%s", ctx.event_id)
+            await self._fail_open(job, payload, "internal_error", "處理失敗，請稍後再試")
+            return
+        finally:
+            await asyncio.to_thread(self._release_slot, ctx.event_id)
+        if reply is None:
+            await self._expire(job, payload)
+        else:
+            await self._deliver(job, payload, reply)
 
     async def _handle_image(self, job, payload: dict) -> None:
         eid, gid = job["webhook_event_id"], job["group_id"]

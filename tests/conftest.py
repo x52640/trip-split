@@ -124,11 +124,13 @@ def receipt(total="86.40", currency="MYR", idx=0, **kw) -> dict:
     return base
 
 
-def result(*receipts, needs_clarification=False, reason=None, **split) -> dict:
-    sp = {"payer": None, "participants": None, "exclude": [], "custom": None, "description": None}
+def result(*receipts, needs_clarification=False, reason=None, options=None, **split) -> dict:
+    """讀圖模型的輸出；預設一般平分（portions []、rest null、沒寫總額）。"""
+    sp = {"payer": None, "participants": None, "exclude": [], "portions": [], "rest": None, "total_override": None,
+          "description": None}
     sp.update(split)
     return {"receipts": list(receipts), "split": sp, "needs_clarification": needs_clarification,
-            "clarification_reason": reason}
+            "clarification_reason": reason, "options": options or []}
 
 
 def intent(kind="expense", amount=None, payer=None, participants=None, exclude=None, date=None,
@@ -155,6 +157,8 @@ class FakeExtractor:
         self.text_started = threading.Semaphore(0)
         self.fx_calls: list[dict] = []
         self.fx_results: list = []
+        self.followup_calls: list[dict] = []
+        self.followup_results: list = []
 
     async def extract_fx(self, image, timeout):
         self.fx_calls.append({"image": image, "timeout": timeout})
@@ -176,6 +180,21 @@ class FakeExtractor:
         if isinstance(r, Exception):
             raise r
         return parse_text_intent(r)
+
+    async def extract_receipt_followup(self, receipts, user_text, members, sender_key, constraints, followup,
+                                       timeout):
+        """收據接續（長按回覆收據分攤提問卡）：依序回傳 followup_results（dict＝split 部分的輸出；例外；
+        callable()→dict，可在「模型思考中」做別的事）；沒有預設 → ExtractorError（模型失敗）。"""
+        from app.extractor.parse import parse_receipt_followup
+        self.followup_calls.append({"receipts": receipts, "text": user_text, "members": members,
+                                    "sender": sender_key, "constraints": constraints, "followup": followup,
+                                    "timeout": timeout})
+        r = self.followup_results.pop(0) if self.followup_results else ExtractorError("cli", "fake: 無預設")
+        if callable(r):
+            r = r()
+        if isinstance(r, Exception):
+            raise r
+        return parse_receipt_followup(r, receipts)
 
     async def extract(self, images, user_text, members, sender_key, constraints, timeout):
         self.calls.append({"images": list(images), "text": user_text, "members": members,

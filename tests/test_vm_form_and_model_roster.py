@@ -102,11 +102,11 @@ def js(fn: str, *args):
     return json.loads(out)
 
 
-def filled(data: dict, picked=None, amount="1200", payer=None, desc="晚餐") -> dict:
-    """使用者在表單上填的值；picked 沒給＝不動表單一開始勾的人。"""
+def filled(data: dict, picked=None, amount="1200", payer=None, desc="晚餐", **split) -> dict:
+    """使用者在表單上填的值；picked 沒給＝不動表單一開始勾的人。split：mode／weights／amounts（IS-02 的分法）。"""
     return {"amount": amount, "description": desc, "currency": "TWD", "payer": str(payer or data["me"]),
             "picked": [str(i) for i in picked] if picked is not None else js("initialPicked", data)["ok"],
-            "date": TODAY}
+            "date": TODAY, **split}
 
 
 # ---- 表單資料（liff.form_data）----
@@ -271,7 +271,7 @@ def test_js_too_many_checked_is_refused(ready, settings):
     data = form_data(ready, settings)
     everyone = [m["id"] for m in data["members"]]
     assert "ok" in js("compose", {**data, "maxSplit": 6}, filled(data, picked=everyone))
-    assert js("compose", {**data, "maxSplit": 5}, filled(data, picked=everyone)) == {"error": "每筆最多 5 人平分"}
+    assert js("compose", {**data, "maxSplit": 5}, filled(data, picked=everyone)) == {"error": "每筆最多 5 人分"}
     assert js("compose", data, filled(data, picked=[])) == {"error": "至少勾一位分攤者"}
 
 
@@ -290,10 +290,16 @@ def test_js_edit_prefills_original_sharers(ready, settings):
     data = {**form_data(ready, settings), "edit": edit_data(ready, settings)}
     assert data["edit"]["splitters"] == ids(ready, "Remus", "小宇") and data["edit"]["splitLocked"] is False
     assert js("initialPicked", data)["ok"] == [str(i) for i in ids(ready, "Remus", "小宇")]
-    text = js("compose", data, filled(data, amount="330", desc="飲料"))["ok"]
-    assert text == f"✏️ 修改 #1：飲料 330 TWD｜付：Remus｜分：Remus、小宇｜日期：{TODAY}｜旅程碼 {ready.tr}"
+    text = js("compose", data, filled(data, amount="330", desc="飲料"))["ok"]       # 沒動誰要分 → 分：不變（IS-02）
+    ver = data["edit"]["ver"]
+    assert text == f"✏️ 修改 #1：飲料 330 TWD｜付：Remus｜分：不變｜日期：{TODAY}｜版本 {ver}｜旅程碼 {ready.tr}"
     form(ready, text)
     assert shares(ready) == {"Remus": 16500, "小宇": 16500}
+    data = {**form_data(ready, settings), "edit": edit_data(ready, settings)}       # 動了（拿掉小宇）→ 送名字
+    text = js("compose", data, filled(data, picked=ids(ready, "Remus"), amount="330", desc="飲料"))["ok"]
+    assert "｜分：Remus｜" in text
+    form(ready, text)
+    assert shares(ready) == {"Remus": 33000}
 
 
 @needs_node
@@ -310,7 +316,7 @@ def test_js_edit_all_checked_sends_names(ready, settings):
 
 @needs_node
 def test_js_edit_with_deactivated_sharer_keeps_split(ready, settings):
-    """分攤者有已停用的人：照現況鎖住分攤（分：不變），其他欄位照常改。"""
+    """分攤者有已停用的人：沒動誰要分 → 分：不變，其他欄位照常改（IS-02 起不再整塊鎖住）。"""
     ready.send("飲料 300 我跟小宇分")
     sql(ready, "UPDATE members SET active=0 WHERE nickname='小宇'")
     ed = edit_data(ready, settings)
@@ -320,6 +326,14 @@ def test_js_edit_with_deactivated_sharer_keeps_split(ready, settings):
     assert "｜分：不變｜" in text
     form(ready, text)
     assert shares(ready) == {"Remus": 20000, "小宇": 20000}
+    # 保留停用的小宇、改成指定金額（份額照樣能改）：網頁組的訊息伺服器照收
+    data = {**form_data(ready, settings), "edit": edit_data(ready, settings)}
+    xiaoyu = str(ids(ready, "小宇")[0])
+    text = js("compose", data, filled(data, amount="400", desc="飲料", mode="amounts",
+                                      amounts={xiaoyu: "150"}))["ok"]
+    assert "｜分：Remus、小宇 150｜" in text
+    form(ready, text)
+    assert shares(ready) == {"Remus": 25000, "小宇": 15000}
 
 
 def test_edit_data_prefill_without_node(ready, settings):

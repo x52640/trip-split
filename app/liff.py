@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import re
 import time
 from dataclasses import dataclass
@@ -46,7 +47,15 @@ _BODY = (r"(?:(?P<desc>[^｜\r\n]+?) )?(?P<amount>\d+(?:\.\d+)?) (?P<cur>[A-Z]{3
 _MESSAGE = re.compile(r"^📝 記帳：" + _BODY)
 TRIP_WORD = "｜旅程碼 "                            # 修改訊息尾端的旅程記號（§5.7a；舊表單沒帶）
 _TRIP = r"(?:｜旅程碼 (?P<tr>[0-9a-z]{1,16}))?"
-_EDIT_MESSAGE = re.compile(r"^✏️ 修改 #(?P<seq>\d{1,9})：" + _BODY.removesuffix("$") + _TRIP + "$")
+VERSION_WORD = "｜版本 "                          # 修改訊息的版本記號（image-custom-split §5.1；舊表單沒帶）
+_VERSION = r"(?:｜版本 (?P<ver>[0-9a-f]{10}))?"
+_EDIT_MESSAGE = re.compile(r"^✏️ 修改 #(?P<seq>\d{1,9})：" + _BODY.removesuffix("$") + _VERSION + _TRIP + "$")
+
+# 「分：」每人一段（image-custom-split §5.1）：「阿明 100」＝指定金額、「阿傑 x2」＝份數、「小王」＝平分（剩下的）。
+# 伺服器解析：每段先整段比對名字（LINE 顯示名稱可能有空白，甚至像「John x2」）；不是名字才看最後一個空白後面
+# 是不是金額或「x＋數字」（read_part）。舊格式（純名字、全部、不變）就是每段只有名字。
+_PART_AMOUNT = re.compile(r"\d+(?:\.\d+)?")
+_PART_WEIGHT = re.compile(r"x(\d{1,3})")
 
 
 class FormatError(ValueError):
@@ -70,6 +79,45 @@ class EditEntry:
     entry: FormEntry                # entry.splitters 在 keep_split 時是 None（沒有意義）
     keep_split: bool = False
     tr: str | None = None           # 旅程碼（開表單時群組的 trip_ref）；None＝舊表單沒帶（只在 legacy 群組有效）
+    ver: str | None = None          # 版本記號（開表單時 edit_data 給的 edit_version）；None＝舊表單沒帶
+
+
+@dataclass(frozen=True)
+class SplitPart:
+    """「分：」裡的一段。amount＝指定金額（照打的十進位字串）；weight＝份數；都 None＝平分（剩下的）。"""
+    name: str
+    amount: str | None = None
+    weight: int | None = None
+
+
+def split_part(name: str, amount: str | None = None, weight: int | None = None) -> str:
+    """一段的固定寫法（add.js 要一字不差）：名字、名字＋空白＋金額、名字＋空白＋x份數。"""
+    if amount is not None and weight is not None:
+        raise FormatError("同一個人不能同時寫金額和份數")
+    if amount is not None:
+        if not _PART_AMOUNT.fullmatch(amount):
+            raise FormatError(f"{name} 的金額格式不對")
+        return f"{name} {amount}"
+    if weight is not None:
+        if isinstance(weight, bool) or not isinstance(weight, int) or not 0 <= weight < 1000:
+            raise FormatError(f"{name} 的份數格式不對")
+        return f"{name} x{weight}"
+    return name
+
+
+def read_part(segment: str, is_name) -> SplitPart:
+    """一段 → SplitPart。is_name(字串)：這個字串是不是表單上的名字。先整段比名字；不是才看最後一個空白後面。
+    兩種都不是 → 整段當名字（呼叫端回「找不到成員」）。"""
+    if is_name(segment):
+        return SplitPart(segment)
+    head, sep, tail = segment.rpartition(" ")
+    head = head.strip()
+    if sep and head:
+        if _PART_AMOUNT.fullmatch(tail):
+            return SplitPart(head, amount=tail)
+        if m := _PART_WEIGHT.fullmatch(tail):
+            return SplitPart(head, weight=int(m[1]))
+    return SplitPart(segment)
 
 
 def is_form_message(text: str) -> bool:
@@ -101,7 +149,10 @@ def format_message(e: FormEntry) -> str:
 def format_edit(e: EditEntry) -> str:
     if e.tr is not None and not re.fullmatch(r"[0-9a-z]{1,16}", e.tr):
         raise FormatError("旅程碼不對，請重新按〔✏️ 修改〕")
-    return f"{EDIT_PREFIX}{e.seq}：" + _body(e.entry, e.keep_split) + (TRIP_WORD + e.tr if e.tr else "")
+    if e.ver is not None and not re.fullmatch(r"[0-9a-f]{10}", e.ver):
+        raise FormatError("版本記號不對，請重新按〔✏️ 修改〕")
+    return (f"{EDIT_PREFIX}{e.seq}：" + _body(e.entry, e.keep_split) + (VERSION_WORD + e.ver if e.ver else "")
+            + (TRIP_WORD + e.tr if e.tr else ""))
 
 
 def _entry(m: re.Match, keep_ok: bool = False) -> tuple[FormEntry, bool]:
@@ -134,7 +185,7 @@ def parse_edit(text: str) -> EditEntry:
     if not m:
         raise FormatError("修改訊息格式不對（請不要手動修改送出的文字），請重新按〔✏️ 修改〕")
     entry, keep = _entry(m, keep_ok=True)
-    return EditEntry(int(m["seq"]), entry, keep, m["tr"])
+    return EditEntry(int(m["seq"]), entry, keep, m["tr"], m["ver"])
 
 
 # ---- 加入網頁（2026-12-16）：「🙋 加入：Remus｜別名：R、林林」（沒別名就不帶「｜別名：」段）----
@@ -661,7 +712,15 @@ def form_data(db, settings: Settings, group_id: str, user_id: str) -> dict | Non
         "rosterReady": bool(ready),
         "maxSplit": max_split,
         "maxDescription": MAX_DESCRIPTION,
+        "currencyRules": currency_rules(settings),
     }
+
+
+def currency_rules(settings: Settings) -> dict:
+    """每個幣別的小數位與每筆上限（image-custom-split §5.1 即時核對；網頁不另寫一套）：
+    {代碼: {"decimals": 0 或 2, "maxMinor": 上限（×100 的整數，跟 amount_minor 同單位）}}。"""
+    return {c: {"decimals": currency.TABLE[c].decimals,
+                "maxMinor": currency.max_minor(c, settings.max_amount_minor)} for c in currency.CODES}
 
 
 def form_currencies(settings: Settings, used: list[str]) -> list[str]:
@@ -681,6 +740,64 @@ def clean_description(text: str | None) -> str:
 
 
 REPAY_NO_FORM = "#{seq} 是還款，表單不能改。請長按那張卡片回覆，打 金額 350 或 收款人 Remus"
+EDIT_STALE = "#{seq} 在你打開表單之後被改過，請重新打開修改"
+EDIT_ROSTER_MOVED = "成員名單剛剛有變動，請關掉表單再按一次〔✏️ 修改〕"
+
+
+def edit_names(conn, group_id: str, exp) -> dict[str, int | None]:
+    """修改表單比對名字的範圍（image-custom-split §5.1）：啟用成員＋這筆原本就有的分攤者與付款人（含停用）。
+    名字＝ledger.label；兩個人同一個名字（只有沒暱稱的舊資料會遇到）→ None（用到就請他重開）。"""
+    ids = {r["member_id"] for r in ledger.active_roster(conn, group_id)} | {exp["payer_member_id"]} | {
+        r[0] for r in conn.execute("SELECT member_id FROM expense_shares WHERE expense_id=?", (exp["expense_id"],))}
+    out: dict[str, int | None] = {}
+    for r in conn.execute("SELECT * FROM members WHERE group_id=? ORDER BY member_id", (group_id,)):
+        if r["member_id"] in ids:
+            name = ledger.label(r)
+            out[name] = r["member_id"] if out.get(name, r["member_id"]) == r["member_id"] else None
+    return out
+
+
+def edit_version(exp, names: dict[str, int | None]) -> str:
+    """修改表單的版本記號（image-custom-split §5.1）：這筆的 updated_at（改帳、確認、刪除都會更新）＋表單上
+    每個名字對到的成員。開表單時給網頁、送出時帶回來；伺服器在寫入的交易裡重算比對，不同就什麼都不改。
+    不是密碼（送出的人本來就有權限），只防「表單開著時別人改過」。10 個小寫十六進位字。"""
+    raw = json.dumps([exp["seq_no"], exp["updated_at"], sorted(names.items())], ensure_ascii=False,
+                     separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()[:10]
+
+
+def split_form(split: dict | None, ids: list[int]) -> dict:
+    """這筆的分法能不能照原樣放進表單的三種分法（image-custom-split §5.1「能照原樣還原的」；伺服器算好，網頁不另寫）：
+    - equal：平分（people 每人 {id}）。
+    - weights：沒有 portion、只有份數（people 每人 {id, weight}）。
+    - amounts：rest 沒帶份數，而且每個人要嘛只在一個只有他一人的 portion（或 per_member 的 portion：金額 × 他的份數）
+      且不在 rest，要嘛只在 rest（people 每人 {id, minor}；minor＝×100 的整數，None＝空著、平分剩下的）。
+    - complex：其他（同一人在 portion 又在 rest、多人共用一個 portion、有 portion 又有份數…）；people＝None。"""
+    if not ledger.is_special(split):
+        return {"mode": "equal", "people": [{"id": m} for m in ids]}
+    portions, rest = split.get("portions") or [], list(split.get("rest") or [])
+    rest_w = split.get("rest_weights") or {}
+    if not portions:
+        return {"mode": "weights", "people": [{"id": m, "weight": rest_w.get(m, 1)} for m in rest]}
+    complex_ = {"mode": "complex", "people": None}
+    if rest_w:
+        return complex_
+    values: dict[int, int | None] = {}
+    for p in portions:
+        for m in p["members"]:
+            if m in values:
+                return complex_
+            if p.get("per_member"):
+                values[m] = p["amount"] * (p.get("weights") or {}).get(m, 1)
+            elif len(p["members"]) == 1:
+                values[m] = p["amount"]
+            else:
+                return complex_
+    for m in rest:
+        if m in values:
+            return complex_
+        values[m] = None
+    return {"mode": "amounts", "people": [{"id": m, "minor": v} for m, v in values.items()]}
 
 
 def edit_data(db, settings: Settings, group_id: str, user_id: str, seq: int, trip: str | None = None
@@ -703,10 +820,14 @@ def edit_data(db, settings: Settings, group_id: str, user_id: str, seq: int, tri
         if exp["created_by"] != user_id and not settings.is_admin(user_id):
             return f"只有建立者或管理員可以修改 #{seq}"
         v = ledger.expense_view(conn, group_id, seq)
-        ids = [r["member_id"] for r in conn.execute(
-            "SELECT member_id FROM expense_shares WHERE expense_id=? ORDER BY member_id", (exp["expense_id"],))]
+        share_rows = conn.execute("SELECT member_id, share_minor FROM expense_shares WHERE expense_id=? "
+                                  "ORDER BY member_id", (exp["expense_id"],)).fetchall()
+        ids = [r["member_id"] for r in share_rows]
         active = {r["member_id"]: ledger.label(r) for r in ledger.active_roster(conn, group_id)}
         names = ledger.all_names(conn, group_id)
+        name_ids = edit_names(conn, group_id, exp)
+        version = edit_version(exp, name_ids)
+        spec = ledger.load_split(exp["split_spec"])
     gone = [names.get(m, f"成員{m}") for m in ids if m not in active]
     note = None
     if v["custom"]:
@@ -726,6 +847,15 @@ def edit_data(db, settings: Settings, group_id: str, user_id: str, seq: int, tri
         "date": exp["occurred_on"],
         "needsReview": bool(exp["needs_review"]),
         "tr": current,
+        # ---- image-custom-split §5.1（IS-02 的網頁用；splitLocked／splitNote 留給還沒更新的舊網頁）----
+        "ver": version,                                  # 版本記號：送出時放在「｜版本 …」
+        "nameIds": name_ids,                             # 版本記號算的名字→成員（None＝同名）；開表單時跟 members 比對
+        "splitSpec": spec,                               # 這筆的分法（金額是 ×100 的整數；weights 的 key 是成員編號字串）
+        "splitForm": split_form(spec, ids),              # 能不能照原樣還原成平分／份數／指定金額
+        "splitText": v["split_note"],                    # 複雜分法「目前的分法：…」
+        "shares": [{"id": r["member_id"], "minor": r["share_minor"]} for r in share_rows],   # 每人目前份額
+        "inactive": [{"id": m, "name": names.get(m, f"成員{m}")}                  # 這筆原本就有、已停用的人
+                     for m in dict.fromkeys([*ids, exp["payer_member_id"]]) if m not in active],
     }
 
 
