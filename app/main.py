@@ -322,7 +322,9 @@ def create_app(
 
     @app.post("/webhook")
     async def webhook(request: Request) -> Response:
-        body = await request.body()
+        body = await _webhook_body(request)
+        if isinstance(body, int):
+            return Response(status_code=body)
         if not verify_signature(settings.line_channel_secret, body, request.headers.get("x-line-signature")):
             return Response(status_code=400)
         try:
@@ -370,6 +372,26 @@ LIFF_MAX_BODY = 4096
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
 RECEIPT_HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
                    "Referrer-Policy": "no-referrer"}
+
+
+WEBHOOK_MAX_BODY = 1_000_000     # LINE 的 webhook body 遠小於此（ISS-0013、WH-01）
+
+
+async def _webhook_body(request: Request) -> bytes | int:
+    """webhook 的 body；太大 → 413、content-length 不合法 → 400（都不讀完、不算 HMAC）。
+    邊讀邊數：沒帶或謊報 content-length 的分塊傳送也在超過上限時停下。"""
+    try:
+        if int(request.headers.get("content-length") or 0) > WEBHOOK_MAX_BODY:
+            return 413
+    except ValueError:
+        return 400
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > WEBHOOK_MAX_BODY:
+            return 413
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 async def _token_body(request: Request) -> tuple[str, str] | tuple[int, str]:

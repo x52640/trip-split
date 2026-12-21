@@ -107,3 +107,30 @@ def test_groups_row_created(client):
     post_events(client, [text_event()])
     with connect(client.app_state.settings.db_path) as conn:
         assert conn.execute("SELECT group_id FROM groups").fetchone()[0] == GROUP
+
+
+# ---- 請求大小上限（ISS-0013、WH-01）----
+
+def test_webhook_rejects_large_content_length(client):
+    from app.main import WEBHOOK_MAX_BODY
+    body = b"x" * (WEBHOOK_MAX_BODY + 1)
+    assert client.post("/webhook", content=body, headers={"X-Line-Signature": "bad"}).status_code == 413
+    assert jobs(client) == []
+
+
+def test_webhook_rejects_large_chunked_body_without_length(client):
+    """沒帶 content-length 的分塊傳送：邊讀邊數，超過就停。"""
+    from app.main import WEBHOOK_MAX_BODY
+
+    def chunks():
+        for _ in range(WEBHOOK_MAX_BODY // 65536 + 2):
+            yield b"x" * 65536
+    assert client.post("/webhook", content=chunks(), headers={"X-Line-Signature": "bad"}).status_code == 413
+
+
+def test_webhook_signed_body_near_limit_still_ok(client):
+    """上限內的合法簽章照常收（長文字訊息）。"""
+    from .conftest import sign
+    body = json.dumps({"destination": "U0", "events": [text_event(text="a" * 500_000)]}).encode()
+    r = client.post("/webhook", content=body, headers={"Content-Type": "application/json", "X-Line-Signature": sign(body)})
+    assert r.status_code == 200 and len(jobs(client)) == 1
