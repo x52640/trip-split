@@ -47,6 +47,14 @@ class ImageRef:
 
 
 @dataclass
+class QuotedEntry:
+    """@ 引用一張已記帳（沒刪除）的收據＝引用那筆的記帳卡（image-custom-split §5.2）：worker 走引用記帳卡改帳那條路
+    （模型判斷改這筆 → 確認卡；空句子、閒聊、模型不能用 → 回這筆的記帳卡）。
+    seqs：這張圖記出來、還沒刪除的帳（ledger.image_seqs）；分開記成多筆 → 請他指定編號（同引用多筆的記帳卡）。"""
+    seqs: list[int]
+
+
+@dataclass
 class EntryPlan:
     """需要 LLM 的記帳工作（交給 worker 在 LLM 名額內執行）。
     選到圖之後句子一律交給讀圖模型理解（image-custom-split §5.2、D7）：付款人、分攤者、分法、使用者寫的總額、描述
@@ -90,3 +98,6 @@ class IntentPlan:
     # 記帳當下剛加入（或按「是名單上的某某」換上去）的成員：視同句子裡有寫到（virtual-members §5.4-D 2；
     # 用 label 加入的人名字不在原句，否則過不了多筆的「有被提到」護欄）
     named: frozenset[int] = frozenset()
+    # 傳完圖直接打字（image-custom-split §5.2 Q5）：可以先問「剛才傳的收據要用這組分法嗎？」。
+    # plan(lookback=False)（按了題目的答案、學到的說法第二段、〔另記一筆〕）→ False，不再問
+    recent_image: bool = True

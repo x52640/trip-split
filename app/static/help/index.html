@@ -212,20 +212,23 @@
         <tr><td><span class="say"><span class="at">@我</span> <q>阿明付 全部分</q></span></td><td>阿明付</td></tr>
         <tr><td><span class="say"><span class="at">@我</span> <q>我跟阿明分</q></span></td><td>只有你和阿明分</td></tr>
         <tr><td><span class="say"><span class="at">@我</span> <q>除了 小王</q></span></td><td>小王不分</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>我 230 阿明 150</q></span></td><td>每人照寫的金額出；加起來跟收據總額對不上，我會先說差多少、給按鈕選，不會直接記</td></tr>
+        <tr><td><span class="say"><span class="at">@我</span> <q>阿明 2 份 全部分</q></span></td><td>阿明算兩份，其他人一份</td></tr>
         <tr><td><span class="say"><span class="at">@我</span> <q>金額 350 全部分</q></span></td><td>金額讀錯或讀不到：用你寫的</td></tr>
       </table>
-      <p class="note">金額、店名、日期、幣別我從收據讀。照片只能平分（可以指定哪些人分）；要指定某人出多少，先記好再<a href="#edit">改分法</a>。</p>
+      <p class="note">金額、店名、日期、幣別我從收據讀。寫了每人金額或份數，我會用收據總額驗算；對不上就先問你，不記帳。</p>
     </article>
 
     <article class="item">
       <h3>收據照片：不長按、好幾張</h3>
       <ul>
         <li><b>不想長按</b>：傳完照片 {{LOOKBACK}} 分鐘內直接 <span class="say"><span class="at">@我</span> <q>我跟阿明分</q></span>（這句一定要寫誰分，例如「全部分」）。我會用<b>你自己</b>最近一張還沒記的照片。</li>
+        <li><b>傳完照片直接打分法、沒寫總額</b>（例 <span class="say"><span class="at">@我</span> <q>我 230 阿明 150</q></span>）：我會先問要〔用剛才的收據〕還是〔另記一筆〕，免得同一筆記兩次。</li>
         <li><b>好幾張、分法都一樣</b>：<span class="say"><span class="at">@我</span> <q>記最近 3 張 全部分</q></span>，每張各記一筆。張數要剛好等於你 {{LOOKBACK}} 分鐘內還沒記的照片數，一次最多 {{MAX_IMAGES}} 張。</li>
         <li><b>好幾張、分法不一樣</b>：一張一張長按回覆，各寫各的分法。</li>
         <li><b>一張圖有好幾筆消費</b>（例如發票清單）：我會列出來，按〔合併成一筆〕或〔分開記〕。</li>
       </ul>
-      <p class="note">同一張照片記過了，再叫我只會告訴你是第幾號，不會重複記。一張圖裡有兩種幣別我不會記，請分開記。</p>
+      <p class="note">同一張照片記過了，再長按它叫我，我會回那筆的記帳卡，不會重複記；後面寫要改什麼（例 <span class="say"><span class="at">@我</span> <q>我 230 阿明 150</q></span>）就是改那一筆。一張圖裡有兩種幣別我不會記，請分開記。</p>
     </article>
 
     <article class="item">
@@ -235,11 +238,11 @@
         <li><b>金額</b>：填數字（不要逗號），右邊選幣別。</li>
         <li><b>費用名目</b>：例：晚餐、計程車（可不填）。</li>
         <li><b>誰付的</b>：預設是你，可改。</li>
-        <li><b>誰要分</b>：預設全部打勾；不分的人取消勾。勾到的人平分。</li>
+        <li><b>誰要分</b>：預設全部打勾；不分的人取消勾。上面選〔平分〕〔份數〕〔指定金額〕，每人最後負擔多少會即時算給你看。</li>
         <li><b>日期</b>：預設今天。</li>
         <li>按〔送出〕：會用你的名義在群組發一則「📝 記帳：…」，我看到就記，不用 @。</li>
       </ol>
-      <p class="note">表單只能平分；要指定金額或份數請打字。</p>
+      <p class="note">記好的帳按〔✏️ 修改〕開的也是這張表單：要一次改金額和分法，用它最方便。</p>
     </article>
 
     <article class="item">

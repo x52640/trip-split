@@ -162,8 +162,10 @@ def route(db, settings: Settings, ctx: Ctx, plan, ti):
     out["new_people"] = found
     if not found:
         return parse_text_intent(out)
+    # 原句時間：已知意圖那條路（按了題目答案、〔不是，另外記〕）的 ctx.said_at 是原句那則訊息的時間，
+    # ctx.event_at 是按鈕時間（跨午夜會換掉「今天」；virtual-members §5.4-D 1）
     base = {"output": out, "people": found, "text": ctx.text, "mentions": list(ctx.mentions),
-            "said_at": ctx.event_at, "llm_text": plan.user_text, "sender": plan.sender_id, "decided": [], "named": []}
+            "said_at": ctx.said_at or ctx.event_at, "llm_text": plan.user_text, "sender": plan.sender_id, "decided": [], "named": []}
     return commands.write(db, settings, ctx, lambda conn: render(conn, settings, ctx, base))
 
 

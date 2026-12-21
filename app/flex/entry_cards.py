@@ -65,7 +65,7 @@ def entry_bubble(card: dict) -> dict:
     if card.get("repayment"):
         payee = card["shares"][0][0] if card["shares"] else "?"
         title = f"#{seq} 💸 {card['payer']} → {payee}"
-    head = [_t(status, "xxs", color=color, weight="bold"),
+    head = [_t(status, "xxs", color=color, weight="bold", wrap=True),
             _t(title, "md", weight="bold", color=DARK, wrap=True)]
     body = [_row([_t(format_money(card['currency'], card['amount_minor']), "lg", weight="bold", flex=0),
                   _t(f"{card['payer']} 付", "sm", flex=1, align="end", color=GREY, gravity="center", wrap=True,

@@ -16,6 +16,7 @@
 - asks：待選問題（ask_reply、member_choice、foreign_choice、clarify_reply）
 - commit：寫入（commit_text、commit_items、commit_extraction*）
 - plan：plan() 入口
+- recent_receipt：傳完圖直接打字（沒引用）先問要不要用剛才的收據（image-custom-split §5.2 Q5）
 - receipt_ask：收據分攤提問卡（引用收據的分法對不上或模型要問；按鈕、長按回覆；image-custom-split §5.4）
 外部一律 `from app import entries` 或 `from app.entries import X`；這裡轉出所有原本的名字。
 """
@@ -23,9 +24,9 @@
 from __future__ import annotations
 
 from .model import (DATE_PAST_DAYS, NO_SIGNAL, NOT_REGISTERED, PENDING, ROSTER_NOT_READY, Ask, EntryError,
-                    EntryPlan, ImageRef, IntentPlan, UnknownMember, _Abort)
+                    EntryPlan, ImageRef, IntentPlan, QuotedEntry, UnknownMember, _Abort)
 from .roster import Roster, aliases_of, llm_name, member_refs, resolve_split, similar_members, who
-from .images import _owner_text, _pending_image_jobs, image_paths, pinned_images, select_images
+from .images import _owner_text, _pending_image_jobs, image_paths, latest_unrecorded, pinned_images, select_images
 from .foreign import (SUPPORTED, Pick, _foreign_money, _short, foreign_card, foreign_label, foreign_targets,
                       pick_currency, unknown_choices)
 from .asks import _split_text, ask_reply, clarify_reply, currency_choice, foreign_choice, member_choice
@@ -34,3 +35,4 @@ from .commit import (IMAGE_EXAMPLE, TEXT_EXAMPLE, _card, _created_text, _image_i
                      commit_items, commit_text, items_reply)
 from .plan import _CN, RECENT_N, _llm_text, plan
 from . import receipt_ask  # noqa: E402
+from . import recent_receipt  # noqa: E402

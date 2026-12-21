@@ -1,0 +1,26 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4   # 網頁的 JS 函式用 node 測（沒有 node 會略過那些測試）
+        with:
+          node-version: "20"
+      - run: pip install -e ".[dev]"
+      # 不需要 .env、不連網、不呼叫真模型：全部用假的 LINE 與假的 claude 腳本
+      - run: python -m pytest -q

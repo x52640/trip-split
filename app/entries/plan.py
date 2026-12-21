@@ -14,7 +14,7 @@ from .asks import currency_choice, foreign_choice, member_choice
 from .foreign import pick_currency
 from .commit import commit_text
 from .images import pinned_images, select_images
-from .model import NO_SIGNAL, NOT_REGISTERED, PENDING, EntryError, EntryPlan, IntentPlan, UnknownMember
+from .model import NO_SIGNAL, NOT_REGISTERED, PENDING, EntryError, EntryPlan, IntentPlan, QuotedEntry, UnknownMember
 from .roster import Roster, member_refs, resolve_split
 
 RECENT_N = re.compile(r"記最近\s*(\d+|[一二兩三四五])\s*張\s*(.*)")
@@ -22,9 +22,11 @@ _CN = {"一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5}
 
 
 def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
-         lookback: bool = True) -> Reply | EntryPlan | IntentPlan:
+         lookback: bool = True, quote_entry: bool = False) -> Reply | EntryPlan | IntentPlan | QuotedEntry:
     """intent=False：規則備援路徑（LLM 失敗、逾時或名額滿）。
-    lookback=False：不回找之前的圖片（按了提問卡答案、學到的說法：已知是文字記帳）。"""
+    lookback=False：不回找之前的圖片（按了提問卡答案、學到的說法：已知是文字記帳）。
+    quote_entry=True（只有 @ 機器人的一般指令路由傳）：引用的收據已記帳而且還有沒刪除的帳 → QuotedEntry＝當成引用那筆的記帳卡
+    （image-custom-split §5.2）；已刪除、其他呼叫點 → 照舊由選圖回「已記為 #N…」文字。"""
     allow_lookback = lookback
     with db.read() as conn:
         roster = Roster(conn, ctx.group_id)
@@ -41,6 +43,11 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
         return Reply([NOT_REGISTERED], {"error": "not_registered"})
     if not sender["active"]:
         return Reply(["你已被停用，請洽管理員"], {"error": "inactive"})
+    if quote_entry and ctx.quoted_id and ctx.images is None:
+        with db.read() as conn:
+            seqs = ledger.image_seqs(conn, ctx.group_id, ctx.quoted_id)
+        if seqs:
+            return QuotedEntry(seqs)
 
     mode, count = None, 1
     if m := RECENT_N.fullmatch(text):
@@ -54,7 +61,8 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
     lookback = (allow_lookback and parsed.error is None and parsed.amount is None and not parsed.needs_llm
                 and parsed.has_split_semantics and not parsed.amount_hint)
     if intent and mode is None and not ctx.quoted_id and not lookback:
-        return IntentPlan(parsed, sender["member_id"], _llm_text(ctx, roster), members, today)
+        return IntentPlan(parsed, sender["member_id"], _llm_text(ctx, roster), members, today,
+                          recent_image=allow_lookback)
     if ctx.quoted_id or mode == "recent":
         # 選圖：句子交給讀圖模型理解（§5.2）；規則解析只擋事實錯誤（混幣、日期、金額格式），付款人／分法的寫法不擋
         if err := _fact_error(parsed):

@@ -7,9 +7,9 @@ import dataclasses
 import logging
 
 from .. import clarify, commands, hosts, inline_add, intent, learn, ledger, liff, purge, setup
-from ..entries import receipt_ask
+from ..entries import receipt_ask, recent_receipt
 from ..context import BudgetExceeded, Ctx, JobClosed, Reply
-from ..entries import EntryPlan, IntentPlan
+from ..entries import EntryPlan, IntentPlan, QuotedEntry
 from ..extractor import ExtractorError
 from .events import STALE_BUTTON, postback_command, replace_mentions, stale_postback, strip_self_mentions
 
@@ -162,6 +162,16 @@ class TextHandlersMixin:
             if seqs:
                 # 引用的是機器人訊息、不是圖片：當一般文字處理（不要去找被引用的圖片）
                 ctx = dataclasses.replace(ctx, quoted_id=None)
+            if mentioned and quoted and not seqs:
+                # @ 引用已記帳（沒刪除）的收據＝引用那筆記帳卡（image-custom-split §5.2）：固定格式照 quote_form（同記帳卡，
+                # 在一般指令路由之前）；其他文字走一般路由，到了記帳規劃才轉引用記帳卡改帳（entries.QuotedEntry）
+                rseqs = await asyncio.to_thread(self._quoted_receipt_seqs, gid, quoted)
+                form = commands.quote_form(command_text) if rseqs else None
+                if form is not None:
+                    edit_ctx = dataclasses.replace(ctx, quoted_id=None)
+                    await self._handle_quick(job, payload, lambda: commands.run_quote(
+                        self.db, self.settings, edit_ctx, rseqs, form))   # 多筆 → 請指定編號
+                    return
             if mentioned:
                 await self._handle_command(job, payload, ctx)
                 return
@@ -198,8 +208,9 @@ class TextHandlersMixin:
         # join、未 @ 的文字、不認得的 postback、其他事件：不回覆
         await asyncio.to_thread(self._finish, eid, "completed", "skipped", ignored=True)
 
-    async def _start_quote_edit(self, job, payload: dict, ctx: Ctx, seq: int) -> None:
-        """引用回覆記帳卡的自然語言：LLM 判斷「改這筆」→ 確認卡；閒聊、LLM 不可用、名額滿 → 照舊不回。"""
+    async def _start_quote_edit(self, job, payload: dict, ctx: Ctx, seq: int, card: bool = False) -> None:
+        """引用回覆記帳卡的自然語言：LLM 判斷「改這筆」→ 確認卡；閒聊、LLM 不可用、名額滿 → 照舊不回。
+        card=True（@ 引用已記帳的收據；image-custom-split §5.2）：有 @ 就是在叫機器人 → 不回的情況改回這筆的記帳卡。"""
         try:
             qp = None
             if self.extractor is not None and self._remaining(job) > self.settings.reply_reserve_sec:
@@ -208,11 +219,31 @@ class TextHandlersMixin:
         except JobClosed:
             return
         if not reserved:
+            if card:
+                await self._quoted_receipt_card(job, payload, ctx, seq)
+                return
             await asyncio.to_thread(self._skip_open, ctx.event_id, True)   # 沒 @ 的引用回覆、不是改帳：不留原文
             return
-        self._spawn(self._run_quote_edit(job, payload, ctx, qp))
+        self._spawn(self._run_quote_edit(job, payload, ctx, qp, card))
 
-    async def _run_quote_edit(self, job, payload: dict, ctx: Ctx, qp) -> None:
+    async def _quoted_receipt_card(self, job, payload: dict, ctx: Ctx, seq: int) -> None:
+        """@ 引用已記帳的收據、沒說要改什麼 → 這筆的記帳卡（含〔✏️ 修改〕；送出後長按也能改這筆）。"""
+        try:
+            reply = await asyncio.to_thread(commands.write, self.db, self.settings, ctx,
+                                            lambda conn: commands.quoted_receipt_card(conn, self.settings, ctx, seq))
+        except JobClosed:
+            return
+        except BudgetExceeded:
+            await self._expire(job, payload)
+            return
+        await self._deliver(job, payload, reply)
+
+    def _quoted_receipt_seqs(self, group_id: str, message_id: str) -> list[int]:
+        """被引用的訊息是已記帳的收據 → 它記出來、還沒刪除的 #N（分開記成多筆 → 好幾個）；其他 → []。"""
+        with self.db.read() as conn:
+            return ledger.image_seqs(conn, group_id, message_id)
+
+    async def _run_quote_edit(self, job, payload: dict, ctx: Ctx, qp, card: bool = False) -> None:
         reply: Reply | None = None
         try:
             left = _pkg.work_left(self.settings, ctx.deadline_at)
@@ -222,7 +253,7 @@ class TextHandlersMixin:
                         qp.plan.user_text, qp.plan.members, f"m{qp.plan.sender_id}", qp.plan.today.isoformat(),
                         timeout=min(self.settings.extract_text_timeout_sec, left), quoted_entry=qp.entry)
                 except ExtractorError as exc:
-                    log.warning("引用改帳判斷失敗（不回覆） event=%s code=%s", ctx.event_id, exc.code)
+                    log.warning("引用改帳判斷失敗（沒 @ 不回；@ 引用收據回記帳卡） event=%s code=%s", ctx.event_id, exc.code)
                     ti = None
                 if ti is not None:
                     reply = await asyncio.to_thread(intent.quote_commit, self.db, self.settings, ctx, qp, ti)
@@ -235,7 +266,9 @@ class TextHandlersMixin:
             reply = None
         finally:
             await asyncio.to_thread(self._release_slot, ctx.event_id)
-        if reply is None:
+        if reply is None and card:
+            await self._quoted_receipt_card(job, payload, ctx, qp.seq)
+        elif reply is None:
             await asyncio.to_thread(self._skip_open, ctx.event_id, True)   # 沒 @ 的引用回覆、不是改帳：不留原文
         else:
             await self._deliver(job, payload, reply)
@@ -273,6 +306,29 @@ class TextHandlersMixin:
         if isinstance(reply, learn.Resolved):   # 選了「語義不明」的某個選項 → 照一般意圖路徑
             await self._run_resolved(job, payload, reply)
             return
+        if isinstance(reply, recent_receipt.UseReceipt):   # 傳完圖直接打字的卡〔用剛才的收據〕→ 引用收據記帳
+            await self._run_use_receipt(job, payload, reply.ctx)
+            return
+        await self._deliver(job, payload, reply)
+
+    async def _run_use_receipt(self, job, payload: dict, ctx: Ctx) -> None:
+        """原句＋引用那張圖：直接走 entries.plan 的引用模式（不經 commands.run 的固定指令路由；image-custom-split
+        §5.2 Q5）。回 EntryPlan → 讀圖；回 Reply（圖已被記走、被清掉、沒登記…）→ 結束事件並回覆。"""
+        from .. import entries
+        from ..context import respond
+        try:
+            outcome = await asyncio.to_thread(entries.plan, self.db, self.settings, ctx)
+            if isinstance(outcome, EntryPlan):
+                await self._start_llm(job, payload, ctx, outcome)
+                return
+            if not isinstance(outcome, Reply):        # 引用模式不會回 IntentPlan；保險起見不記帳
+                outcome = Reply([intent.UNCLEAR], {"error": "resolved_plan"})
+            reply = await asyncio.to_thread(respond, self.db, self.settings, ctx, outcome)
+        except JobClosed:
+            return
+        except BudgetExceeded:
+            await self._expire(job, payload)
+            return
         await self._deliver(job, payload, reply)
 
     async def _handle_command(self, job, payload: dict, ctx: Ctx) -> None:
@@ -304,6 +360,15 @@ class TextHandlersMixin:
             return
         if isinstance(outcome, EntryPlan):
             await self._start_llm(job, payload, ctx, outcome)
+            return
+        if isinstance(outcome, QuotedEntry):     # @ 引用已記帳的收據＝引用那筆記帳卡（image-custom-split §5.2）
+            plain = dataclasses.replace(ctx, quoted_id=None)
+            if len(outcome.seqs) == 1:
+                await self._start_quote_edit(job, payload, plain, outcome.seqs[0], card=True)
+            else:                                # 分開記成多筆：不猜哪一筆，請他指定編號（同引用多筆記帳卡的固定格式）
+                from ..context import respond
+                await self._handle_quick(job, payload, lambda: respond(
+                    self.db, self.settings, plain, commands.ambiguous_reply(outcome.seqs)))
             return
         if isinstance(outcome, commands.SettlePlan):
             self._spawn(self._run_settle_merge(job, payload, ctx, outcome.detail, outcome.target))

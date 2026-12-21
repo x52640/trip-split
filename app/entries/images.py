@@ -13,7 +13,7 @@ from .model import PENDING, EntryPlan, ImageRef
 
 
 def _pending_image_jobs(conn, ctx: Ctx, since: str | None = None, message_id: str | None = None) -> list:
-    sql = ("SELECT state, json_extract(payload_json, '$.message.id') AS mid FROM event_jobs "
+    sql = ("SELECT state, json_extract(payload_json, '$.message.id') AS mid, event_at FROM event_jobs "
            "WHERE group_id=? AND event_type='message.image' ")
     args: list = [ctx.group_id]
     if message_id is not None:
@@ -70,6 +70,21 @@ def select_images(conn, settings: Settings, ctx: Ctx, p: EntryPlan) -> list[Imag
     if len(rows) != p.count:
         return f"你 {window} 分鐘內有 {len(rows)} 張未記帳圖片，跟「{p.count} 張」對不上；請改用引用圖片"
     return [ImageRef(r["message_id"], r["path"], r["event_at"]) for r in reversed(rows)]
+
+
+def latest_unrecorded(conn, settings: Settings, ctx: Ctx) -> tuple[str, str] | None:
+    """傳完圖直接打字（image-custom-split §5.2 Q5）：發話者 IMAGE_LOOKBACK_MIN 內最近一張還沒記帳的圖
+    （含還在下載的，同 select_images 查 _pending_image_jobs）→ (message_id, event_at)；沒有 → None。"""
+    since = utc_iso(parse_iso(ctx.event_at) - timedelta(minutes=settings.image_lookback_min))
+    found = [(r["event_at"], r["message_id"]) for r in conn.execute(
+        "SELECT message_id, event_at FROM images WHERE group_id=? AND line_user_id=? AND expense_id IS NULL "
+        "AND purged_at IS NULL AND event_at>=? AND event_at<=? ORDER BY event_at DESC, received_at DESC LIMIT 1",
+        (ctx.group_id, ctx.user_id, since, ctx.event_at))]
+    found += [(j["event_at"], str(j["mid"])) for j in _pending_image_jobs(conn, ctx, since=since) if j["mid"]]
+    if not found:
+        return None
+    event_at, mid = max(found, key=lambda x: parse_iso(x[0]))
+    return mid, event_at
 
 
 def pinned_images(conn, ctx: Ctx, message_ids) -> list[ImageRef] | str:

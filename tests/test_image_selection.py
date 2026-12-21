@@ -42,8 +42,8 @@ def test_quoted_already_linked_returns_original(bot, fake_extractor):
     bot.setup_roster()
     upload(bot, "501")
     bot.send("全部分", quoted="501")
-    out = bot.send("我跟阿明分", quoted="501")
-    assert out == "這張圖已記為 #1（已入帳）\n要改金額：回覆我那則記帳訊息打 @我 金額 350；不要這筆：按那則訊息的刪除"
+    out = bot.send("我跟阿明分", quoted="501")          # IS-07：＝引用那筆記帳卡；模型不能用 → 回這筆（沒 LIFF：沒有修改按鈕）
+    assert out == "這張圖已記為 #1（已入帳）\n要改：長按這則訊息回覆，打「金額 350」「分 阿明 100 我 小王」"
     assert len(fake_extractor.calls) == 1
     with bot.db() as conn:
         conn.execute("UPDATE expenses SET status='deleted'")

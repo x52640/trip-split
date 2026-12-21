@@ -490,6 +490,28 @@ def image_owner(conn, group_id: str, message_id: str) -> sqlite3.Row | None:
     ).fetchone()
 
 
+def image_seqs(conn, group_id: str, message_id: str) -> list[int]:
+    """這張圖記出來、還沒刪除的帳（#N，由小到大）；沒記過 → []。
+    images.expense_id 只連到第一筆：一張收據「分開記」成多筆（choices.list_items）時，其他幾筆沒連圖，
+    用「同一事件寫的、編號在第一筆之後（list_items 是第一筆的 index + i）、raw_extraction 一模一樣、沒連到別張圖」
+    找回來（分開記的每筆複製同一份 raw；同一事件別張圖的帳讀到的收據不同、或連著自己的圖）。
+    找多了（同一事件兩張圖讀到一模一樣的收據又都分開記）只會變成「請指定編號」，不會改錯筆。"""
+    first = conn.execute(
+        "SELECT e.expense_id, e.source_event_id, e.source_item_index, e.raw_extraction FROM images i JOIN expenses e "
+        "ON e.expense_id=i.expense_id WHERE i.message_id=? AND i.group_id=?", (message_id, group_id)).fetchone()
+    if first is None:
+        return []
+    rows = conn.execute(
+        "SELECT e.seq_no FROM expenses e WHERE e.group_id=? AND e.status='active' AND (e.expense_id=? OR "
+        "(e.source_event_id=? AND e.source='image' AND e.source_item_index>? "
+        "AND e.raw_extraction IS ? AND e.raw_extraction IS NOT NULL "
+        "AND NOT EXISTS (SELECT 1 FROM images o WHERE o.expense_id=e.expense_id AND o.message_id<>?))) "
+        "ORDER BY e.seq_no",
+        (group_id, first["expense_id"], first["source_event_id"], first["source_item_index"], first["raw_extraction"],
+         message_id)).fetchall()
+    return [r["seq_no"] for r in rows]
+
+
 def _check_expense_members(conn, group_id: str, ids: set[int], kind: str) -> None:
     if not ids:
         return

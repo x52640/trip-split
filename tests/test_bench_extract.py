@@ -54,12 +54,13 @@ def test_unreadable_line_items_count_as_guess():
 
 
 def test_version_check_path_includes_claude_dir(tmp_path):
-    """npm 裝的 claude 是 #!/usr/bin/env node：PATH 要含執行檔目錄（同正式）。"""
-    node = tmp_path / "node"
+    """npm 裝的 claude 是 #!/usr/bin/env node：PATH 要含執行檔目錄（同正式）。
+    假直譯器用系統不會有的名字：/usr/bin 排在前面，機器上若裝了真的 node 會被它搶走（CI 的 Ubuntu）。"""
+    node = tmp_path / "fake-node-bench"
     node.write_text("#!/bin/sh\necho 9.9.9\n")
     node.chmod(0o755)
     claude = tmp_path / "claude"
-    claude.write_text("#!/usr/bin/env node\n")
+    claude.write_text("#!/usr/bin/env fake-node-bench\n")
     claude.chmod(0o755)
     assert be.cli_version(str(claude)) == "9.9.9"
 
