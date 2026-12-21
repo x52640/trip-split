@@ -53,6 +53,9 @@ class Reply:
     messages: list[dict] | None = None  # 預先組好的 LINE 訊息物件（例 flex）；有就取代 texts 送出
     quick: list[dict] | None = None     # quick reply 的 postback action（掛在最後一則訊息上）
     clarify: dict | None = None         # 這則是問發話者的問題：送出後記住訊息 id（clarify.py；不寫進事件結果）
+    # 每則訊息的用途（跟 messages 逐則對齊；image-custom-split §5.4 最後一條）：{"seqs": [#N…]} 這則對應哪些帳、
+    # {"clarify": True} 這則是題目（長按回答）、{} 不關聯。None＝只有一種用途的回覆：帳號關聯第一則、題目關聯每一則
+    parts: list[dict] | None = None
 
 
 def tz(settings: Settings):

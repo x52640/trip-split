@@ -111,6 +111,13 @@ def ask_reply(conn, settings: Settings, ctx: Ctx, ask: Ask) -> Reply:
         question = "請照這個格式重打一次"
         options = [("cancel", "取消")]
         hint = "例：" + pl["example"]
+    if ask.kind in ("list", "currency"):
+        from .image_queue import QKEY, SKIP, SKIP_HINT
+        if pl.get("n"):                          # 好幾張排隊（image_queue）：標出這是第幾張
+            title = f"{title}（第 {pl['n']} 張）"
+        if pl.get(QKEY):                         # 後面還有排隊：〔取消〕換成〔跳過這張〕（這張不記，接著下一題）
+            options = [SKIP if opt == "cancel" else (opt, label) for opt, label in options]
+            hint = hint.replace("@我 取消", SKIP_HINT)
     token = choices.create(conn, ctx, ask.kind, pl, options)
     text = "\n".join([title, *read, question, hint])
     reply = Reply([text], {"choice": ask.kind, "choice_id": token})

@@ -219,7 +219,7 @@ def test_model_question_without_options(ready, fake_extractor):
 
 
 def test_multi_image_keeps_old_clarify(ready, fake_extractor):
-    """記最近 N 張（多張排隊是 IS-06）：照舊「需要確認」。"""
+    """記最近 N 張、模型整句要問（不是哪一張的問題）：照舊「需要確認」問一次，不排隊（IS-06）。"""
     upload(ready, "501")
     upload(ready, "502")
     fake_extractor.results = [result(receipt(idx=0), receipt(idx=1), needs_clarification=True, reason="誰付的？")]

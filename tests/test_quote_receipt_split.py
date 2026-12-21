@@ -402,11 +402,12 @@ def test_list_items_refuses_copying_amount_split():
 
 # ---- 記最近 N 張 ----
 
-def test_recent_with_amounts_from_model_blocked(ready, fake_extractor):
+def test_recent_one_with_amounts_same_as_quote(ready, fake_extractor):
+    """記最近 1 張＋每人金額：只有一張，不用選，跟引用那張一樣驗算（IS-08）。金額不在原文 → 提問卡、不記。"""
     upload(ready, "501", ts=T0)
     fake_extractor.results = [result(receipt(), portions=[portion("100", "m1")], rest=rest("m2"))]
-    out = ready.send("記最近 1 張 我請阿明", ts=T0 + MIN)       # 規則看不到金額；模型給了指定金額 → 擋
-    assert "記最近幾張時不能指定金額" in out and expenses(ready) == []
+    out = ready.send("記最近 1 張 我請阿明", ts=T0 + MIN)
+    assert out.startswith("❓") and "記最近幾張時不能指定金額" not in out and expenses(ready) == []
 
 
 def test_recent_with_weights_each_image(ready, fake_extractor):

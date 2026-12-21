@@ -86,10 +86,7 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
 
     pick = pick_currency(parsed, settings.default_currency)   # 幣別（§5.5；規則路徑沒有模型的 M）
     occurred = (parsed.occurred_on or today).isoformat()
-    if mode == "recent" and (parsed.amount is not None or parsed.needs_llm):
-        # 記最近 N 張＋金額：還不支援（Q3 卡片在 IS-08）；照舊在讀圖前擋
-        return Reply(["多張圖片不能指定單一金額；請引用單張圖片補金額" if parsed.amount is not None
-                      else "金額寫了不只一個，請只寫一個"], {"error": "entry"})
+    # 記最近 N 張＋金額：不在讀圖前擋，句子交給讀圖模型（§5.2）；寫了每人金額或總額 → 選一張的卡（recent_pick；Q3）
     if mode == "text":
         try:
             payer_id, participant_ids = resolve_split(roster, ctx, sender, parsed, roster.max_split(settings))
@@ -116,9 +113,10 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
         date_explicit=parsed.occurred_on is not None, user_text=_llm_text(ctx, roster),
         members=members, count=count, quoted_id=ctx.quoted_id,
         # 引用圖片時文字寫的幣別是手動覆蓋；單獨 $／¥ 有歧義 → 不覆蓋，照收據讀到的幣別
-        override_currency=parsed.currency if mode == "quote" and not parsed.foreign else None,
+        # 記最近 1 張＝引用那一張：同一套規則（幣別覆蓋、單獨 $／¥）
+        override_currency=parsed.currency if _quote_like(mode, count) and not parsed.foreign else None,
         foreign=parsed.foreign, wrote=bool(text.strip()),
-        **_symbol_fields(parsed, pick, mode),
+        **_symbol_fields(parsed, pick, "quote" if _quote_like(mode, count) else mode),
     )
     if mode == "lookback" and intent and parsed.description:
         # 回找圖片只是猜測：句子不只分攤子句（「買了3瓶水 大家分」）時，找不到圖就當文字記帳交給模型讀
@@ -136,6 +134,11 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
     p.pending = selected == PENDING
     p.images = [] if p.pending else selected
     return p
+
+
+def _quote_like(mode: str, count: int) -> bool:
+    """引用那一張，或「記最近 1 張」（只選到一張，跟引用同一套規則；IS-08）。"""
+    return mode == "quote" or (mode == "recent" and count == 1)
 
 
 def _fact_error(parsed) -> str | None:
