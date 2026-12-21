@@ -209,6 +209,7 @@ class Parsed:
     bare: list[str] = field(default_factory=list)          # 單獨的「$」「¥」（沒被別名吃掉的）
     weak: list[str] = field(default_factory=list)          # 沒貼著金額的幣別寫法（弱證據；§5.5）
     mixed: str | None = None           # 一句話裡有兩種以上幣別 → 錯誤訊息（就算 error 已是別的，也一定擋）
+    fact_error: str | None = None      # error 裡屬於事實的（日期、金額格式）；error 只留第一個，這個不被付款人／分法的錯蓋掉
     numbers: list[str] = field(default_factory=list)   # 原文數字候選（寬鬆版，LLM 路徑事實檢查用；去千分位）
     amount_pool: str = ""              # 找金額的那段文字（已去掉日期、時間、#帳號、付款人／分攤子句）
     amount_hint: bool = False          # 有像金額的東西（數字、中文數字、k、算式）→ 不走「找之前的圖片」
@@ -323,6 +324,12 @@ def _count(word: str) -> int:
     return 10 + _CN_DIGITS[word[1]] if len(word) == 2 else _CN_DIGITS[word]   # 「十一」「十二」
 
 
+def _fact(p: Parsed, msg: str) -> None:
+    """事實錯誤（日期、金額格式）：同時記進 error（第一個為準）與 fact_error（選圖時只擋這種；IS-04）。"""
+    p.error = p.error or msg
+    p.fact_error = p.fact_error or msg
+
+
 def _take_dates(rest: str, today: date, p: Parsed) -> str:
     found: list[date] = []
 
@@ -330,7 +337,7 @@ def _take_dates(rest: str, today: date, p: Parsed) -> str:
         try:
             found.append(date(y, m, d))
         except ValueError:
-            p.error = p.error or "日期不正確"
+            _fact(p, "日期不正確")
         return " "
 
     rest = _ISO_DATE.sub(lambda m: add(int(m[1]), int(m[2]), int(m[3])), rest)
@@ -341,7 +348,7 @@ def _take_dates(rest: str, today: date, p: Parsed) -> str:
             found.append(today - timedelta(days=back))
             rest = rest.replace(word, " ")
     if len(set(found)) > 1:
-        p.error = p.error or "日期出現不只一個，請只寫一個"
+        _fact(p, "日期出現不只一個，請只寫一個")
     elif found:
         p.occurred_on = found[0]
     return rest
@@ -353,7 +360,7 @@ def _take_amount(rest: str, p: Parsed) -> str:
     p.candidates = [m["num"].replace(",", "") for m in matches]
     leftover_bad = _BAD_GROUPING.search(AMOUNT_RE.sub(" ", rest))
     if leftover_bad:
-        p.error = p.error or "金額格式不清楚（千分位請寫 1,200）"
+        _fact(p, "金額格式不清楚（千分位請寫 1,200）")
         return rest
     # 描述不留：金額、貼著金額的幣別字（強證據）；弱證據的字（「小美元旦」「買 mop 200」的 mop）照樣留
     spans = [x.span() for x in _STRONG_CUR.finditer(rest) if not _lower_word(x)]

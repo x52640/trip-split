@@ -7,8 +7,9 @@ import dataclasses
 import logging
 
 from .. import clarify, commands, hosts, inline_add, intent, learn, ledger, liff, purge, setup
+from ..entries import receipt_ask
 from ..context import BudgetExceeded, Ctx, JobClosed, Reply
-from ..entries import EntryPlan, IntentPlan, UnknownWait
+from ..entries import EntryPlan, IntentPlan
 from ..extractor import ExtractorError
 from .events import STALE_BUTTON, postback_command, replace_mentions, stale_postback, strip_self_mentions
 
@@ -151,6 +152,10 @@ class TextHandlersMixin:
             # 原發話者長按回覆機器人的提問（§7.5）：不用 @，原句＋問題＋回答一起再理解一次；別人回覆 → 照舊
             asked = await asyncio.to_thread(self._quoted_clarify, gid, quoted, user_id) \
                 if quoted and not seqs else None
+            if asked is not None and asked.get(receipt_ask.KEY):
+                # 收據分攤提問卡（image-custom-split §5.4）：只看這一題、用存起來的收據欄位再理解（不再讀圖）
+                await self._start_receipt_followup(job, payload, dataclasses.replace(ctx, quoted_id=None), asked)
+                return
             if asked is not None:
                 await self._start_followup(job, payload, dataclasses.replace(ctx, quoted_id=None), asked)
                 return
@@ -290,9 +295,6 @@ class TextHandlersMixin:
             return
         if isinstance(outcome, inline_add.RuleRerun):
             await self._run_rule_rerun(job, payload, outcome)
-            return
-        if isinstance(outcome, UnknownWait):    # 名單上沒有這個人、要用的圖還在下載：等下載再出卡（§5.4-F）
-            self._spawn(self._unknown_wait(job, payload, ctx, outcome))
             return
         if isinstance(outcome, learn.Resolved):
             await self._run_resolved(job, payload, outcome)

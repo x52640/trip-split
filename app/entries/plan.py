@@ -14,7 +14,7 @@ from .asks import currency_choice, foreign_choice, member_choice
 from .foreign import pick_currency
 from .commit import commit_text
 from .images import pinned_images, select_images
-from .model import NO_SIGNAL, NOT_REGISTERED, PENDING, EntryError, EntryPlan, IntentPlan, UnknownMember, UnknownWait
+from .model import NO_SIGNAL, NOT_REGISTERED, PENDING, EntryError, EntryPlan, IntentPlan, UnknownMember
 from .roster import Roster, member_refs, resolve_split
 
 RECENT_N = re.compile(r"記最近\s*(\d+|[一二兩三四五])\s*張\s*(.*)")
@@ -55,7 +55,11 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
                 and parsed.has_split_semantics and not parsed.amount_hint)
     if intent and mode is None and not ctx.quoted_id and not lookback:
         return IntentPlan(parsed, sender["member_id"], _llm_text(ctx, roster), members, today)
-    if parsed.error:
+    if ctx.quoted_id or mode == "recent":
+        # 選圖：句子交給讀圖模型理解（§5.2）；規則解析只擋事實錯誤（混幣、日期、金額格式），付款人／分法的寫法不擋
+        if err := _fact_error(parsed):
+            return Reply([err], {"error": "parse"})
+    elif parsed.error:
         return Reply([parsed.error], {"error": "parse"})
     if ctx.quoted_id:
         mode = "quote"
@@ -73,29 +77,22 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
             return help_reply(settings, "看不懂這則指令。\n\n", {"error": "unknown_command"})
 
     pick = pick_currency(parsed, settings.default_currency)   # 幣別（§5.5；規則路徑沒有模型的 M）
-    try:
-        payer_id, participant_ids = resolve_split(roster, ctx, sender, parsed, roster.max_split(settings))
-        override = None
-        if parsed.amount is not None:
-            if mode == "recent":
-                raise EntryError("多張圖片不能指定單一金額；請引用單張圖片補金額")
-            # 文字記帳：幣別已決定（含沒寫＝預設幣別）→ 照該幣別驗；未定 → 最寬。
-            # 引用收據補金額：只有原文明寫的幣別（R）才先驗；沒寫 → 最寬，等讀圖決定幣別後由寫入驗證把關
-            check = pick.code if mode == "text" else parsed.currency
-            override = ledger.parse_amount_minor(parsed.amount, check, max_minor=settings.max_amount_minor)
-        elif parsed.needs_llm:
-            raise EntryError("金額寫了不只一個，請只寫一個")
-    except UnknownMember as exc:
-        fallback = (IntentPlan(parsed, sender["member_id"], _llm_text(ctx, roster), members, today)
-                    if mode == "lookback" and intent and parsed.description else None)
-        return _unknown(db, settings, ctx, exc, split_info(roster, ctx, parsed, exc.name), mode, count, fallback)
-    except EntryError as exc:
-        return Reply([str(exc)], {"error": "entry"})
-    except AmountError as exc:
-        return Reply([exc.message], {"error": "amount"})
-
     occurred = (parsed.occurred_on or today).isoformat()
+    if mode == "recent" and (parsed.amount is not None or parsed.needs_llm):
+        # 記最近 N 張＋金額：還不支援（Q3 卡片在 IS-08）；照舊在讀圖前擋
+        return Reply(["多張圖片不能指定單一金額；請引用單張圖片補金額" if parsed.amount is not None
+                      else "金額寫了不只一個，請只寫一個"], {"error": "entry"})
     if mode == "text":
+        try:
+            payer_id, participant_ids = resolve_split(roster, ctx, sender, parsed, roster.max_split(settings))
+            # 文字記帳：幣別已決定（含沒寫＝預設幣別）→ 照該幣別驗；未定 → 最寬
+            override = ledger.parse_amount_minor(parsed.amount, pick.code, max_minor=settings.max_amount_minor)
+        except UnknownMember as exc:
+            return member_choice(db, settings, ctx, exc, split_info(roster, ctx, parsed, exc.name))
+        except EntryError as exc:
+            return Reply([str(exc)], {"error": "entry"})
+        except AmountError as exc:
+            return Reply([exc.message], {"error": "amount"})
         item = NewExpense(
             payer_member_id=payer_id, participant_ids=participant_ids, amount_minor=override,
             currency=pick.code or "", occurred_on=occurred,
@@ -107,18 +104,12 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
         return commit_text(db, settings, ctx, roster, item)
 
     p = EntryPlan(
-        mode=mode, sender_id=sender["member_id"], payer_id=payer_id,
-        payer_explicit=parsed.payer is not None, participant_ids=participant_ids,
-        split_explicit=parsed.split is not None and parsed.split.kind not in ("default", "all"),
-        roster_ids=[r["member_id"] for r in roster.active],
-        default_ids=[r["member_id"] for r in roster.default], occurred_on=occurred,
+        mode=mode, sender_id=sender["member_id"], parsed=parsed, occurred_on=occurred,
         date_explicit=parsed.occurred_on is not None, user_text=_llm_text(ctx, roster),
-        members=members,
-        count=count, quoted_id=ctx.quoted_id, description=parsed.description,
-        override_minor=override if mode == "quote" else None,
+        members=members, count=count, quoted_id=ctx.quoted_id,
         # 引用圖片時文字寫的幣別是手動覆蓋；單獨 $／¥ 有歧義 → 不覆蓋，照收據讀到的幣別
         override_currency=parsed.currency if mode == "quote" and not parsed.foreign else None,
-        foreign=parsed.foreign,
+        foreign=parsed.foreign, wrote=bool(text.strip()),
         **_symbol_fields(parsed, pick, mode),
     )
     if mode == "lookback" and intent and parsed.description:
@@ -139,27 +130,9 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
     return p
 
 
-IMAGE_MODES = ("quote", "lookback", "recent")
-
-
-def _unknown(db: Database, settings: Settings, ctx: Ctx, exc: UnknownMember, info: dict, mode: str, count: int,
-             fallback: IntentPlan | None) -> Reply | IntentPlan | UnknownWait:
-    """規則路徑遇到名單上沒有的名字（virtual-members §5.4-F）：用到圖片的先照現有規則選圖（選圖在出卡前），
-    選不出來 → 不出卡，照現有流程（有文字備援交給模型路徑，沒有回選圖訊息）；選到 → 圖片訊息編號存進題目。
-    重跑時又碰到下一個名字 → 沿用題目存的那幾張（ctx.images）。還在下載 → UnknownWait（worker 在時限內等）。"""
-    if mode not in IMAGE_MODES:
-        return member_choice(db, settings, ctx, exc, info)
-    wait = UnknownWait(mode, ctx.quoted_id, count, exc, info, fallback if ctx.images is None else None)
-    with db.read() as conn:
-        selected = pinned_images(conn, ctx, ctx.images) if ctx.images is not None \
-            else select_images(conn, settings, ctx, wait)
-    if selected == PENDING:
-        return wait
-    if isinstance(selected, str):
-        if wait.text_fallback is not None:
-            return wait.text_fallback
-        return Reply([selected], {"error": "image_selection"})
-    return member_choice(db, settings, ctx, exc, info, [i.message_id for i in selected])
+def _fact_error(parsed) -> str | None:
+    """選圖時規則解析只擋事實錯誤：混幣、日期、金額格式（付款人／分法寫了不只一種等結構交給模型；§5.2）。"""
+    return parsed.mixed or parsed.fact_error
 
 
 def split_info(roster: Roster, ctx: Ctx, parsed, name: str) -> dict:

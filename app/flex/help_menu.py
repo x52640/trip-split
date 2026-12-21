@@ -115,6 +115,14 @@ def liff_error_message(text: str, url: str | None) -> dict | None:
     return text_card(text, [uri_button("📝 重新填表", url)] if url else None, RED)
 
 
+LIFF_REOPEN_LABEL = "重新開啟修改"
+
+
+def liff_reopen_message(text: str, url: str | None) -> dict | None:
+    """修改表單開著時這筆被改過（版本記號不符，image-custom-split §5.1）：〔重新開啟修改〕開回同一筆的修改表單。"""
+    return text_card(text, [uri_button(LIFF_REOPEN_LABEL, url)] if url else None, RED)
+
+
 # ---- 網頁帳本（M5）----
 
 LEDGER_ALT = "📒 網頁帳本：點按鈕開啟"

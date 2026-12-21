@@ -9,6 +9,7 @@ from .models import ExtractionResult, ExtractorError, Receipt, TextIntent, TextI
 from .schemas import RECEIPT_CURRENCY_ENUM, SETTLE_CURRENCY_ENUM
 from .schemas import (_DATE, _DATE_SCOPE, _TEXT_CAP, AMOUNT_RE, CATEGORIES, COMMAND_NAMES, CONFIDENCES, INTENTS,
                       MAX_COMMANDS, MAX_LINE_ITEMS, MAX_NEW_PEOPLE, MAX_OPTIONS, MAX_PORTIONS, MAX_TEXT_ITEMS, OPTIONAL_TEXT_KEYS,
+                      OPTIONAL_RESULT_KEYS, SPLIT_OPTION_KEYS,
                       POSITIVE_AMOUNT_RE, QUERY_VIEWS, RECEIPT_SCHEMA, RESOLVED_INTENTS, RESOLVED_KEYS,
                       RESULT_SCHEMA, TEXT_SCHEMA, UNDERSTANDING_CAP, AMOUNT_TEXT_CAP)
 
@@ -102,7 +103,7 @@ def parse_result(obj: Any, n_images: int) -> ExtractionResult:
     if not isinstance(obj, dict):
         raise _bad("輸出不是物件")
     for k in RESULT_SCHEMA["required"]:
-        if k not in obj:
+        if k not in obj and k not in OPTIONAL_RESULT_KEYS:
             raise _bad("缺少 " + k)
     raw = obj["receipts"]
     if not isinstance(raw, list):
@@ -119,23 +120,82 @@ def parse_result(obj: Any, n_images: int) -> ExtractionResult:
     split = obj["split"]
     if not isinstance(split, dict):
         raise _bad("split 不是物件")
-    if split.get("custom") is not None:
-        raise _bad("custom 分攤尚未支援")
-    payer = split.get("payer")
-    if payer is not None and not isinstance(payer, str):
-        raise _bad("payer 不合法")
-    participants = split.get("participants")
     if not isinstance(obj["needs_clarification"], bool):
         raise _bad("needs_clarification 不是布林")
     return ExtractionResult(
         receipts=receipts,
         description=_opt_text(split.get("description"), "description"),
-        payer_key=payer,
-        participant_keys=None if participants is None else _keys(participants, "participants"),
-        exclude_keys=_keys(split.get("exclude") or [], "exclude"),
+        **split_fields(split),
         needs_clarification=obj["needs_clarification"],
         clarification_reason=_opt_text(obj["clarification_reason"], "clarification_reason"),
+        options=_split_options(obj.get("options")),
+        raw=obj,
     )
+
+
+def parse_receipt_followup(obj: Any, receipts: list[dict]) -> ExtractionResult:
+    """收據接續的輸出（RECEIPT_FOLLOWUP_SCHEMA）＋存起來的收據欄位 → 跟讀圖同一種 ExtractionResult；
+    驗證照 parse_result（收據欄位也再驗一次）。模型寫了 receipts 也不用（收據只用存起來的）。"""
+    if not isinstance(obj, dict):
+        raise _bad("輸出不是物件")
+    return parse_result({**obj, "receipts": receipts}, len(receipts))
+
+
+def split_fields(split: Any) -> dict:
+    """讀圖的分法（split，或選項的 resolved）→ ExtractionResult 的分法欄位；格式錯 → schema 錯。
+    portions／rest／weights／per_member／amount_text 跟文字意圖同一套解析（_portion_fields）。
+    舊輸出沒有 portions／rest／total_override → 當作一般平分、沒寫總額。"""
+    if not isinstance(split, dict):
+        raise _bad("split 不是物件")
+    if split.get("custom") is not None:          # 舊格式的 custom 分攤：不默默當平分
+        raise _bad("custom 分攤不支援")
+    payer = split.get("payer")
+    if payer is not None and not isinstance(payer, str):
+        raise _bad("payer 不合法")
+    participants = split.get("participants")
+    total, total_text = _total_override(split.get("total_override"))
+    return {"payer_key": payer,
+            "participant_keys": None if participants is None else _keys(participants, "participants"),
+            "exclude_keys": _keys(split.get("exclude") or [], "exclude"),
+            **_portion_fields(split),
+            # rest 明寫 {members: []}（「剩下沒人分」）跟沒給 rest（null）解析出來都是 rest_keys []；
+            # 收據總額讀不到／信心低的例外只認明寫的（IS-04）
+            "rest_closed": isinstance(split.get("rest"), dict) and not split["rest"].get("members"),
+            "total_override": total, "total_override_text": total_text}
+
+
+def _total_override(v: Any) -> tuple[str | None, str | None]:
+    """使用者寫的實付總額 {amount, amount_text}；null＝沒寫。"""
+    if v is None:
+        return None, None
+    if not isinstance(v, dict):
+        raise _bad("total_override 不合法")
+    amount = _opt_amount(v.get("amount"), "total_override.amount", POSITIVE_AMOUNT_RE)
+    if amount is None:
+        raise _bad("total_override.amount 不可為空")
+    return amount, _amount_text(v.get("amount_text"))
+
+
+def _split_options(v: Any) -> list[tuple[str, dict]]:
+    """讀圖的選項：每個是一種完整的分法讀法（不用 exclude）。不合格式的直接丟掉、按鈕字重複的只留第一個
+    （同文字路徑 _options）；少於 2 個怎麼處理由呼叫端決定。"""
+    if not isinstance(v, list):
+        return []
+    out: list[tuple[str, dict]] = []
+    for o in v[:MAX_OPTIONS]:
+        if not isinstance(o, dict) or not isinstance(o.get("label"), str) or not isinstance(o.get("resolved"), dict):
+            continue
+        label = " ".join(o["label"].split())[:20]
+        if set(o["resolved"]) != set(SPLIT_OPTION_KEYS):    # 每個選項都要是完整讀法；多了 exclude 等欄位也丟（不改它的意思）
+            continue
+        resolved = {k: o["resolved"][k] for k in SPLIT_OPTION_KEYS}
+        try:
+            split_fields(resolved)
+        except ExtractorError:
+            continue
+        if label and label not in {x[0] for x in out}:
+            out.append((label, resolved))
+    return out
 
 
 def parse_text_intent(obj: Any) -> TextIntent:
@@ -168,7 +228,6 @@ def parse_text_intent(obj: Any) -> TextIntent:
     if payer is not None and not isinstance(payer, str):
         raise _bad("payer 不合法")
     participants = obj["participants"]
-    portions = _portions(obj.get("portions")) if obj["intent"] == "expense" else []
     return TextIntent(
         intent=obj["intent"],
         amount=_opt_amount(obj["amount"], "amount", POSITIVE_AMOUNT_RE),
@@ -187,13 +246,8 @@ def parse_text_intent(obj: Any) -> TextIntent:
         options=_options(obj.get("options")) if obj["intent"] == "unclear" else
         _options(obj.get("options"), expense=True) if obj["intent"] == "expense" and obj["needs_clarification"] else [],
         currency=_currency_code(obj.get("currency")) if obj["intent"] in ("expense", "repay") else None,
-        portions=[(p[0], p[1]) for p in portions],
-        portion_texts=[p[2] for p in portions],
-        portion_per_member=[p[3] for p in portions],
-        portion_weights=[p[4] for p in portions],
-        rest_weights=_rest_weights(obj.get("rest")) if obj["intent"] == "expense" else {},
+        **(_portion_fields(obj) if obj["intent"] == "expense" else {}),
         amount_text=_amount_text(obj.get("amount_text")) if obj["intent"] in ("expense", "repay") else None,
-        rest_keys=_rest(obj.get("rest")) if obj["intent"] == "expense" else [],
         understanding=_understanding(obj.get("understanding")),
         new_people=_new_people(obj.get("new_people")) if obj["intent"] in ("expense", "repay", "unclear") else [],
         include_keys=_also(obj.get("_also")) if obj["intent"] == "expense" else [],
@@ -293,6 +347,17 @@ def _portions(v: Any) -> list[tuple[str, list[str], str | None, bool, dict[str, 
         out.append((amount, members, _amount_text(p.get("amount_text")), per_member,
                     _weights(p.get("weights"), "portions")))
     return out
+
+
+def _portion_fields(obj: dict) -> dict:
+    """文字意圖與讀圖共用：portions／rest → TextIntent、ExtractionResult 同名的分法欄位。"""
+    portions = _portions(obj.get("portions"))
+    return {"portions": [(p[0], p[1]) for p in portions],
+            "portion_texts": [p[2] for p in portions],
+            "portion_per_member": [p[3] for p in portions],
+            "portion_weights": [p[4] for p in portions],
+            "rest_keys": _rest(obj.get("rest")),
+            "rest_weights": _rest_weights(obj.get("rest"))}
 
 
 def _rest(v: Any) -> list[str]:

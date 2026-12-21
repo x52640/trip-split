@@ -57,29 +57,6 @@ RECEIPT_SCHEMA: dict[str, Any] = {
     },
 }
 
-RESULT_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["receipts", "split", "needs_clarification", "clarification_reason"],
-    "properties": {
-        "receipts": {"type": "array", "items": RECEIPT_SCHEMA},
-        "split": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["payer", "participants", "exclude", "custom", "description"],
-            "properties": {
-                "payer": {"type": ["string", "null"]},
-                "participants": {"anyOf": [{"type": "array", "items": {"type": "string"}},
-                                           {"type": "null"}]},
-                "exclude": {"type": "array", "items": {"type": "string"}},
-                "custom": {"type": "null"},
-                "description": {"type": ["string", "null"]},
-            },
-        },
-        "needs_clarification": {"type": "boolean"},
-        "clarification_reason": {"type": ["string", "null"]},
-    },
-}
 
 
 # chat＝任何跟帳無關的訊息（閒聊、旅遊、天氣…）：程式只回固定一句，不產生回覆內容（2026-12-17）
@@ -123,6 +100,59 @@ REST_SCHEMA: dict[str, Any] = {"anyOf": [
      "properties": {"members": {"type": "array", "items": {"type": "string"}}, "weights": WEIGHTS_SCHEMA}},
     {"type": "null"}]}
 MAX_OPTIONS = 4
+# 讀圖的分法（image-custom-split D7、§5.2）：跟文字意圖同形狀（portions／rest／weights／per_member／amount_text）。
+# total_override＝使用者寫的實付總額（不是收據上讀到的）；沒寫＝null。
+TOTAL_OVERRIDE_SCHEMA: dict[str, Any] = {"anyOf": [
+    {"type": "object", "additionalProperties": False, "required": ["amount", "amount_text"],
+     "properties": {"amount": {"type": "string", "pattern": POSITIVE_AMOUNT_RE}, "amount_text": AMOUNT_TEXT}},
+    {"type": "null"}]}
+_PARTICIPANTS: dict[str, Any] = {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "null"}]}
+# 選項（要問時 2–4 個完整讀法）：寫法照文字路徑的選項——participants 列出每個分攤的人（null＝整個預設名單），不用 exclude
+SPLIT_OPTION_KEYS = ("payer", "participants", "portions", "rest", "total_override")
+OPTIONAL_RESULT_KEYS = ("options",)
+
+RESULT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["receipts", "split", "needs_clarification", "clarification_reason", "options"],
+    "properties": {
+        "receipts": {"type": "array", "items": RECEIPT_SCHEMA},
+        "split": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["payer", "participants", "exclude", "portions", "rest", "total_override", "description"],
+            "properties": {
+                "payer": {"type": ["string", "null"]},
+                "participants": _PARTICIPANTS,
+                "exclude": {"type": "array", "items": {"type": "string"}},
+                "portions": PORTIONS_SCHEMA,
+                "rest": REST_SCHEMA,
+                "total_override": TOTAL_OVERRIDE_SCHEMA,
+                "description": {"type": ["string", "null"]},
+            },
+        },
+        "needs_clarification": {"type": "boolean"},
+        "clarification_reason": {"type": ["string", "null"]},
+        "options": {"type": "array", "maxItems": MAX_OPTIONS, "items": {
+            "type": "object", "additionalProperties": False, "required": ["label", "resolved"],
+            "properties": {"label": {"type": "string", "maxLength": 20}, "resolved": {
+                "type": "object", "additionalProperties": False, "required": list(SPLIT_OPTION_KEYS),
+                "properties": {"payer": {"type": ["string", "null"]}, "participants": _PARTICIPANTS,
+                               "portions": PORTIONS_SCHEMA, "rest": REST_SCHEMA,
+                               "total_override": TOTAL_OVERRIDE_SCHEMA}}}}},
+    },
+}
+
+# 收據接續（image-custom-split §5.4）：長按回覆收據分攤提問卡之後，原句＋問答＋存起來的收據欄位再理解一次分法
+# （不再讀圖）。輸出跟讀圖同一套 split／needs_clarification／options（RESULT_SCHEMA 去掉 receipts；收據由程式帶回）。
+RECEIPT_FOLLOWUP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["split", "needs_clarification", "clarification_reason", "options"],
+    "properties": {k: RESULT_SCHEMA["properties"][k]
+                   for k in ("split", "needs_clarification", "clarification_reason", "options")},
+}
+
 # 「語義不明 → 給選項」：選項只能導向唯讀查詢、結算、牌價、改帳格式說明，或指令確認卡（不會直接寫入）；
 # repay／expense 只用在「是還款還是記帳（代墊）」：程式另出一張自己組字的二選一卡（金額、成員照樣驗證）
 RESOLVED_INTENTS = ("query", "settle", "fx_quote", "command", "edit", "repay", "expense")

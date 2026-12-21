@@ -465,6 +465,16 @@ def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=
                                 f"回群組打「@我 改 #{seq}」，我會給你一顆新的〔✏️ 修改〕按鈕。")
             if isinstance(edit, str):
                 return err(409, edit)
+            # form_data 與 edit_data 是兩次讀取：中間有人加入、改名 → 表單上的名字跟版本記號對不上，請他重開
+            # （同名＝None 不在這裡擋：送出時才回「有兩位成員都叫…」）
+            # 兩個方向都比：表單上的人要對到同一人；版本記號裡的人（啟用＋這筆原本的人）也要在表單上
+            shown = {m["id"] for m in out["members"]} | {m["id"] for m in edit["inactive"]} | {edit["payer"]["id"]}
+            if (any(edit["nameIds"].get(m["name"], -1) not in (None, m["id"]) for m in out["members"])
+                    or any(v is not None and v not in shown for v in edit["nameIds"].values())):
+                return err(409, liff.EDIT_ROSTER_MOVED)
+            gone = {m["id"] for m in edit["inactive"]}          # 兩次讀取之間被停用的人：只當「已停用」顯示
+            out["members"] = [m for m in out["members"] if m["id"] not in gone]
+            out["defaultIds"] = [i for i in out["defaultIds"] if i not in gone]
             out["edit"] = edit
         return JSONResponse(out, headers=NO_STORE)
 

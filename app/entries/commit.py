@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, timedelta
+from decimal import Decimal
 
 from .. import format as fmt
 from .. import ledger
@@ -123,28 +124,6 @@ def commit_text(db: Database, settings: Settings, ctx: Ctx, roster: Roster, item
         return Reply([str(exc)], {"error": "ledger"})
 
 
-def _llm_split(p: EntryPlan, result: ExtractionResult, max_split: int = ledger.MAX_SPLIT) -> tuple[int, list[int]]:
-    """規則沒指定時才採用 LLM 的付款人／分攤者；key 必須是本群組可用成員。"""
-    valid = {f"m{i}": i for i in p.roster_ids}        # key 合法性：啟用成員
-
-    def key(k: str) -> int:
-        if k not in valid:
-            raise EntryError("讀不懂付款人或分攤者，請用文字指定（例：阿明付 我跟阿明分）")
-        return valid[k]
-
-    payer = p.payer_id if p.payer_explicit or result.payer_key is None else key(result.payer_key)
-    ids = p.participant_ids
-    if not p.split_explicit:
-        if result.participant_keys:
-            ids = [key(k) for k in result.participant_keys]
-        elif result.exclude_keys:
-            excluded = {key(k) for k in result.exclude_keys}
-            ids = [i for i in p.default_ids if i not in excluded]     # 「除了某人」：從預設名單扣
-    if not ids or len(set(ids)) != len(ids) or len(ids) > max_split:
-        raise EntryError("分攤者不正確，請用文字指定（例：我跟阿明分）")
-    return payer, ids
-
-
 def _read_items(r: Receipt) -> str:
     parts = [("小計", r.subtotal), ("折扣", r.discount), ("服務費", r.service_charge),
              ("稅", r.tax), ("Rounding", r.rounding), ("總額", r.total)]
@@ -191,17 +170,117 @@ def _line_items(settings, ctx, r: Receipt, currency: str | None = None) -> list[
     return out
 
 
-def _image_item(settings, ctx, p: EntryPlan, r: Receipt, img: ImageRef, idx: int,
-                payer: int, ids: list[int], description: str | None):
-    """回傳 (NewExpense, notes)、Ask（要按按鈕決定）或跳過原因字串。"""
+class _Clarify(Exception):
+    """收據的分法對不上、或要問發話者（image-custom-split §5.2）→ 不記帳，出收據分攤提問卡（§5.4；receipt_ask）。
+    mismatch：指定金額加總跟總額對不上時的 (總額, 幣別)——提問卡照 Q2 給按鈕；其他原因 None。
+    review：到這裡已知的待確認原因（收據本身的：幣別、驗算），存進提問卡 payload。"""
+
+    def __init__(self, reason: str, mismatch: tuple[int, str | None] | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.mismatch = mismatch
+        self.review: list[str] = []
+
+
+def _short(minor: int, currency: str | None) -> str:
+    from ..intent import _short as short
+    return short(minor, currency)
+
+
+def _written_sum(roster: Roster, result: ExtractionResult, currency: str | None) -> tuple[list[str], int] | None:
+    """模型讀到的指定金額：(每組的寫法「Remus 100」「阿明、小王 各 30」, 加總最小單位)；沒有 portion 或算不出來 → None。"""
+    terms, taken = [], 0
+    try:
+        for i, (a, keys) in enumerate(result.portions):
+            value = ledger.parse_amount_minor(a, max_minor=10 ** 12)
+            weights = result.portion_weights[i] if i < len(result.portion_weights) else {}
+            who = "、".join(roster.label(int(k[1:])) for k in keys)
+            if i < len(result.portion_per_member) and result.portion_per_member[i]:
+                terms.append(f"{who} 各 {_short(value, currency)}")
+                taken += value * sum(weights.get(k, 1) for k in keys)
+            else:
+                terms.append(f"{who} {_short(value, currency)}")
+                taken += value
+    except (AmountError, ValueError):
+        return None
+    return (terms, taken) if terms else None
+
+
+def _sum_reason(roster: Roster, result: ExtractionResult, amount: int, currency: str | None,
+                override: bool) -> str | None:
+    """指定金額加總跟總額對不上時，講清楚對不上在哪（擁有者裁決 Q2 的第一行）：
+    「收據總額 170，你寫的 Remus 100＋帥哥馬克 80＝180，多了 10」／「少了 10」／rest 有人而已經分完 →
+    「…，已經分完，其他人分不到」。加總其實對得上（例如是零小數幣別的問題）或算不出來 → None。"""
+    got = _written_sum(roster, result, currency)
+    if got is None:
+        return None
+    terms, taken = got
+    wrote ="＋".join(terms) + (f"＝{_short(taken, currency)}" if len(terms) > 1 or "各" in terms[0] else "")
+    head = f"{'你寫的實付金額' if override else '收據總額'} {_short(amount, currency)}，你寫的 {wrote}"
+    if not result.rest_keys:
+        if taken > amount:
+            return f"{head}，多了 {_short(taken - amount, currency)}"
+        if taken < amount:
+            return f"{head}，少了 {_short(amount - taken, currency)}"
+        return None
+    return f"{head}，已經分完，其他人分不到" if taken >= amount else None
+
+
+def _people(settings: Settings, ctx: Ctx, p: EntryPlan, result: ExtractionResult, roster: Roster, amount: int,
+            currency: str | None, override: bool) -> tuple[int, list[int], dict | None]:
+    """付款人、分攤者、分法：跟文字記帳同一套事實檢查（intent.resolve_people；§5.0、§5.2），總額用這張的。
+    對不上或要問 → _Clarify；不能記（名單沒確認、超過人數、@ 的人沒登記）→ EntryError。"""
+    from .. import intent
+    try:
+        return intent.resolve_people(settings, ctx, p, result, roster, amount, currency)
+    except intent.NeedsAnswer as exc:
+        mismatch = _sum_reason(roster, result, amount, currency, override) if exc.field == "sum" else None
+        raise _Clarify(mismatch or result.clarification_reason or exc.question,
+                       (amount, currency) if mismatch else None) from None
+
+
+def _all_written(p: EntryPlan, result: ExtractionResult) -> Decimal | None:
+    """每個人都寫了金額：至少一個 portion、rest 明寫 {members: []}（null 不算）、每個金額都寫在原文 → 加總；否則 None。"""
+    from .. import intent
+    return intent._written_portions_total(p, result) if result.rest_closed else None
+
+
+def _sum_confirms(p: EntryPlan, result: ExtractionResult, r: Receipt) -> bool:
+    """每個人都寫了金額（_all_written）、加總剛好等於收據讀到的總額：
+    使用者的數字獨立印證了總額 → 不標「辨識信心低」（驗算不符照標；§5.2「待確認」）。"""
+    written = _all_written(p, result)
+    return written is not None and r.total is not None and written == Decimal(r.total)
+
+
+def _override_amount(settings: Settings, p: EntryPlan, result: ExtractionResult) -> int:
+    """使用者寫的實付總額：要是原文寫的數字（或原文寫法換算相符；同文字路徑 intent._written）。"""
+    from .. import intent
+    if not intent._written(p, result.total_override, result.total_override_text):
+        raise _Clarify(result.clarification_reason
+                       or f"讀到你寫的實付金額 {result.total_override}，但句子裡沒有這個數字")
+    try:     # 只有原文明寫的幣別先驗（同補金額的舊規則）；照收據讀到的幣別 → 寫入驗證把關（訊息帶金額與例子）
+        return ledger.parse_amount_minor(result.total_override, p.override_currency,
+                                         max_minor=settings.max_amount_minor)
+    except AmountError as exc:
+        raise EntryError(exc.message) from None
+
+
+def _image_item(settings, ctx, p: EntryPlan, r: Receipt, img: ImageRef, idx: int, roster: Roster,
+                result: ExtractionResult, forced_total: int | None = None):
+    """回傳 (NewExpense, notes)、Ask（要按按鈕決定）或跳過原因字串；分法對不上或要問 → _Clarify。
+    分法（付款人、分攤者、指定金額、份數、實付總額）以讀圖模型的理解為準，程式驗事實（§5.2）。
+    forced_total：收據分攤提問卡〔實付 390，…〕按鈕的總額（程式從使用者寫的每人金額加出來的，不是原文數字）；
+    跟使用者寫了實付總額一樣當補金額（註明「金額為手動指定（OCR：…）」、略過總額類待確認原因；§5.2）。"""
     tag = f"第 {idx + 1} 張：" if p.count > 1 else ""
     if not r.is_receipt:
         return f"{tag}看起來不是收據，略過"
     notes: list[str] = []
     review: list[str] = []
+    # 使用者寫了實付總額（「380」）＝現在的補金額；提問卡的〔實付 390〕按鈕也是
+    override = result.total_override is not None or forced_total is not None
     # 一張圖的幣別（§5.5）：收據的 currency 與每列的 currency（null 不算）；兩種以上 → 不記帳、請分開記
     read = list(dict.fromkeys(c for c in [r.currency, *(x.get("currency") for x in r.line_items)] if c))
-    if len(read) >= 2 and p.override_minor is None:
+    if len(read) >= 2 and not override:                 # 只有實付總額能略過混幣阻擋；指定分攤不能（§5.2）
         return f"{tag}這張圖有不同幣別的消費（{'、'.join(foreign_label(c) for c in read)}），請分開記"
     seen = read[0] if len(read) == 1 else None     # 手動指定金額時混幣不擋，但也不從中挑一個（沒寫幣別 → 按鈕問）
     currency = p.override_currency or (seen if is_supported(seen) else None)
@@ -215,29 +294,36 @@ def _image_item(settings, ctx, p: EntryPlan, r: Receipt, img: ImageRef, idx: int
     if foreign:
         currency = None
         review.append(f"幣別是 {foreign_label(foreign)}（不在支援清單），金額沒有換算")
-    lines = _line_items(settings, ctx, r, currency) if p.override_minor is None else None
+    description = result.description
+    lines = _line_items(settings, ctx, r, currency) if not override else None
     if lines is not None:
         if r.confidence == "low":
             review.append("辨識信心低")
+        # 分法先用「合併」的總額驗（指定金額只能合併成一筆；只有份數 → 合併／分開都照套）
+        try:
+            payer, ids, split = _people(settings, ctx, p, result, roster, sum(x["amount_minor"] for x in lines),
+                                        currency, False)
+        except _Clarify as exc:
+            exc.review = list(review)
+            raise
         raw = {"receipt": r.as_dict(), "review": review, "list": True}
         base = NewExpense(
             payer_member_id=payer, participant_ids=ids, amount_minor=0, currency=currency or "",
             occurred_on=p.occurred_on, source="image", source_item_index=idx, description=description,
             category=r.category, raw_extraction=json.dumps(raw, ensure_ascii=False), needs_review=bool(review),
-            image_message_id=img.message_id)
+            image_message_id=img.message_id, split=split)
         from ..choices import item_dict
         return Ask("list", {"base": item_dict(base, []), "lines": lines, "currency": currency,
                             "description": description, "date_explicit": p.date_explicit,
                             "notes": [f"原因：{x}" for x in review],
+                            **({"merge_only": True} if split and split.get("portions") else {}),
                             **({"foreign": foreign} if foreign else {})})
-    if p.override_minor is not None:
-        amount = p.override_minor
+    if override:
+        amount = forced_total if forced_total is not None else _override_amount(settings, p, result)
         ocr = f"{r.currency or ''} {r.total}".strip() if r.total else "讀不到"
         notes.append(f"金額為手動指定（OCR：{ocr}）")
         arith = (None, None)
-    else:
-        if r.total is None:
-            return f"{tag}讀不到總額，請引用這張圖並補「金額 MYR 86.40」"
+    elif r.total is not None:
         try:
             amount = ledger.parse_amount_minor(r.total, currency, max_minor=settings.max_amount_minor)
         except AmountError as exc:
@@ -245,7 +331,24 @@ def _image_item(settings, ctx, p: EntryPlan, r: Receipt, img: ImageRef, idx: int
         arith = arithmetic_check(r)
         if arith[0] == "mismatch":
             review.append(f"驗算不符，讀到：{_read_items(r)}")
-    if r.confidence == "low" and p.override_minor is None:
+    else:
+        # 總額讀不到：只有「每個人都寫了金額」（不用總額−其他的容錯）才用加總當總額（§5.2「收據讀到的不完整」）；
+        # 多筆品項的收據（清單驗證沒過才走到這）照舊請補金額
+        written = _all_written(p, result) if len(r.line_items) < 2 else None
+        if written is None:
+            return f"{tag}讀不到總額，請引用這張圖並補「金額 MYR 86.40」"
+        try:
+            amount = ledger.parse_amount_minor(str(written), currency, max_minor=settings.max_amount_minor)
+        except AmountError as exc:
+            raise EntryError(exc.message) from None
+        notes.append(f"收據總額讀不到，總額用你寫的加總 {_short(amount, currency)}")
+        arith = (None, None)
+    try:
+        payer, ids, split = _people(settings, ctx, p, result, roster, amount, currency, override)
+    except _Clarify as exc:
+        exc.review = list(review)
+        raise
+    if r.confidence == "low" and not override and not _sum_confirms(p, result, r):
         review.append("辨識信心低")
     occurred, date_note = (p.occurred_on, None) if p.date_explicit else \
         _receipt_date(settings, ctx, r, p.occurred_on)
@@ -254,14 +357,14 @@ def _image_item(settings, ctx, p: EntryPlan, r: Receipt, img: ImageRef, idx: int
     elif not p.date_explicit and not r.date:
         notes.append("日期用今天（收據上沒讀到日期）")
     raw = {"receipt": r.as_dict(), "arith": arith[0], "arith_alt": arith[1], "review": review,
-           "override": {"amount_minor": p.override_minor, "currency": p.override_currency}
-           if p.override_minor is not None or p.override_currency else None}
+           "override": {"amount_minor": amount if override else None, "currency": p.override_currency}
+           if override or p.override_currency else None}
     item = NewExpense(
         payer_member_id=payer, participant_ids=ids, amount_minor=amount, currency=currency or "",
         occurred_on=occurred, source="image", source_item_index=idx,
         description=description, merchant=r.merchant, category=r.category,
         raw_extraction=json.dumps(raw, ensure_ascii=False), needs_review=bool(review),
-        image_message_id=img.message_id)
+        image_message_id=img.message_id, split=split)
     notes = notes + [f"原因：{x}" for x in review]
     if currency is None:
         from ..choices import item_dict
@@ -314,40 +417,64 @@ IMAGE_EXAMPLE = "長按照片回覆：@我 金額 MYR 86.40 全部分"
 TEXT_EXAMPLE = "@我 晚餐 120 全部分"
 
 
+RECENT_AMOUNT = "記最近幾張時不能指定金額或每人金額；請引用單張圖片再寫"
+
+
+def _clarify(db: Database, settings: Settings, ctx: Ctx, reason: str, images: list[ImageRef]) -> Reply:
+    with db.write() as conn:
+        ensure_open(conn, ctx, settings)
+        _pinned_still_usable(conn, ctx)
+        reply = clarify_reply(conn, settings, ctx, "需要確認：" + reason, IMAGE_EXAMPLE if images else TEXT_EXAMPLE)
+        close_job(conn, ctx, reply)
+        return reply
+
+
 def commit_extraction(db: Database, settings: Settings, ctx: Ctx, p: EntryPlan,
-                      images: list[ImageRef], result: ExtractionResult) -> Reply:
+                      images: list[ImageRef], result: ExtractionResult, follow: dict | None = None) -> Reply:
+    """follow：長按回覆收據分攤提問卡之後的再理解（receipt_ask.followup_plan 給的）：寫帳或出下一題的
+    同一個交易裡才關掉那一題（receipt_ask.settle；題目已關或圖不能用 → 不寫）。"""
+    from . import receipt_ask
     has_list = any(len(r.line_items) >= 2 for r in result.receipts)
-    if result.needs_clarification and not has_list:
-        reason = "需要確認：" + (result.clarification_reason or "看不懂這則記帳")
-        with db.write() as conn:
-            ensure_open(conn, ctx, settings)
-            _pinned_still_usable(conn, ctx)
-            reply = clarify_reply(conn, settings, ctx, reason, IMAGE_EXAMPLE if images else TEXT_EXAMPLE)
-            close_job(conn, ctx, reply)
-            return reply
+    # 收據分攤提問卡（§5.4）只給單張收據；多張（記最近 N 張）照舊用「需要確認」（多張排隊是 IS-06）
+    single = len(images) == 1 and p.count == 1
     with db.read() as conn:
-        max_split = group_conf.max_split(conn, settings, ctx.group_id)
-    try:
-        payer, ids = _llm_split(p, result, max_split)
-    except EntryError as exc:
-        return Reply([str(exc)], {"error": "entry"})
-    description = p.description or result.description
+        roster = Roster(conn, ctx.group_id)
+    # 模型自己要問（needs_clarification 或給了選項）→ 不記帳，出收據分攤提問卡、選項做成按鈕（§5.2、§5.4）。
+    # 只有「沒寫字＋多筆品項」照舊略過模型的疑問、出合併／分開卡（那時疑問不可能是分法）
+    if (result.needs_clarification and (p.wrote or not has_list)) or result.options:
+        reason = result.clarification_reason or "看不懂這則記帳"
+        if single:
+            return receipt_ask.ask(db, settings, ctx, p, images[0], roster, result, reason, None, [], follow)
+        return _clarify(db, settings, ctx, reason, images)
+    if p.mode == "recent" and (result.total_override is not None or result.portions):
+        return Reply([RECENT_AMOUNT], {"error": "entry"})        # 記最近 N 張＋金額（Q3）在 IS-08
 
     planned: list[tuple[NewExpense, list[str]]] = []
     asks: list[Ask] = []
     blocks: list[str] = []
-    for idx, (r, img) in enumerate(zip(result.receipts, images)):
-        out = _image_item(settings, ctx, p, r, img, idx, payer, ids, description)
-        if isinstance(out, Ask):
-            asks.append(out)
-        elif isinstance(out, tuple):
-            planned.append(out)
-        else:
-            blocks.append(out)
+    try:
+        for idx, (r, img) in enumerate(zip(result.receipts, images)):
+            out = _image_item(settings, ctx, p, r, img, idx, roster, result)
+            if isinstance(out, Ask):
+                asks.append(out)
+            elif isinstance(out, tuple):
+                planned.append(out)
+            else:
+                blocks.append(out)
+    except _Clarify as exc:
+        if single:
+            return receipt_ask.ask(db, settings, ctx, p, images[0], roster, result, exc.reason, exc.mismatch,
+                                   exc.review, follow)
+        return _clarify(db, settings, ctx, exc.reason, images)
+    except EntryError as exc:
+        return Reply([str(exc)], {"error": "entry"})
 
     with db.write() as conn:
         ensure_open(conn, ctx, settings)
         _pinned_still_usable(conn, ctx)
+        if follow is not None and (gone := receipt_ask.settle(conn, settings, ctx, follow)) is not None:
+            close_job(conn, ctx, gone)
+            return gone
         if asks and not planned:
             reply = ask_reply(conn, settings, ctx, asks[0])
             if len(asks) > 1:
@@ -367,10 +494,10 @@ def commit_extraction(db: Database, settings: Settings, ctx: Ctx, p: EntryPlan,
         return reply
 
 
-def commit_extraction_safe(db, settings, ctx, p, images, result) -> Reply:
-    """驗證＋寫入；任何錯誤回覆也會結束事件。成員在 LLM 期間被停用等 → 整批 rollback。"""
+def commit_extraction_safe(db, settings, ctx, p, images, result, follow: dict | None = None) -> Reply:
+    """驗證＋寫入；任何錯誤回覆也會結束事件。成員在 LLM 期間被停用等 → 整批 rollback（長按回覆的題目也還開著）。"""
     try:
-        reply = commit_extraction(db, settings, ctx, p, images, result)
+        reply = commit_extraction(db, settings, ctx, p, images, result, follow)
     except _Abort as exc:
         reply = Reply([str(exc)], {"error": "ledger"})
     return respond(db, settings, ctx, reply)

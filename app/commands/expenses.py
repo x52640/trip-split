@@ -184,12 +184,9 @@ def edit_expense(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
         parsed = _split_args(conn, settings, ctx, exp, value)
         if isinstance(parsed, str):
             bad = parsed
-        elif not 1 <= len(parsed[0]) <= max_split:
-            bad = f"每筆限 1–{max_split} 人分攤"
-        else:
+        else:                                     # 人數上限交給 update_expense（名單是原本的子集 → 不套目前上限，§5.0）
             participants, fixed, weights = parsed  # 名字＋金額＝這人負擔這筆錢；沒寫金額的人按份數分剩下的（§8.4a）
-            split = ledger.make_split([(v, [m]) for m, v in fixed.items()],
-                                      [m for m in participants if m not in fixed], weights)
+            split = ledger.person_split(participants, fixed, weights)
     else:
         changes["description"] = value[:40] or None
     if bad:
@@ -203,9 +200,27 @@ def edit_expense(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
         ledger.update_expense(conn, ctx.group_id, ctx.event_id, ctx.user_id, exp, changes, participants,
                               max_split=max_split, split=split,
                               max_amount_minor=settings.max_amount_minor)
+    except ledger.SplitConflict as exc:                 # 改金額撞到指定金額：附〔✏️ 修改〕用表單一次改（§5.1）
+        return split_conflict_reply(settings, ctx, seq, str(exc))
     except ledger.LedgerError as exc:
         return Reply([str(exc)], {"error": "edit_invalid"})
     return edited_reply(conn, settings, ctx, seq, {"command": "edit", "seq_no": seq, "field": field})
+
+
+def split_conflict_reply(settings: Settings, ctx: Ctx, seq: int, text: str) -> Reply:
+    """打字改帳一次只改一個欄位，撞到原本的指定金額（ledger.SplitConflict）→ 錯誤訊息＋〔✏️ 修改〕（同記帳卡那顆，
+    開這筆的修改表單，總額與分攤一起改）。沒設定 LIFF → 只有文字（照舊）；沒開卡片 → 文字後面附連結。"""
+    from .common import edit_url
+    url = edit_url(settings, ctx.group_id, seq)
+    result = {"error": "edit_invalid", "split_conflict": True, "edit_url": url}
+    if not url:
+        return Reply([text], result)
+    if settings.settle_flex:
+        from .. import flex
+        from ..flex.entry_cards import EDIT_LABEL
+        msg = flex.text_card(text, [flex.uri_button(EDIT_LABEL, url)], flex.RED)
+        return Reply([text], result, messages=[msg] if msg else None)
+    return Reply([f"{text}\n或用表單一次改：{url}"], result)
 
 
 def edited_reply(conn, settings: Settings, ctx: Ctx, seq: int, result: dict) -> Reply:

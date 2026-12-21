@@ -153,34 +153,37 @@ def test_count_same_text_path(ready):
     assert labels(ready) == ["加入奶奶（只在指定時才算）", "取消"]
 
 
-# ---- 引用收據＋「奶奶付 4 人分」 ----
+# ---- 引用收據、回找、記最近 N 張：名字對不到交給讀圖模型問，不出規則路徑的卡（image-custom-split §5.2、IS-04）----
 
-def test_quote_count_same_only_named(ready, fake_extractor):
-    upload(ready, "501")
-    out = ready.send("奶奶付 4人分", quoted="501")
-    assert "這筆是現在這 4 人分，奶奶不分" in out
-    assert labels(ready) == ["加入奶奶（只在指定時才算）", "取消"]
-    assert fake_extractor.calls == []                                # 出卡前不讀圖
-    press(ready, "named")
-    g = member(ready, "奶奶")
-    assert g["in_default"] == 0
-    [e] = entries(ready)
-    assert e["payer_member_id"] == g["member_id"]
-    assert set(shares(ready)) == {"Remus", "阿明", "小王", "阿傑"}
-    assert linked(ready) == {"501": 1}
+@pytest.mark.parametrize("how", ["quote", "lookback", "recent"])
+def test_image_modes_unknown_name_goes_to_model(ready, fake_extractor, how):
+    from tests.conftest import receipt, result
+    upload(ready, "501", ts=T0)
+    fake_extractor.results = [result(receipt(), needs_clarification=True, reason="奶奶不在名單上，是誰？")]
+    if how == "quote":
+        out = ready.send("奶奶付 4人分", quoted="501", ts=T0 + MIN)
+    elif how == "lookback":
+        out = ready.send("奶奶付 全部分", ts=T0 + MIN)
+    else:
+        out = ready.send("記最近 1 張 奶奶付 全部分", ts=T0 + MIN)
+    assert len(fake_extractor.calls) == 1 and "奶奶付" in fake_extractor.calls[0]["text"]
+    assert fake_extractor.calls[0]["constraints"].payer_key is None   # 規則不再先決定付款人／分攤者
+    assert "奶奶不在名單上" in out and token(ready) is None and virtuals(ready) == []
+    assert entries(ready) == [] and linked(ready) == {"501": None}
 
 
-def test_quote_count_plus_one_only_together(bot, fake_extractor):
-    bot.setup_roster(names=(("Uuser1", "Remus"), ("Uming", "阿明"), ("Uwang", "小王")), confirm=False)
-    sql(bot, "UPDATE groups SET roster_ready=1")
-    bot.n = 100
-    upload(bot, "501")
-    out = bot.send("奶奶付 4人分", quoted="501")
-    assert "這筆 4 人分，含奶奶" in out
-    assert labels(bot) == ["加入奶奶（之後全部分也算）", "取消"]
-    press(bot, "all")
-    assert member(bot, "奶奶")["in_default"] == 1
-    assert set(shares(bot)) == {"奶奶", "Remus", "阿明", "小王"}
+def test_inflight_image_card_still_uses_pinned_image(ready, fake_extractor):
+    """IS-04 之前出的規則路徑新增卡（payload 存了圖片編號）：上線後按下照樣只用存下的那張圖。"""
+    upload(ready, "501", ts=T0)
+    ready.send("晚餐 1000 奶奶付 全部分", ts=T0 + MIN)                 # 先出一張文字的新增卡，改成舊的圖片卡
+    tok = token(ready)
+    pl = payload(ready, tok)
+    pl.update(text="奶奶付 全部分", quoted="501", images=["501"])
+    sql(ready, "UPDATE pending_choices SET payload=? WHERE choice_id=?", (json.dumps(pl, ensure_ascii=False), tok))
+    upload(ready, "502", ts=T0 + 2 * MIN)
+    press(ready, "all")
+    assert [p.name for p in fake_extractor.calls[-1]["images"]] == ["501.jpg"]
+    assert linked(ready) == {"501": 1, "502": None}
 
 
 # ---- 選圖在出卡前 ----
@@ -208,73 +211,14 @@ def test_lookback_no_image_hands_to_model(ready, fake_extractor):
     assert token(ready) is None and virtuals(ready) == []
 
 
-def test_lookback_latest_taken_after_card_not_switched(ready, fake_extractor):
-    """時間窗裡先後兩張收據，出卡後最新那張被別人引用記走 → 按加入回「這張圖已記為 #N」、不改記較早那張。"""
-    upload(ready, "501", ts=T0)
-    upload(ready, "502", ts=T0 + MIN)
-    ready.send("奶奶付 全部分", ts=T0 + 2 * MIN)
-    assert payload(ready, token(ready))["images"] == ["502"]
-    ready.send("全部分", user="Uming", quoted="502", ts=T0 + 3 * MIN)
-    assert linked(ready) == {"501": None, "502": 1}
-    out = press(ready, "all")
-    assert "這張圖已記為 #1" in out and out.startswith("奶奶已加入；這筆還沒記")
-    assert linked(ready) == {"501": None, "502": 1} and len(entries(ready)) == 1
-    assert "接著記這筆" in labels(ready)
 
 
-def test_pinned_image_purged_after_card_not_recorded(ready, fake_extractor):
-    """出卡後存下的那張圖過了暫存時間被清掉 → 按加入不讀圖、不記，請他重新傳圖（不改記別張）。"""
-    upload(ready, "501", ts=T0)
-    ready.send("奶奶付 全部分", ts=T0 + MIN)
-    assert payload(ready, token(ready))["images"] == ["501"]
-    db = ready.client.app_state.worker.db
-    with db.write() as conn:
-        conn.execute("UPDATE images SET purged_at='2026-01-01T00:00:00Z' WHERE message_id='501'")
-    out = press(ready, "all")
-    assert "這張圖已過暫存時間被清除" in out and out.startswith("奶奶已加入；這筆還沒記")
-    assert entries(ready) == []
 
 
-def test_image_sent_after_card_not_used(ready, fake_extractor):
-    upload(ready, "501", ts=T0)
-    ready.send("奶奶付 全部分", ts=T0 + MIN)
-    upload(ready, "502", ts=T0 + 2 * MIN)
-    press(ready, "all")
-    assert [p.name for p in fake_extractor.calls[-1]["images"]] == ["501.jpg"]
-    assert linked(ready) == {"501": 1, "502": None}
 
 
-def test_recent_two_one_taken_whole_entry_not_recorded(ready, fake_extractor):
-    upload(ready, "501", ts=T0)
-    upload(ready, "502", ts=T0 + MIN)
-    ready.send("記最近 2 張 奶奶付 全部分", ts=T0 + 2 * MIN)
-    assert payload(ready, token(ready))["images"] == ["501", "502"]
-    ready.send("全部分", user="Uming", quoted="501", ts=T0 + 3 * MIN)
-    out = press(ready, "all")
-    assert "這張圖已記為 #1" in out
-    assert linked(ready) == {"501": 1, "502": None} and len(entries(ready)) == 1
 
 
-def test_recent_two_taken_during_extraction_whole_entry_not_recorded(ready, fake_extractor):
-    """重跑讀圖期間其中一張被記走 → 寫入時整批不記（不少記一張）。"""
-    from app.ledger import NewExpense, create_expense
-    upload(ready, "501", ts=T0)
-    upload(ready, "502", ts=T0 + MIN)
-    ready.send("記最近 2 張 奶奶付 全部分", ts=T0 + 2 * MIN)
-    db = ready.client.app_state.worker.db
-
-    def steal(images):
-        with db.write() as conn:
-            mid = ready.member_id("阿明")
-            eid = conn.execute("SELECT webhook_event_id FROM event_jobs LIMIT 1").fetchone()[0]
-            create_expense(conn, GROUP, eid, "Uming",
-                           NewExpense(mid, [mid], 100, "MYR", "2026-01-01", "image", 0, image_message_id="501"), 12)
-        from tests.conftest import receipt, result
-        return result(*(receipt(idx=i) for i in range(len(images))))
-    fake_extractor.results = [steal]
-    out = press(ready, "all")
-    assert "這張圖已記為 #1" in out
-    assert linked(ready) == {"501": 1, "502": None} and len(entries(ready)) == 1
 
 
 # ---- 名字被別人先加、被真人拿走；只有發問的人能按；重按只一筆 ----
@@ -370,14 +314,6 @@ def test_two_unknown_names_one_at_a_time(ready):
     assert shares(ready) == {"Remus": 50000, "小美": 50000}
 
 
-def test_two_unknown_names_keep_first_images(ready, fake_extractor):
-    upload(ready, "501", ts=T0)
-    ready.send("奶奶付 我跟小美分", quoted="501", ts=T0 + MIN)
-    upload(ready, "502", ts=T0 + 2 * MIN)
-    press(ready, "named")
-    assert payload(ready, token(ready))["images"] == ["501"]
-    press(ready, "named")
-    assert linked(ready) == {"501": 1, "502": None}
 
 
 def test_candidate_button_reruns_with_name(ready):
@@ -419,42 +355,6 @@ def test_iss0002_rule_fallback_asks_instead_of_all(ready):
     assert entries(ready) == []
 
 
-def test_quoted_image_still_downloading_waits_then_card(ready, fake_extractor):
-    """要用的圖還在下載：照舊在時限內等，下載好才出卡、存圖片編號。"""
-    import threading
-    import time
-    from datetime import timedelta
-
-    from app.db import utc_iso
-    from tests.conftest import JPEG
-    path = ready.client.app_state.settings.images_dir / "777.jpg"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    now = utc_iso()
-    with ready.db() as conn:
-        conn.execute(
-            "INSERT INTO event_jobs (webhook_event_id, group_id, event_type, payload_json, event_at, "
-            "first_received_at, deadline_at, state, updated_at) VALUES "
-            "('IMG', ?, 'message.image', ?, ?, ?, ?, 'processing', ?)",
-            (GROUP, '{"message": {"id": "777"}, "source": {"userId": "Uuser1"}}', now, now,
-             utc_iso(datetime.now(UTC) + timedelta(seconds=40)), now))
-
-    def finish_download():
-        time.sleep(0.4)
-        path.write_bytes(JPEG)
-        with ready.db() as conn:
-            conn.execute("INSERT INTO images (message_id, group_id, line_user_id, path, content_type, "
-                         "event_at, received_at) VALUES ('777', ?, 'Uuser1', ?, 'image/jpeg', ?, ?)",
-                         (GROUP, str(path), now, now))
-            conn.execute("UPDATE event_jobs SET state='completed' WHERE webhook_event_id='IMG'")
-
-    t = threading.Thread(target=finish_download)
-    t.start()
-    out = ready.send("奶奶付 全部分", quoted="777")
-    t.join()
-    assert out.startswith("名單上沒有「奶奶」")
-    assert payload(ready, token(ready))["images"] == ["777"]
-    press(ready, "all")
-    assert linked(ready)["777"] == 1
 
 
 def test_join_and_not_recorded_cards_flex_on(bot):
@@ -488,42 +388,8 @@ def test_join_records_with_notice_flex_on(ready):
 
 # ---- Codex 第 1 輪 ----
 
-def test_recent_two_taken_during_extraction_other_needs_currency_not_partial(ready, fake_extractor):
-    """[P1] 讀圖期間其中一張被記走、那張又要問幣別（沒進 planned）→ 另一張也不能入帳（整批不記、不出題）。"""
-    from app.ledger import NewExpense, create_expense
-    from tests.conftest import receipt, result
-    upload(ready, "501", ts=T0)
-    upload(ready, "502", ts=T0 + MIN)
-    ready.send("記最近 2 張 奶奶付 全部分", ts=T0 + 2 * MIN)
-    db = ready.client.app_state.worker.db
-
-    def steal(images):
-        with db.write() as conn:
-            eid = conn.execute("SELECT webhook_event_id FROM event_jobs LIMIT 1").fetchone()[0]
-            mid = ready.member_id("阿明")
-            create_expense(conn, GROUP, eid, "Uming",
-                           NewExpense(mid, [mid], 100, "MYR", "2026-01-01", "image", 0, image_message_id="501"), 12)
-        return result(receipt(idx=0, currency=None), receipt(idx=1))
-    fake_extractor.results = [steal]
-    out = press(ready, "all")
-    assert "這張圖已記為 #1" in out and out.startswith("奶奶已加入；這筆還沒記")
-    assert linked(ready) == {"501": 1, "502": None} and len(entries(ready)) == 1
-    assert token(ready, kind="currency") is None
 
 
-def test_not_a_receipt_after_join_keeps_continue(ready, fake_extractor):
-    """[P2] 加入後讀圖判定不是收據（一筆都沒記、回覆沒有 error）→ 仍要〔接著記這筆〕，題目留著。"""
-    from tests.conftest import receipt, result
-    upload(ready, "501")
-    ready.send("奶奶付 全部分", quoted="501")
-    fake_extractor.results = [result(receipt(is_receipt=False, total=None))]
-    out = press(ready, "all")
-    assert out.startswith("奶奶已加入；這筆還沒記") and entries(ready) == []
-    assert "接著記這筆" in labels(ready)
-    go = token(ready, kind=inline_add.GO_KIND)
-    assert go is not None
-    press(ready, "go", tok=go)                                        # 再讀一次（預設是收據）→ 記好
-    assert len(entries(ready)) == 1
 
 
 def test_restart_between_next_card_and_reply_resends_card(ready, monkeypatch):
@@ -583,18 +449,6 @@ def test_restart_between_currency_card_and_reply_model_path(ready, fake_extracto
     assert token(ready, kind="currency") is not None
 
 
-def test_background_read_error_after_join_replies_with_continue(ready, fake_extractor):
-    """[P4] 第二段背景讀圖丟出意外例外 → 按鈕事件也要回「奶奶已加入；這筆還沒記：處理失敗…」＋〔接著記這筆〕。"""
-    upload(ready, "501")
-    ready.send("奶奶付 全部分", quoted="501")
-    fake_extractor.results = [RuntimeError("boom")]
-    n = len(ready.line.replies)
-    out = press(ready, "all")
-    assert len(ready.line.replies) == n + 1
-    assert out.startswith("奶奶已加入；這筆還沒記：處理失敗")
-    assert "接著記這筆" in labels(ready) and entries(ready) == []
-    press(ready, "go", tok=token(ready, kind=inline_add.GO_KIND))
-    assert len(entries(ready)) == 1
 
 
 # ---- Codex 第 2 輪 ----

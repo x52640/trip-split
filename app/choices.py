@@ -152,7 +152,7 @@ def item_from(d: dict) -> tuple[NewExpense, list[str]]:
 
 
 def list_items(payload: dict, opt: str) -> list[tuple[NewExpense, list[str]]]:
-    """多筆清單 → 合併成一筆或分開成 N 筆（同一付款人／分法）。"""
+    """多筆清單 → 合併成一筆或分開成 N 筆（同一付款人／分法）。含指定金額的分法只能合併（LedgerError）。"""
     base, _ = item_from(payload["base"])
     lines = payload["lines"]
     if opt == "merge":
@@ -171,6 +171,9 @@ def list_items(payload: dict, opt: str) -> list[tuple[NewExpense, list[str]]]:
         desc = payload.get("description") or merged_description(lines)
         item = replace(base, amount_minor=total, occurred_on=day, description=desc, merchant=None)
         return [(item, notes)]
+    if base.split and base.split.get("portions"):
+        # 指定金額只對得上合併後的總額：不能複製到不同總額的每一筆（image-custom-split §5.2；份數可以）
+        raise ledger.LedgerError("你寫了每人金額，只能合併成一筆記")
     out = []
     for i, x in enumerate(lines):
         notes = list(payload["notes"])

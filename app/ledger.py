@@ -49,6 +49,11 @@ class LedgerError(Exception):
     """寫入前檢查失敗（成員、分攤者），訊息可直接回給使用者。"""
 
 
+class SplitConflict(LedgerError):
+    """改帳只改金額／幣別／付款人，卻撞到原本的指定金額（「請一起改分攤」）。打字改帳一次只能改一個欄位，
+    呼叫端附〔✏️ 修改〕按鈕請他用表單一次改（image-custom-split §5.1）。"""
+
+
 def parse_amount_minor(text: str, currency: str | None = None, *, max_minor: int = cur.DEFAULT_MAX_MINOR) -> int:
     """Decimal 字串 → ×100 的整數。不截斷、不接受 NaN/Infinity/負數/超過兩位小數（§5.2）。
     currency 已知 → 該幣別規則：零小數幣別有非零小數 → no_decimals（「.00」接受）；上限用該幣別的。
@@ -189,20 +194,15 @@ def _check_weights(weights: dict | None, members: list[int]) -> None:
             raise LedgerError(f"份數要是 1–{MAX_WEIGHT} 的整數")
 
 
-def compute_shares(amount_minor: int, member_ids: list[int], payer_id: int,
-                   split: dict | None = None, currency: str | None = None) -> list[tuple[int, int]]:
-    """分攤計算（SPEC §8.4、§8.4a）。split＝None → split_equal。
-    split＝{"portions": [{"amount": 最小單位, "members": [member_id…], "per_member"?: true,
-    "weights"?: {member_id: 份數}}…], "rest": [member_id…], "rest_weights"?: {member_id: 份數}}：
-    每個 portion 是「這筆錢由這些人按份數分」（per_member＝amount 是每人金額，每人出 amount × 份數），
-    rest 是「總額扣掉所有 portion 後，剩下的由這些人按份數分」（空＝沒有剩下）。沒寫份數＝1（平分）。
-    每組各自用 split_weighted（零頭最大餘數法、平手照 §8.4 排序），再逐人加總。
-    規則：member_ids＝所有 portion 與 rest 的人（不多不少）；每個 portion 金額 > 0、至少一人、不重複；
-    份數是 1–20 的整數、人在該組裡；rest 有人 → portion 加總 < 總額（剩下的錢 > 0）；rest 空 → 加總＝總額。
-    不合 → LedgerError（可直接回給使用者）。currency：零頭以該幣別的 unit 分配（零小數幣別 100；§5.2），
-    每個 portion 的金額也必須是 unit 的倍數。"""
-    if not is_special(split):
-        return split_equal(amount_minor, member_ids, payer_id, currency)
+def check_split(amount_minor: int, member_ids: list[int], split: dict | None = None,
+                currency: str | None = None) -> None:
+    """名字對到成員之後的共用分法驗證（image-custom-split §5.0）：文字記帳（intent._split）、網頁表單
+    （commands/liff_form）、改帳（update_expense 經 compute_shares）都走這裡。不合 → LedgerError（可直接回給使用者）。
+    - 分攤者不空、不重複；總額 > 0 且是幣別最小單位的倍數。
+    - 每個 portion 至少一人、組內不重複；指定金額 > 0 且是幣別最小單位的倍數；份數 1–20 的整數、人在該組裡。
+    - rest 組內不重複；分攤者＝所有 portion 與 rest 的人（split_members）。
+    - rest 有人 → portion 加總 < 總額；rest 空 → 加總＝總額。
+    「全部」要展開預設名單時名單要已確認——那是呼叫端展開名單時的事，不在這裡。"""
     if not member_ids:
         raise LedgerError("分攤者不可為空")
     if len(set(member_ids)) != len(member_ids):
@@ -210,6 +210,8 @@ def compute_shares(amount_minor: int, member_ids: list[int], payer_id: int,
     if amount_minor <= 0:
         raise LedgerError("金額必須大於 0")
     unit = _unit_of(amount_minor, currency)
+    if not is_special(split):
+        return
     portions, rest = split.get("portions") or [], list(split.get("rest") or [])
     for p in portions:
         if not p["members"] or len(set(p["members"])) != len(p["members"]):
@@ -230,6 +232,23 @@ def compute_shares(amount_minor: int, member_ids: list[int], payer_id: int,
                           f"其他人分不到")
     if not rest and taken != amount_minor:
         raise LedgerError(f"指定的金額加起來 {format_amount(currency, taken)}，跟總額 {format_amount(currency, amount_minor)} 不同")
+
+
+def compute_shares(amount_minor: int, member_ids: list[int], payer_id: int,
+                   split: dict | None = None, currency: str | None = None) -> list[tuple[int, int]]:
+    """分攤計算（SPEC §8.4、§8.4a）。split＝None → split_equal。
+    split＝{"portions": [{"amount": 最小單位, "members": [member_id…], "per_member"?: true,
+    "weights"?: {member_id: 份數}}…], "rest": [member_id…], "rest_weights"?: {member_id: 份數}}：
+    每個 portion 是「這筆錢由這些人按份數分」（per_member＝amount 是每人金額，每人出 amount × 份數），
+    rest 是「總額扣掉所有 portion 後，剩下的由這些人按份數分」（空＝沒有剩下）。沒寫份數＝1（平分）。
+    每組各自用 split_weighted（零頭最大餘數法、平手照 §8.4 排序），再逐人加總。
+    規則見 check_split（先驗、驗不過 → LedgerError）。currency：零頭以該幣別的 unit 分配（零小數幣別 100；§5.2）。"""
+    check_split(amount_minor, member_ids, split, currency)
+    if not is_special(split):
+        return split_equal(amount_minor, member_ids, payer_id, currency)
+    unit = cur.unit(currency)
+    portions, rest = split.get("portions") or [], list(split.get("rest") or [])
+    taken = sum(portion_total(p) for p in portions)
     shares = dict.fromkeys(member_ids, 0)
     for p in portions:
         if p.get("per_member"):
@@ -284,6 +303,25 @@ def make_split(portions: list[tuple], rest: list[int], rest_weights: dict[int, i
     return split if is_special(split) else None
 
 
+def person_split(ids: list[int], fixed: dict[int, int], weights: dict[int, int]) -> dict | None:
+    """每人一段的分法（打字改帳「分 阿明 100 阿傑x2 小王」、網頁表單「分：阿明 100、阿傑 x2、小王」共用）→ 分攤規格：
+    寫了金額的人＝只有他一人的 portion（不在 rest）；其他人＝rest（份數照寫的，沒寫＝1）。全部都寫了金額 → rest 空
+    （加總要等於總額）；沒有金額也沒有份數 → None（平分）。驗證交給 check_split。"""
+    return make_split([(v, [m]) for m, v in fixed.items()], [m for m in ids if m not in fixed], weights)
+
+
+def split_key(ids, split: dict | None) -> tuple:
+    """比較「分法有沒有變」用（image-custom-split §5.1）：人、每組金額、份數、per_member、rest 都比，不只比名單；
+    portion 的順序、組內成員順序不算。"""
+    split = split if is_special(split) else None
+    if split is None:
+        return tuple(sorted(ids)), None
+    portions = sorted((p["amount"], tuple(sorted(p["members"])), bool(p.get("per_member")),
+                       tuple(sorted(_weights(p.get("weights")).items()))) for p in split.get("portions") or [])
+    return (tuple(sorted(ids)), tuple(portions), tuple(sorted(split.get("rest") or [])),
+            tuple(sorted(_weights(split.get("rest_weights")).items())))
+
+
 def item_shares(item: "NewExpense") -> list[tuple[int, int]]:
     return compute_shares(item.amount_minor, item.participant_ids, item.payer_member_id, item.split,
                           item.currency or None)
@@ -314,7 +352,7 @@ def validate_amounts(currency: str, amount_minor: int, split: dict | None, max_a
         if p["amount"] % c.unit:
             what = "每人金額" if p.get("per_member") else "指定的金額"
             fix = f"；請一起改分攤，例：改 #{seq} 分 平分" if seq is not None else "，請改成整數"
-            raise LedgerError(f"{tag}{what} {format_amount(currency, p['amount'])} 有小數，{c.name}沒有小數{fix}")
+            raise (SplitConflict if seq is not None else LedgerError)(f"{tag}{what} {format_amount(currency, p['amount'])} 有小數，{c.name}沒有小數{fix}")
 
 
 @dataclass
@@ -719,15 +757,19 @@ def update_expense(conn, group_id: str, event_id: str, by_user: str, expense, ch
     split = split if is_special(split) else None
     payer = changes.get("payer_member_id", expense["payer_member_id"])
     amount = changes.get("amount_minor", expense["amount_minor"])
+    original = {m for m, _ in before["shares"]}
     ids = participant_ids if participant_ids is not None else [m for m, _ in before["shares"]]
-    check = set(participant_ids or []) | ({payer} if "payer_member_id" in changes else set())
+    # 成員狀態（image-custom-split §5.0 的表）：這筆原本就有的分攤者、沒換的付款人，就算已停用也照留；
+    # 新加進來的分攤者、換上的付款人才要是啟用成員（_check_expense_members 本身不放寬，create_expense 也用它）
+    added = set(ids) - original
+    check = added | ({payer} if payer != expense["payer_member_id"] else set())
     if expense["kind"] == "repayment":
         check = set(ids) | {payer}
     _check_expense_members(conn, group_id, check, expense["kind"])
     max_split = min(max_split, MAX_SPLIT_HARD)
-    # 每筆上限只在「改分攤名單」時套用：上限會跟著人數設定與名單變（virtual-members §5.5），沒動分攤者的修改
-    # （金額、名目、付款人）要保留舊帳原本的分攤方式（SPEC §8.4：停用的人留在原分攤裡照樣能改其他欄位）
-    if not 1 <= len(ids) <= (max_split if participant_ids is not None else MAX_SPLIT_HARD):
+    # 每筆上限只在「改分攤名單而且新加了人」時套用目前的上限：上限會跟著人數設定與名單變（virtual-members §5.5），
+    # 名單是原本的子集（只留或減少）、或沒動分攤者的修改，要保留舊帳原本的分攤方式（仍不超過 MAX_SPLIT_HARD）
+    if not 1 <= len(ids) <= (max_split if added else MAX_SPLIT_HARD):
         raise LedgerError(f"每筆限 1–{max_split} 人平分")
     if expense["kind"] == "repayment" and (len(ids) != 1 or ids[0] == payer):
         raise LedgerError("還款的付款人與收款人必須是兩個不同的人")
@@ -741,7 +783,7 @@ def update_expense(conn, group_id: str, event_id: str, by_user: str, expense, ch
     except LedgerError as exc:
         if participant_ids is None and split:     # 改金額碰到原本指定的金額：教他一起改分攤
             seq = expense["seq_no"]
-            raise LedgerError(f"#{seq} 有指定個人金額（{exc}）。請一起改分攤，例：改 #{seq} 分 阿明 100 我 小王"
+            raise SplitConflict(f"#{seq} 有指定個人金額（{exc}）。請一起改分攤，例：改 #{seq} 分 阿明 100 我 小王"
                               f"（沒寫金額的人平分剩下的），或 改 #{seq} 分 平分") from None
         raise
     assert all(v % cur.unit(currency) == 0 for _, v in shares)

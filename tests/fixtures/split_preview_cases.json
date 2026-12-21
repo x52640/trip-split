@@ -1,0 +1,42 @@
+{
+  "_說明": "IS-02：網頁即時核對（add.js preview／computeShares）跟入帳（ledger.person_split＋compute_shares）用同一組案例比對。form＝表單上的值（people：[成員編號, 值]；amounts 模式值是金額字串或 null＝空著，weights 模式是份數）；spec＝存檔的分法（複雜分法保留時照表單總額重算）。ok／reason 是預期（reason 只比 JS 的不能送出原因，子字串）。",
+  "form": [
+    {"name": "平分 4 人剛好", "currency": "MYR", "total": "380", "payer": 1, "mode": "equal", "people": [[1, null], [2, null], [3, null], [4, null]], "ok": true},
+    {"name": "平分有零頭給付款人先", "currency": "MYR", "total": "100", "payer": 2, "mode": "equal", "people": [[1, null], [2, null], [3, null]], "ok": true},
+    {"name": "改付款人後零頭換人", "currency": "MYR", "total": "100", "payer": 3, "mode": "equal", "people": [[1, null], [2, null], [3, null]], "ok": true},
+    {"name": "付款人不在分攤者裡、零頭照編號", "currency": "MYR", "total": "0.05", "payer": 5, "mode": "equal", "people": [[3, null], [1, null], [2, null]], "ok": true},
+    {"name": "有人分到 0（JPY 1 三人分）", "currency": "JPY", "total": "1", "payer": 1, "mode": "equal", "people": [[1, null], [2, null], [3, null]], "ok": true},
+    {"name": "零小數幣別以 1 元為單位", "currency": "JPY", "total": "1000", "payer": 2, "mode": "equal", "people": [[1, null], [2, null], [3, null]], "ok": true},
+    {"name": "零小數幣別總額有小數", "currency": "JPY", "total": "1000.50", "payer": 1, "mode": "equal", "people": [[1, null], [2, null]], "ok": false, "reason": "日圓沒有小數，金額請填整數"},
+    {"name": "改幣別：同樣數字 MYR 可以", "currency": "MYR", "total": "10.01", "payer": 1, "mode": "amounts", "people": [[1, "5.01"], [2, null]], "ok": true},
+    {"name": "改幣別：同樣數字 JPY 不行", "currency": "JPY", "total": "10", "payer": 1, "mode": "amounts", "people": [[1, "5.01"], [2, null]], "ok": false, "reason": "阿明 的金額有小數，日圓沒有小數"},
+    {"name": "改幣別：JPY 帶 .00 可以", "currency": "JPY", "total": "380.00", "payer": 1, "mode": "amounts", "people": [[1, "200.00"], [2, null], [3, null]], "ok": true},
+    {"name": "份數", "currency": "MYR", "total": "380", "payer": 1, "mode": "weights", "people": [[1, 2], [2, 1], [3, 1], [4, 1]], "ok": true},
+    {"name": "份數有零頭（最大餘數）", "currency": "MYR", "total": "1", "payer": 3, "mode": "weights", "people": [[1, 2], [2, 3], [3, 1]], "ok": true},
+    {"name": "份數餘數平手（付款人先）", "currency": "MYR", "total": "0.05", "payer": 4, "mode": "weights", "people": [[1, 2], [2, 2], [4, 2]], "ok": true},
+    {"name": "份數零小數幣別", "currency": "KRW", "total": "1000", "payer": 2, "mode": "weights", "people": [[1, 1], [2, 2], [3, 4]], "ok": true},
+    {"name": "份數全部 1＝平分", "currency": "MYR", "total": "100", "payer": 2, "mode": "weights", "people": [[1, 1], [2, 1], [3, 1]], "ok": true},
+    {"name": "指定金額＋空著平分剩下", "currency": "MYR", "total": "380", "payer": 1, "mode": "amounts", "people": [[1, "200"], [2, "160"], [3, null], [4, null]], "ok": true},
+    {"name": "指定金額剩下有零頭", "currency": "MYR", "total": "100", "payer": 3, "mode": "amounts", "people": [[1, "50"], [2, null], [3, null], [4, null]], "ok": true},
+    {"name": "剩下很少有人分到 0", "currency": "MYR", "total": "300.01", "payer": 1, "mode": "amounts", "people": [[1, "300"], [2, null], [3, null]], "ok": true},
+    {"name": "剛好（每人都填、加總＝總額）", "currency": "MYR", "total": "380", "payer": 1, "mode": "amounts", "people": [[1, "230"], [2, "150"]], "ok": true},
+    {"name": "差（每人都填、少了）", "currency": "MYR", "total": "380", "payer": 1, "mode": "amounts", "people": [[1, "230"], [2, "140"]], "ok": false, "reason": "加總要剛好等於總額"},
+    {"name": "多（每人都填、多了）", "currency": "MYR", "total": "380", "payer": 1, "mode": "amounts", "people": [[1, "230"], [2, "160"]], "ok": false, "reason": "加總要剛好等於總額"},
+    {"name": "多（有人空著、已指定超過總額）", "currency": "MYR", "total": "380", "payer": 1, "mode": "amounts", "people": [[1, "230"], [2, "160"], [3, null]], "ok": false, "reason": "超過總額"},
+    {"name": "有人空著但剩下 0", "currency": "MYR", "total": "380", "payer": 1, "mode": "amounts", "people": [[1, "230"], [2, "150"], [3, null]], "ok": false, "reason": "空著的 1 人分不到"},
+    {"name": "欄位是 0", "currency": "MYR", "total": "380", "payer": 1, "mode": "amounts", "people": [[1, "0"], [2, null]], "ok": false, "reason": "填了 0"},
+    {"name": "欄位是 0.00", "currency": "MYR", "total": "380", "payer": 1, "mode": "amounts", "people": [[1, "0.00"], [2, null]], "ok": false, "reason": "填了 0"},
+    {"name": "欄位三位小數", "currency": "MYR", "total": "380", "payer": 1, "mode": "amounts", "people": [[1, "1.005"], [2, null]], "ok": false, "reason": "格式不對"},
+    {"name": "全部空著＝平分", "currency": "MYR", "total": "100", "payer": 2, "mode": "amounts", "people": [[1, null], [2, null], [3, null]], "ok": true}
+  ],
+  "spec": [
+    {"name": "複雜：一人在 portion 又在 rest，照新總額重算", "currency": "MYR", "amount": 40000, "payer": 1, "ids": [1, 2, 3, 4], "split": {"portions": [{"amount": 12000, "members": [1]}], "rest": [1, 2, 3, 4]}},
+    {"name": "複雜：多人共用一個 portion（有零頭）", "currency": "MYR", "amount": 10001, "payer": 2, "ids": [1, 2, 3], "split": {"portions": [{"amount": 5001, "members": [1, 2, 3]}], "rest": [3]}},
+    {"name": "複雜：portion 帶份數＋rest 帶份數", "currency": "MYR", "amount": 38000, "payer": 3, "ids": [1, 2, 3, 4], "split": {"portions": [{"amount": 10000, "members": [1, 2], "weights": {"1": 3}}], "rest": [2, 3, 4], "rest_weights": {"4": 2}}},
+    {"name": "複雜：per_member（每人 X）", "currency": "MYR", "amount": 50000, "payer": 1, "ids": [1, 2, 3], "split": {"portions": [{"amount": 10000, "members": [1, 2], "per_member": true, "weights": {"2": 2}}], "rest": [3]}},
+    {"name": "複雜：零小數幣別、有人分到 0", "currency": "JPY", "amount": 200, "payer": 1, "ids": [1, 2, 3], "split": {"portions": [{"amount": 100, "members": [1, 2]}], "rest": [1, 2, 3]}},
+    {"name": "複雜：總額改得比指定金額少", "currency": "MYR", "amount": 10000, "payer": 1, "ids": [1, 2, 3, 4], "split": {"portions": [{"amount": 12000, "members": [1]}], "rest": [1, 2, 3, 4]}},
+    {"name": "複雜：改成零小數幣別、指定金額有小數", "currency": "JPY", "amount": 40000, "payer": 1, "ids": [1, 2], "split": {"portions": [{"amount": 12050, "members": [1]}], "rest": [1, 2]}},
+    {"name": "沒有分法＝平分", "currency": "MYR", "amount": 1000, "payer": 4, "ids": [4, 1, 2], "split": null}
+  ]
+}

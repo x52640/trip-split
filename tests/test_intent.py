@@ -11,7 +11,7 @@ from app import worker as worker_mod
 from app.entries import NO_SIGNAL
 from app.extractor import ExtractorError
 
-from .conftest import ADMIN, cmd_event, image_at, intent, post_events
+from .conftest import ADMIN, cmd_event, image_at, intent, post_events, receipt, result
 
 
 @pytest.fixture
@@ -232,9 +232,14 @@ def test_lookback_and_quote_skip_text_intent(ready, fake_extractor):
     post_events(ready.client, [image_at("I1", "500", ts=1_700_000_000_000 - 2000),
                                image_at("I2", "501", ts=1_700_000_000_000 - 1000)])   # 時間不同才有「最新」
     ready.drain()
+    # 選到圖之後分法交給讀圖模型（IS-04）：規則不再把「我跟阿明分」放進 fixed，照模型的 participants 記
+    fake_extractor.results = [result(receipt(), participants=["m1", "m2"]), result(receipt(), description="午餐")]
     assert ready.send("我跟阿明分").startswith("✅ #1")
-    assert ready.send("午餐 全部分", quoted="500").startswith("✅ #2")   # 回找已用掉最新的 501
+    assert ready.send("午餐 全部分", quoted="500").startswith("✅ #2 午餐")   # 回找已用掉最新的 501
     assert fake_extractor.text_calls == [] and len(fake_extractor.calls) == 2
+    assert [c["constraints"].participant_keys for c in fake_extractor.calls] == [None, None]
+    assert [sorted(map(int, r[0].split(","))) for r in ready.rows(
+        "SELECT GROUP_CONCAT(member_id) FROM expense_shares GROUP BY expense_id ORDER BY expense_id")][0] == [1, 2]
 
 
 def test_unregistered_image_commands_no_llm(ready, fake_extractor):

@@ -26,24 +26,60 @@ def _split_text(roster: Roster, payer: int, ids: list[int], item: NewExpense | N
     return [f"付款人：{roster.label(payer)}", f"分攤：{who}"]
 
 
+LIST_PREVIEW = 3        # 一張圖多筆、照份數分：「分開記」最多列前幾筆的每人金額，其他寫「…另外 N 筆」
+
+
+def _list_split_text(roster: Roster, pl: dict) -> list[str]:
+    """一張圖多筆的卡片：付款人＋分法。指定金額（只能合併）→ 列出合併後每人多少；
+    只有份數 → 合併、分開兩種都列出每人實際金額（用入帳同一套 choices.list_items＋ledger.compute_shares，零頭一樣）。"""
+    from .. import choices
+    base, _ = choices.item_from(pl["base"])
+    cur = pl["currency"]
+    if not base.split:
+        return _split_text(roster, base.payer_member_id, base.participant_ids)
+    merged = choices.list_items(pl, "merge")[0][0]
+    if pl.get("merge_only"):
+        return _split_text(roster, base.payer_member_id, base.participant_ids, merged)
+
+    def shares(it: NewExpense) -> str:
+        return "、".join(f"{roster.label(m)} {cur_tbl.format_amount(cur, v)}" for m, v in ledger.item_shares(it))
+    weights = {**{m: n for p in base.split.get("portions") or [] for m, n in (p.get("weights") or {}).items()},
+               **(base.split.get("rest_weights") or {})}
+    told = "、".join(f"{roster.label(m)} {n} 份" for m, n in weights.items() if n != 1)
+    out = _split_text(roster, base.payer_member_id, base.participant_ids)
+    out += [f"照份數分（{told}）"] if told else []
+    out.append(f"合併：{shares(merged)}")
+    items = choices.list_items(pl, "split")
+    out.append("分開：")
+    for it, _ in items[:LIST_PREVIEW]:
+        out.append(f"・{it.merchant or '（無店名）'} {choices.money(cur, it.amount_minor)}：{shares(it)}")
+    if len(items) > LIST_PREVIEW:
+        out.append(f"・…另外 {len(items) - LIST_PREVIEW} 筆也照份數分")
+    return out
+
+
 def ask_reply(conn, settings: Settings, ctx: Ctx, ask: Ask) -> Reply:
     """建立待選問題＋卡片（呼叫端持有交易）。已經知道的付款人／分法直接顯示，不再問。"""
     from .. import choices
     roster = Roster(conn, ctx.group_id)
     pl = ask.payload
     if ask.kind == "list":
-        base, _ = choices.item_from(pl["base"])
         cur = pl["currency"]
         total = sum(x["amount_minor"] for x in pl["lines"])
         title = f"🧾 這張圖有 {len(pl['lines'])} 筆消費"
-        read = choices.list_card_lines(pl, cur) + _split_text(roster, base.payer_member_id, base.participant_ids)
-        question = "要合併成一筆，還是分開記？"
+        read = choices.list_card_lines(pl, cur) + _list_split_text(roster, pl)
         merge = f"合併成一筆 {choices.money(cur, total)}"
         if len(merge) > 20:                                  # 按鈕字數上限 20：數字不能被截掉
             merge = f"合併 {choices.money(cur, total)}"
-        options = [("merge", merge), ("split", f"分開記 {len(pl['lines'])} 筆"),
-                   ("cancel", "取消")]
-        hint = "也可以打：@我 合併／@我 分開／@我 取消"
+        if pl.get("merge_only"):     # 指定金額只對得上合併後的總額：不能複製到不同總額的每一筆（§5.2）
+            question = "你寫了每人金額，只能合併成一筆記"
+            options = [("merge", merge), ("cancel", "取消")]
+            hint = "也可以打：@我 合併／@我 取消"
+        else:
+            question = "要合併成一筆，還是分開記？"
+            options = [("merge", merge), ("split", f"分開記 {len(pl['lines'])} 筆"),
+                       ("cancel", "取消")]
+            hint = "也可以打：@我 合併／@我 分開／@我 取消"
     elif ask.kind == "currency" and pl.get("foreign"):
         items = [choices.item_from(d)[0] for d in pl["items"]]
         read = [f"{it.merchant or it.description or '這筆'}：{_foreign_money(pl['foreign'], it.amount_minor)}"

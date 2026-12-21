@@ -68,8 +68,9 @@ def expenses(bot):
 # ---- 多筆清單圖片 ----
 
 def test_list_image_asks_merge_or_split_without_reasking_payer(ready, fake_line, fake_extractor):
+    # 沒寫字才略過模型的疑問出清單卡；有寫字（「全部分」）時疑問可能是分法 → 先問（IS-04 Codex r1）
     out = send_image(ready, fake_extractor, result(list_receipt(), needs_clarification=True,
-                                                   reason="要合併還是分開？誰付的？"))
+                                                   reason="要合併還是分開？誰付的？"), text="")
     assert out.startswith("🧾 這張圖有 4 筆消費")
     assert "付款人：Remus" in out and "分攤：全部 4 人" in out          # 已知的不再問
     bs = choice_buttons(fake_line)
@@ -206,7 +207,8 @@ def test_member_unknown_without_candidates_gets_add_card(ready, fake_line):
 def test_generic_clarification_has_cancel_and_example(ready, fake_line, fake_extractor):
     send_image(ready, fake_extractor, result(receipt(), needs_clarification=True, reason="看不出是哪一筆"))
     all_text = texts(fake_line.replies[-1])
-    assert "看不出是哪一筆" in all_text and any("例：長按照片回覆" in t for t in all_text)
+    # 引用單張收據：收據分攤提問卡（IS-05）；沒有能記的選項 → 只有取消＋請他長按這張卡回覆
+    assert "❓ 看不出是哪一筆" in all_text and any("請長按這則訊息回覆" in t for t in all_text)
     assert list(choice_buttons(fake_line)) == ["取消"]
 
 

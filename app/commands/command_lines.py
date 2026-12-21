@@ -71,12 +71,16 @@ def command_card(conn, settings: Settings, ctx: Ctx, lines: list[str] | str,
     return reply
 
 
+CONFLICT_FORM = "要一起改金額和分攤，請用表單一次改"
+
+
 def run_lines(conn, settings: Settings, ctx: Ctx, lines: list[str], model: bool = False) -> Reply:
     """依序執行（同一交易內，各自 SAVEPOINT）；一個失敗不影響其他，最後一張總結卡。
     遇到要按按鈕才完成的指令（加成員 → 新增卡）停在那裡：總結列出前面做完的、這一行、後面「還沒做」的，
     後面接那張卡（原樣）；不標成 ✅（virtual-members §5.13）。"""
     out = ["🛠 執行結果"]
     failed = 0
+    conflict_cards: list[Reply] = []     # 改金額撞到指定金額：保留〔✏️ 修改〕（image-custom-split §5.1）
     for i, line in enumerate(lines):
         conn.execute(f"SAVEPOINT cmd{i}")
         try:
@@ -97,14 +101,24 @@ def run_lines(conn, settings: Settings, ctx: Ctx, lines: list[str], model: bool 
             summary = Reply(["\n".join(out)], {"command": "commands", "failed": failed, "count": len(lines),
                                                "stopped": i, "choice": r.result["choice"],
                                                "choice_id": r.result["choice_id"]})
-            return combine(settings, summary, r)
+            return combine(settings, summary, r, *conflict_cards)     # 加成員卡緊接總結（「請在下一張卡選」），前面撞到指定金額的〔✏️ 修改〕排後面
         first = (r.texts[0] if r.texts else "").split("\n")[0]
         mark = "❌" if "error" in r.result else "✅"
         out.append(f"{mark} {re.sub(r'⟦\\d+⟧', '@某人', line)}")
         out.append(f"・{first}")
+        if r.result.get("split_conflict") and r.result.get("edit_url"):
+            if r.messages:                # 錯誤原因已在總結卡裡：這張只給按鈕
+                from .. import flex
+                from ..flex.entry_cards import EDIT_LABEL
+                card = flex.text_card(CONFLICT_FORM,
+                                      [flex.uri_button(EDIT_LABEL, r.result["edit_url"])])
+                conflict_cards.append(Reply([], {}, messages=[card] if card else None))
+            else:
+                out.append(f"・或用表單一次改：{r.result['edit_url']}")
     if failed:
         out.append(f"（{failed} 個沒有成功，其他已完成）")
-    return Reply(["\n".join(out)], {"command": "commands", "failed": failed, "count": len(lines)})
+    summary = Reply(["\n".join(out)], {"command": "commands", "failed": failed, "count": len(lines)})
+    return combine(settings, summary, *conflict_cards) if conflict_cards else summary
 
 
 def inline(conn, settings: Settings, ctx: Ctx, text: str, model: bool = False) -> Reply:

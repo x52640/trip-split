@@ -510,10 +510,11 @@ def _split(settings: Settings, plan: IntentPlan, ti: TextIntent, amount: int, ke
     if not ids:
         raise NeedsAnswer(ASK_SPLIT, "split")
     try:
-        ledger.compute_shares(amount, ids, ids[0], split, currency)
+        ledger.check_split(amount, ids, split, currency)       # 共用分法驗證（image-custom-split §5.0）
     except ledger.LedgerError:
         taken = sum(ledger.portion_total(p) for p in (split or {}).get("portions") or [])
-        raise NeedsAnswer(ASK_SHARES_SUM.format(fixed=_short(taken, currency), total=_short(amount, currency)), "shares") from None
+        # field "sum"：加總（或幣別單位）對不上；讀圖路徑用它寫「收據總額 170，你寫的 …」（文字路徑跟 "shares" 一樣處理）
+        raise NeedsAnswer(ASK_SHARES_SUM.format(fixed=_short(taken, currency), total=_short(amount, currency)), "sum") from None
     return ids, split
 
 
@@ -554,6 +555,28 @@ def _expense(settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent, ros
     currency = pick.code                          # 先決定幣別，金額照該幣別規則驗（超限立刻回錯，不先問別的）；
     amount = _amount(settings, plan, ti, currency)   # 還沒決定（按鈕問）→ 最寬上限，寫入時再依選的幣別驗
 
+    # 原文有付款人片語（「X付」，X 對不對得到都算）但模型沒給付款人 → 不默默記成傳訊者，改問（「我付」本來就是傳訊者）
+    if ti.payer_key is None and parsed.payer is not None and parsed.payer.kind != "me":
+        raise NeedsAnswer(ASK_PAYER, "payer")
+
+    def name_miss() -> None:
+        # 分攤子句裡有對不到的名字、模型也沒給分攤者 → 不默默用全員，改問
+        if ti.participant_keys is None and not ti.exclude_keys and parsed.split is not None \
+                and any(_name_miss(roster, w) for w in parsed.split.people):
+            raise NeedsAnswer(ASK_SPLIT, "split")
+    payer, ids, split = resolve_people(settings, ctx, plan, ti, roster, amount, currency, name_miss)
+    return NewExpense(
+        payer_member_id=payer, participant_ids=ids, amount_minor=amount, currency=currency or "",
+        occurred_on=_date(plan, ti), source="text", source_item_index=0,
+        description=(ti.description or parsed.description or "")[:40] or None, split=split)
+
+
+def resolve_people(settings: Settings, ctx: Ctx, plan, ti, roster: Roster, amount: int, currency: str | None,
+                   before_default=None) -> tuple[int, list[int], dict | None]:
+    """付款人、分攤者、分攤規格的事實檢查（文字記帳與引用收據共用；image-custom-split §5.0、§5.2）。
+    plan：有 parsed（原文數字候選）與 sender_id；ti：TextIntent 或 ExtractionResult（同名的分法欄位）。
+    amount：總額（文字＝原文寫的；收據＝使用者寫的實付總額或收據讀到的）。驗不過 → NeedsAnswer／EntryError。
+    before_default：沒有特殊分法、要用 participants／exclude 之前的額外檢查（文字路徑的「名字對不到」）。"""
     active = [r["member_id"] for r in roster.active]      # key 合法性：啟用成員（只付錢的人也能付、能被明寫）
     default = [r["member_id"] for r in roster.default]    # 「全部／沒寫誰分／除了某某」：預設名單
     valid = {f"m{i}": i for i in active}
@@ -563,18 +586,13 @@ def _expense(settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent, ros
             raise NeedsAnswer(ASK_PAYER if field == "payer" else ASK_SPLIT, field)
         return valid[k]
 
-    # 原文有付款人片語（「X付」，X 對不對得到都算）但模型沒給付款人 → 不默默記成傳訊者，改問（「我付」本來就是傳訊者）
-    if ti.payer_key is None and parsed.payer is not None and parsed.payer.kind != "me":
-        raise NeedsAnswer(ASK_PAYER, "payer")
     payer = key(ti.payer_key, "payer") if ti.payer_key else plan.sender_id
     split = None
     if ti.portions or ti.rest_weights:         # 哪筆錢由哪些人分＋剩下由誰分、各幾份（§8.4a）
         ids, split = _split(settings, plan, ti, amount, key, currency)
     else:
-        # 分攤子句裡有對不到的名字、模型也沒給分攤者 → 不默默用全員，改問
-        if ti.participant_keys is None and not ti.exclude_keys and parsed.split is not None \
-                and any(_name_miss(roster, w) for w in parsed.split.people):
-            raise NeedsAnswer(ASK_SPLIT, "split")
+        if before_default is not None:
+            before_default()
         ids = _llm_ids(ti, key, default, roster)
         if ids is None:  # 沒說誰分 → 已確認的預設名單
             if not roster.ready:
@@ -585,10 +603,7 @@ def _expense(settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent, ros
     if len(ids) > (max_split := roster.max_split(settings)):
         raise EntryError(f"每筆最多 {max_split} 人平分")
     _check_mentions(roster, ctx, payer, ids, {key(k) for k in ti.exclude_keys})
-    return NewExpense(
-        payer_member_id=payer, participant_ids=ids, amount_minor=amount, currency=currency or "",
-        occurred_on=_date(plan, ti), source="text", source_item_index=0,
-        description=(ti.description or parsed.description or "")[:40] or None, split=split)
+    return payer, ids, split
 
 
 def _name_miss(roster: Roster, ref) -> bool:

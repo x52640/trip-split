@@ -71,6 +71,23 @@ class ExtractionResult:
     exclude_keys: list[str] = field(default_factory=list)
     needs_clarification: bool = False
     clarification_reason: str | None = None
+    # 分法（image-custom-split D7）：欄位名稱、寫法跟 TextIntent 同一套（parse._portion_fields 共用）；
+    # 一般平分＝portions []、rest_keys []。入帳的事實檢查跟文字路徑共用（intent.resolve_people；IS-04）。
+    portions: list[tuple[str, list[str]]] = field(default_factory=list)
+    rest_keys: list[str] = field(default_factory=list)
+    portion_texts: list[str | None] = field(default_factory=list)
+    portion_per_member: list[bool] = field(default_factory=list)
+    portion_weights: list[dict[str, int]] = field(default_factory=list)
+    rest_weights: dict[str, int] = field(default_factory=dict)
+    rest_closed: bool = False                # rest 明寫 {members: []}（null 不算）；IS-04 的兩個例外只認這個
+    total_override: str | None = None        # 使用者寫的實付總額（不是收據讀到的）；沒寫＝None
+    total_override_text: str | None = None   # 它的原文寫法（中文數字、k、算式時才有）
+    # 要問時的完整讀法：[(按鈕文字, resolved {payer, participants, portions, rest, total_override})]，
+    # 每個都已用 split_fields 驗過格式；不合格式的直接丟掉（同文字路徑的 options）
+    options: list[tuple[str, dict]] = field(default_factory=list)
+    raw: dict | None = field(default=None, repr=False, compare=False)   # 模型原始輸出（log／回歸測試用）
+    # 讀圖沒有「這筆也算她」（spec r2 F2：模型把人一個個列出）；永遠空，只為了跟 TextIntent 共用 intent.resolve_people
+    include_keys: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -151,5 +168,16 @@ class Extractor(Protocol):
         quoted_entry: dict | None = None,
         followup: list[dict] | None = None,
     ) -> TextIntent: ...
+
+    async def extract_receipt_followup(
+        self,
+        receipts: list[dict],
+        user_text: str,
+        members: list[MemberRef],
+        sender_key: str,
+        constraints: CommandConstraints,
+        followup: list[dict],
+        timeout: float,
+    ) -> ExtractionResult: ...
 
     async def extract_fx(self, image: Path, timeout: float) -> FxReceipt: ...

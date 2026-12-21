@@ -23,6 +23,29 @@ def _liff_error(settings: Settings, ctx: Ctx, text: str, code: str, seq: int | N
     return Reply(texts, {"command": command, "error": code}, messages=[msg] if msg else None)
 
 
+def _read_split(segments: tuple[str, ...], lookup, is_name, currency: str, settings: Settings
+                ) -> tuple[list[int], dict | None]:
+    """「分：」的每人一段 →（分攤者, 分攤規格）（image-custom-split §5.1）。lookup(名字) → member_id；找不到丟 EntryError。
+    指定金額照表單送出的幣別驗（不是這筆原本的幣別）。名字對到之後的規則由呼叫端用 ledger.check_split 驗（§5.0）。"""
+    ids: list[int] = []
+    fixed: dict[int, int] = {}
+    weights: dict[int, int] = {}
+    for seg in segments:
+        part = liff.read_part(seg, is_name)     # 整段是名字（含同名、對不到唯一一人）→ 不往下拆，lookup 回同名錯誤
+        mid = lookup(part.name)
+        ids.append(mid)
+        if part.amount is not None:
+            try:
+                fixed[mid] = ledger.parse_amount_minor(part.amount, currency, max_minor=settings.max_amount_minor)
+            except ledger.AmountError as exc:
+                raise entries.EntryError(f"{part.name} 的金額：{exc.message}，請重新填表") from None
+        elif part.weight is not None:
+            weights[mid] = part.weight
+    if len(set(ids)) != len(ids):
+        raise entries.EntryError("分攤者重複，請重新填表")
+    return ids, ledger.person_split(ids, fixed, weights)
+
+
 def liff_entry(db: Database, settings: Settings, ctx: Ctx, raw: str) -> Reply:
     """表單送出的「📝 記帳：…」（不用 @）：嚴格解析、成員照名字精確比對、不呼叫 LLM；
     寫入跟文字記帳同一條路（entries.commit_text：同驗證、同交易、audit、webhook 重送不重複）。"""
@@ -44,19 +67,18 @@ def liff_entry(db: Database, settings: Settings, ctx: Ctx, raw: str) -> Reply:
                 raise entries.EntryError(f"找不到啟用中的成員「{name}」，請重新填表")
             return row["member_id"]
         payer = member(e.payer)
+        if not is_supported(e.currency):               # 支援清單（多幣別 §5.8）；指定金額要照幣別驗，先看
+            raise entries.EntryError(f"不支援的幣別 {e.currency}，請重新填表")
+        split = None
         if e.splitters is None:
             if not roster.ready:
                 raise entries.EntryError(entries.ROSTER_NOT_READY)
             ids = [r["member_id"] for r in roster.default]      # 「分：全部」＝預設名單
         else:
-            ids = [member(n) for n in e.splitters]
-            if len(set(ids)) != len(ids):
-                raise entries.EntryError("分攤者重複，請重新填表")
+            ids, split = _read_split(e.splitters, member, lambda n: n in by_label, e.currency, settings)
         max_split = roster.max_split(settings)
         if not 1 <= len(ids) <= max_split:
             raise entries.EntryError(f"每筆限 1–{max_split} 人平分")
-        if not is_supported(e.currency):               # 支援清單（多幣別 §5.8）
-            raise entries.EntryError(f"不支援的幣別 {e.currency}，請重新填表")
         try:
             day = date.fromisoformat(e.date)
         except ValueError:
@@ -64,14 +86,17 @@ def liff_entry(db: Database, settings: Settings, ctx: Ctx, raw: str) -> Reply:
         if not today - timedelta(days=entries.DATE_PAST_DAYS) <= day <= today + timedelta(days=1):
             raise entries.EntryError(f"日期 {e.date} 太早或在未來（只能記 {entries.DATE_PAST_DAYS} 天內）")
         amount = ledger.parse_amount_minor(e.amount, e.currency, max_minor=settings.max_amount_minor)
+        ledger.check_split(amount, ids, split, e.currency)        # 共用分法驗證（§5.0）：錯誤照表單錯誤卡回
     except entries.EntryError as exc:
         return respond(db, settings, ctx, _liff_error(settings, ctx, str(exc), "liff_entry"))
     except ledger.AmountError as exc:
         return respond(db, settings, ctx, _liff_error(settings, ctx, exc.message, "amount"))
+    except ledger.LedgerError as exc:
+        return respond(db, settings, ctx, _liff_error(settings, ctx, f"{exc}，請重新填表", "liff_split"))
     item = ledger.NewExpense(
         payer_member_id=payer, participant_ids=ids, amount_minor=amount, currency=e.currency,
         occurred_on=day.isoformat(), source="text", source_item_index=0,
-        description=e.description or liff.DEFAULT_DESCRIPTION)
+        description=e.description or liff.DEFAULT_DESCRIPTION, split=split)
     return respond(db, settings, ctx, entries.commit_text(db, settings, ctx, roster, item))
 
 
@@ -96,6 +121,11 @@ def _apply_edit(conn, settings: Settings, ctx: Ctx, e: liff.EditEntry) -> Reply:
     if err:
         err.result["command"] = "liff_edit"
         return err
+    names = liff.edit_names(conn, ctx.group_id, exp)
+    # 版本記號（image-custom-split §5.1）：表單開著時這筆被改過、確認或刪除過、或名字對到的人變了 → 什麼都不改
+    # （「分：不變」也比）。在寫入的同一個交易裡比對。舊表單沒帶 → 照舊（下面的自訂分攤保護）。
+    if e.ver is not None and e.ver != liff.edit_version(exp, names):
+        return _stale_edit(settings, ctx, seq)
     if exp["status"] != "active":
         return Reply([f"#{seq} 已刪除，不能修改"], {"command": "liff_edit", "error": "deleted"})
     if exp["kind"] == "repayment":
@@ -104,15 +134,22 @@ def _apply_edit(conn, settings: Settings, ctx: Ctx, e: liff.EditEntry) -> Reply:
     def bad(text: str) -> Reply:
         return _liff_error(settings, ctx, text, "liff_edit", seq)
 
+    def member(name: str) -> int:
+        mid = names.get(name, 0)
+        if mid is None:
+            raise entries.EntryError(f"有兩位成員都叫「{name}」，請重新按〔✏️ 修改〕")
+        if not mid:
+            raise entries.EntryError(f"找不到啟用中的成員「{name}」，請重新填表")
+        return mid
+
     roster = entries.Roster(conn, ctx.group_id)
     max_split = roster.max_split(settings)
-    by_label = {ledger.label(r): r for r in roster.active}
-    current_payer = ledger.all_names(conn, ctx.group_id).get(exp["payer_member_id"])
     current_ids = sorted(r["member_id"] for r in conn.execute(
         "SELECT member_id FROM expense_shares WHERE expense_id=?", (exp["expense_id"],)))
-    custom = ledger.is_special(ledger.load_split(exp["split_spec"]))
+    current_split = ledger.load_split(exp["split_spec"])
+    custom = ledger.is_special(current_split)
     changes: dict = {}
-    participants = None
+    participants = split = None
     if not is_supported(f.currency):                   # 支援清單（多幣別 §5.8）
         return bad(f"不支援的幣別 {f.currency}，請重新填表")
     try:
@@ -131,41 +168,45 @@ def _apply_edit(conn, settings: Settings, ctx: Ctx, e: liff.EditEntry) -> Reply:
         changes["occurred_on"] = day
     if f.description != liff.clean_description(exp["description"]):
         changes["description"] = f.description or None
-    if f.payer != current_payer:                       # 付款人沒改：就算已停用也照留
-        row = by_label.get(f.payer)
-        if row is None:
-            return bad(f"找不到啟用中的成員「{f.payer}」，請重新填表")
-        changes["payer_member_id"] = row["member_id"]
-    if not e.keep_split:
-        if custom:                                     # 表單打開後這筆被改成自訂分攤：不默默改回平分
-            return bad(f"#{seq} 現在是自訂分攤，表單不能改分法；請重新按〔✏️ 修改〕"
-                       f"，或打字：改 #{seq} 分 阿明 100 我 小王")
-        if f.splitters is None:
-            if not roster.ready:
-                return bad(entries.ROSTER_NOT_READY)
-            ids = [r["member_id"] for r in roster.default]      # 「分：全部」＝預設名單
-        else:
-            ids = []
-            for name in f.splitters:
-                row = by_label.get(name)
-                if row is None:
-                    return bad(f"找不到啟用中的成員「{name}」，請重新填表")
-                ids.append(row["member_id"])
-            if len(set(ids)) != len(ids):
-                return bad("分攤者重複，請重新填表")
-        if sorted(ids) != current_ids:
-            if not 1 <= len(ids) <= max_split:
-                return bad(f"每筆限 1–{max_split} 人平分")
-            participants = ids
+    try:
+        payer = member(f.payer)                        # 付款人沒換：就算已停用也照留（§5.0 的表）
+        if payer != exp["payer_member_id"]:
+            changes["payer_member_id"] = payer
+        if not e.keep_split:
+            if custom and e.ver is None:               # 舊表單（沒帶版本記號）：表單打開後這筆被改成自訂分攤，不默默改回平分
+                return bad(f"#{seq} 現在是自訂分攤，表單不能改分法；請重新按〔✏️ 修改〕"
+                           f"，或打字：改 #{seq} 分 阿明 100 我 小王")
+            if f.splitters is None:
+                if not roster.ready:
+                    return bad(entries.ROSTER_NOT_READY)
+                ids, new_split = [r["member_id"] for r in roster.default], None     # 「分：全部」＝預設名單
+            else:
+                ids, new_split = _read_split(f.splitters, member, lambda n: n in names, f.currency, settings)
+            # 分法有沒有變：比人、金額、份數、rest，不只比名單（§5.1）
+            if ledger.split_key(ids, new_split) != ledger.split_key(current_ids, current_split):
+                participants, split = ids, new_split
+    except entries.EntryError as exc:
+        return bad(str(exc))
     if not changes and participants is None:
         return entry_card(conn, settings, ctx, Reply([f"#{seq} 沒有變更"], {"command": "liff_edit", "seq_no": seq,
                                                                          "unchanged": True}),
                           seq, ("沒有變更", "#8C8C8C"))
-    try:
+    try:                                               # 總額、幣別、付款人、分法同一次驗、一起改（§5.1）
         ledger.update_expense(conn, ctx.group_id, ctx.event_id, ctx.user_id, exp, changes, participants,
-                              max_split=max_split, max_amount_minor=settings.max_amount_minor)
+                              max_split=max_split, split=split, max_amount_minor=settings.max_amount_minor)
     except ledger.LedgerError as exc:
         return bad(str(exc))
     fields = [k for k in ("amount_minor", "currency", "occurred_on", "description", "payer_member_id")
               if k in changes] + (["participants"] if participants is not None else [])
     return edited_reply(conn, settings, ctx, seq, {"command": "liff_edit", "seq_no": seq, "fields": fields})
+
+
+def _stale_edit(settings: Settings, ctx: Ctx, seq: int) -> Reply:
+    """版本記號不符：「#12 在你打開表單之後被改過，請重新打開修改」＋〔重新開啟修改〕（開回同一筆的修改表單）。"""
+    from .. import flex
+    text = liff.EDIT_STALE.format(seq=seq)
+    url = liff.edit_url(settings, ctx.group_id, seq)
+    msg = flex.liff_reopen_message(text, url) if settings.settle_flex else None
+    texts = [text + (f"\n{flex.LIFF_REOPEN_LABEL}：{url}" if url and not msg else "")]
+    return Reply(texts, {"command": "liff_edit", "seq_no": seq, "error": "stale_version"},
+                 messages=[msg] if msg else None)

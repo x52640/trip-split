@@ -33,6 +33,6 @@ from .info_cards import action_card, learned_message, members_message, text_card
 from .help_menu import (ADMIN_BUTTON, admin_open_message, BOT_NAME, HELP_ALT, INTRO_REGISTER, INTRO_ROWS, INTRO_SUB, LEDGER_ALT, LEDGER_BUTTON,
                         LEDGER_NOTE, LIFF_OPEN_ALT, LIFF_OPEN_NOTE, ledger_open_message,
                         MENU_BUTTONS, MENU_SUB, MENU_TITLE, TEXT_ENTRY_HINT, _help_bubble, help_message, intro_alt,
-                        intro_message, liff_error_message, liff_open_message, liff_split_message, menu_actions,
+                        intro_message, liff_error_message, liff_reopen_message, LIFF_REOPEN_LABEL, liff_open_message, liff_split_message, menu_actions,
                         menu_message, START_ALT, START_ROWS, START_SUB, START_TITLE, start_message,
                         HELP_CARD_ALT, HELP_CARD_SUB, HELP_CARD_TITLE, HELP_LABEL, help_action, help_card_message)

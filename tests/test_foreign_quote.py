@@ -117,13 +117,15 @@ def test_foreign_receipt_marked_for_review(ready, fake_line, fake_extractor):
 
 
 def test_foreign_text_on_quoted_receipt(ready, fake_line, fake_extractor):
-    out = send_image(ready, fake_extractor, result(receipt(currency="MYR")), text="金額 南非幣 20 全部分")
+    out = send_image(ready, fake_extractor, result(receipt(currency="MYR"), total_override={"amount": "20", "amount_text": None}),
+                     text="金額 南非幣 20 全部分")
     assert "這筆 ZAR 20" in out and expenses(ready) == []
 
 
 def test_supported_text_on_quoted_receipt_overrides(ready, fake_line, fake_extractor):
     """引用收據補「金額 美金 20」：USD 是支援幣別 → 手動覆蓋金額與幣別，直接記。"""
-    send_image(ready, fake_extractor, result(receipt(currency="MYR")), text="金額 美金 20 全部分")
+    send_image(ready, fake_extractor, result(receipt(currency="MYR"), total_override={"amount": "20", "amount_text": None}),
+               text="金額 美金 20 全部分")
     assert [(e["amount_minor"], e["currency"]) for e in expenses(ready)] == [(2000, "USD")]
 
 
