@@ -271,10 +271,10 @@ START_TITLE = "🎉 可以開始記帳了！"
 START_SUB = "每句先 @我；最常用的是這三個"
 START_ROWS = [  # (圖示, 標題, 例子)；{currency} 換成預設幣別
     ("📝", "打字記帳", "「@我 晚餐 1200 全部分」（沒寫幣別當 {currency}）"),
-    ("🧾", "收據照片", "傳照片後，長按那張照片回覆「@我 全部分」"),
+    ("🧾", "收據照片", "傳照片後，長按那張照片回覆「@我 全部分」，也能寫每人金額「@我 我 230 阿明 150」"),
     ("💰", "看結算", "「@我 結算」：誰該給誰多少"),
 ]
-START_ALT = "🎉 可以開始記帳了！例：@我 晚餐 1200 全部分；傳收據照片後長按回覆 @我 全部分；@我 結算"
+START_ALT = "🎉 可以開始記帳了！例：@我 晚餐 1200 全部分；傳收據照片後長按回覆 @我 全部分（也能寫每人金額）；@我 結算"
 
 
 def start_message(currency: str, form_url: str | None = None, help_url: str | None = None) -> dict | None:
@@ -286,7 +286,7 @@ def start_message(currency: str, form_url: str | None = None, help_url: str | No
 
 HELP_CARD_TITLE = "📖 怎麼用"
 HELP_CARD_SUB = "每句先 @我；最常用的是這三個，其他都在〔📖 完整說明〕"
-HELP_CARD_ALT = "📖 怎麼用：@我 晚餐 1200 全部分；傳收據照片後長按回覆 @我 全部分；@我 結算。完整說明請開網頁"
+HELP_CARD_ALT = "📖 怎麼用：@我 晚餐 1200 全部分；傳收據照片後長按回覆 @我 全部分（也能寫每人金額）；@我 結算。完整說明請開網頁"
 
 
 def help_card_message(currency: str, help_url: str, form_url: str | None = None,

@@ -250,9 +250,9 @@ def test_quote_non_entry_bot_message_is_ignored(ready, fake_line):
 
 def test_quoted_image_already_linked_hint(ready, fake_line, fake_extractor):
     review_entry(ready, fake_extractor)
-    out = ready.send("全部分", quoted="500")
-    assert "這張圖已記為 #1（待確認）" in out
-    assert "要改金額：回覆我那則記帳訊息打 @我 金額 350；不要這筆：按那則訊息的刪除" in out
+    out = ready.send("謝謝", quoted="500")            # IS-07：＝引用那筆記帳卡；沒說要改什麼 → 回這筆的記帳卡
+    assert out.startswith("這張圖已記為 #1（待確認）\n要改：長按這則訊息回覆")
+    assert fake_line.replies[-1]["messages"][0]["type"] == "flex"
 
 
 # ---- 保存期限、LINE 回應解析 ----

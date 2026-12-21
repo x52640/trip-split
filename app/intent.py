@@ -144,6 +144,8 @@ def commit(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
             and Decimal(ti.amount) == Decimal(followup.confirmed_amount):
         ti = dataclasses.replace(ti, amount_confirmed=True)   # 金額沒變 → 沿用之前按〔✅ 是〕的確認
     confirmed = ti.amount if ti.amount_confirmed else None
+    if followup is None and (card := _recent_receipt(db, settings, ctx, plan, ti)) is not None:
+        return card                             # 傳完圖直接打字（Q5）：任何提問或入帳之前先問要不要用剛才的收據
     if ti.intent in ("expense", "repay", "unclear") and (ti.new_people or inline_add.has_codes(ti.raw or {})):
         # 名單上沒有的人（virtual-members §5.4-A 順序）：先看整份輸出（含選項）有沒有暫時代號 → 新增卡，
         # 排在還款分支、多筆、選項卡、金額確認之前；檢查不過 → 照現有流程（代號當成不認識的成員）
@@ -225,6 +227,53 @@ def commit(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
     if pick.ask:                                # 單獨 $／¥、模型的幣別核對不到原文：按鈕問是哪個幣別
         return respond(db, settings, ctx, entries.currency_choice(db, settings, ctx, item, pick.ask))
     return respond(db, settings, ctx, entries.commit_text(db, settings, ctx, roster, item))
+
+
+def _recent_receipt(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent) -> Reply | None:
+    """傳完圖直接打字、沒有引用（image-custom-split §5.2 Q5；decisions F14 用程式條件、不改 prompt）。
+    條件只看事實：理解成一筆記帳（不是多筆 items）、總額不是獨立寫出（金額 null，或有 portion 且總額＝portion
+    加總）、發話者 IMAGE_LOOKBACK_MIN 內有未記帳的圖（含下載中）→ 出卡；否則 None 照原本的文字流程。
+    plan.recent_image＝False（plan(lookback=False)：按了〔另記一筆〕、題目的答案、學到的說法第二段）→ 不再問。"""
+    if not plan.recent_image or plan.sender_id is None or ti.intent != "expense" or len(ti.items) >= 2 \
+            or ti.raw is None or _currency_error(plan):   # 混幣：照原本直接回混幣錯誤（回答也改不掉）
+        return None
+    if ti.amount is not None and (not ti.portions or _portions_total(ti) != Decimal(ti.amount)):
+        return None                             # 只寫總額（「晚餐 380 全部分」）、或總額跟每人金額不同 → 照文字記帳
+    with db.snapshot() as conn:                 # 同一版本查 images 與下載中的 job：圖剛好下載完不會兩邊都漏
+        image = entries.latest_unrecorded(conn, settings, ctx)
+    if image is None:
+        return None
+    label = _text_label(db, settings, ctx, plan, ti)
+    return commands.write(db, settings, ctx, lambda conn: entries.recent_receipt.card(
+        conn, settings, ctx, plan.user_text, ti.raw, image, label))
+
+
+def _portions_total(ti: TextIntent) -> Decimal:
+    """portion 金額加總（「每人」的 portion 算 金額 × 份數加總）；不管 rest、不管是不是原文寫的。"""
+    total = Decimal(0)
+    for i, (a, keys) in enumerate(ti.portions):
+        w = _portion_weights(ti, i)
+        total += Decimal(a) * (sum(w.get(k, 1) for k in keys) if _per_member(ti, i) else 1)
+    return total
+
+
+def _text_label(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent) -> str | None:
+    """Q5 卡的第二顆按鈕：文字意圖完整、照文字記帳不用再問 →「另記一筆 390」；否則 None（〔不是，另外記〕）。
+    跟 commit 同一套驗證（_expense 的事實檢查、幣別、名單），只是不寫入。"""
+    from .entries.recent_receipt import OTHER
+    if ti.amount is None or ti.needs_clarification or ti.new_people or inline_add.has_codes(ti.raw or {}) \
+            or _currency_error(plan):
+        return None
+    with db.read() as conn:
+        roster = Roster(conn, ctx.group_id)
+    pick = _pick(settings, plan, ti)
+    if pick.foreign or pick.ask:
+        return None
+    try:
+        item = _expense(settings, ctx, plan, ti, roster, pick)
+    except EntryError:                          # 含 NeedsAnswer：還要再問
+        return None
+    return _fit(f"另記一筆 {_short(item.amount_minor, item.currency)}", OTHER)
 
 
 def _pick(settings: Settings, plan: IntentPlan, ti: TextIntent) -> Pick:
@@ -1063,6 +1112,12 @@ def quote_commit(db: Database, settings: Settings, ctx: Ctx, qp: QuoteEditPlan, 
     if not lines:
         return respond(db, settings, ctx, Reply([QUOTE_EDIT_HINT.format(seq=qp.seq)],
                                                 {"intent": "edit", "quote": "llm"}))
+    # 同一筆改兩個以上欄位而其中有分法：run_lines 逐條執行可能只改一半 → 不出確認卡，請他用表單（image-custom-split §5.2）
+    edits = [line.split(" ", 2)[2] for line in lines if line.startswith("改 ")]
+    fields = list(dict.fromkeys(QUOTE_EDIT_FIELD.match(e)[1] for e in edits))
+    if len(edits) >= 2 and "分" in fields:
+        return commands.write(db, settings, ctx, lambda conn: commands.form_only_card(
+            conn, settings, ctx, qp.seq, fields))
     return commands.write(db, settings, ctx, lambda conn: commands.command_card(
         conn, settings, ctx, lines, title=f"✏️ 要這樣改 #{qp.seq} 嗎？"))
 

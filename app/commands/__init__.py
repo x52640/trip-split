@@ -46,7 +46,7 @@ from .views import (  # noqa: F401
 from .expenses import (  # noqa: F401
     EDIT_FORMAT, QUOTE_FORMS, _QAMT, _QCUR, _QSET,
     _QV, _editable, confirm_expense, confirm_seq, delete_ask,
-    delete_expense, delete_seq, edit_expense, quote_form, run_quote,
+    ambiguous_reply, delete_expense, delete_seq, edit_expense, form_only_card, quote_form, quoted_receipt_card, run_quote,
 )
 from .settle_fx import (  # noqa: F401
     MAX_MENTION_LINES, NO_FX_NOTE, SETTLE_DETAIL, SETTLE_ORIG, SETTLE_TWD, _USER_ID, base_currency, choose_rate,

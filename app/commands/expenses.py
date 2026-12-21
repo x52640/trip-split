@@ -14,7 +14,7 @@ from ..db import Database
 from ..group_conf import trip_ref_of
 from ..text_parser import normalize
 
-from .common import _is_admin, _sender_ok, entry_card, write
+from .common import _is_admin, _sender_ok, edit_url, entry_card, write
 from .members import _members
 from .repayment import repay_forbidden
 
@@ -253,6 +253,55 @@ def edit_button_card(conn, settings: Settings, ctx: Ctx, seq: int) -> Reply:
     return entry_card(conn, settings, ctx, Reply([text], {"command": "edit_open", "seq_no": seq}), seq, status)
 
 
+def quoted_receipt_card(conn, settings: Settings, ctx: Ctx, seq: int) -> Reply:
+    """@ 引用已記帳的收據，但沒說要改什麼（空句子、閒聊、模型不能用或名額滿）→ 回這筆的記帳卡（含〔✏️ 修改〕；
+    image-custom-split §5.2）。看卡不需要權限；按〔✏️ 修改〕、長按改帳照現有的改帳權限。
+    回覆記成 edit_open → 送出後記住「訊息 id → #N」，長按這張卡跟長按原本的記帳卡一樣能改。"""
+    exp = ledger.expense_by_seq(conn, ctx.group_id, seq)
+    if exp is None or exp["status"] != "active":            # 讀到這裡之前被刪了：照已刪除的文字
+        return Reply([f"這張圖已記為 #{seq}（已刪除）；如要重記請重新傳圖"], {"error": "image_selection"})
+    state = "待確認" if exp["needs_review"] else "已入帳"
+    how = "長按這則訊息回覆，打「金額 350」「分 阿明 100 我 小王」"
+    if (url := edit_url(settings, ctx.group_id, seq)) is not None:
+        how += "，或按〔✏️ 修改〕" if settings.settle_flex else f"，或開表單 {url}"   # 純文字沒有按鈕：給連結
+    from ..flex import BLUE
+    return entry_card(conn, settings, ctx, Reply([f"這張圖已記為 #{seq}（{state}）\n要改：{how}"],
+                                                 {"command": "edit_open", "seq_no": seq, "quote": "receipt"}),
+                      seq, _review_status(exp, f"📌 這張圖已記為 #{seq}", BLUE))
+
+
+REVIEW_WARN = "⚠ 待確認，未納入結算"     # 同 flex.entry_bubble 沒給標題時的待確認標題（SPEC §8.6）
+
+
+def _review_status(exp, title: str, color: str) -> tuple[str, str]:
+    """自訂標題的記帳卡：待確認的帳標題前面保留「⚠ 待確認，未納入結算」、改橘色（不讓自訂標題蓋掉警告；
+    同 edited_reply 的「已修改（仍待確認）」）。"""
+    return (f"{REVIEW_WARN}｜{title}", "#E8890C") if exp["needs_review"] else (title, color)
+
+
+FORM_FIELD_LABELS = {"分": "分法"}
+
+
+def form_only_card(conn, settings: Settings, ctx: Ctx, seq: int, fields: list[str]) -> Reply:
+    """引用改帳的確認卡要改同一筆兩個以上欄位而其中有分法 → 不出確認卡（run_lines 逐條執行，可能只改一半），
+    請他用〔✏️ 修改〕表單一次改（image-custom-split §5.2）。沒有表單（沒設 LIFF）→ 請他一項一項改。"""
+    names = [FORM_FIELD_LABELS.get(f, f) for f in sorted(fields, key=lambda f: f == "分")]   # 分法放最後
+    what = names[0] if len(names) == 1 else "、".join(names[:-1]) + "和" + names[-1]
+    url = edit_url(settings, ctx.group_id, seq)
+    if url is None:
+        return Reply([f"一次改{what}可能只改到一半，請一項一項改：長按記帳訊息回覆，先打「金額 350」，"
+                       "再打「分 阿明 100 我 小王」"], {"error": "multi_field", "seq_no": seq})
+    where = "按〔✏️ 修改〕" if settings.settle_flex else f"開表單 {url}"
+    exp = ledger.expense_by_seq(conn, ctx.group_id, seq)
+    if exp is None or exp["status"] != "active":            # 模型理解期間被刪了：不給修改按鈕
+        return Reply([f"#{seq} 已刪除，不能修改"], {"error": "deleted", "seq_no": seq})
+    title = f"一次改{what}請用表單"
+    status = _review_status(exp, title, "#2F6FED") if exp is not None else (title, "#2F6FED")
+    return entry_card(conn, settings, ctx, Reply([f"{title}：{where}"],
+                                                 {"command": "edit_open", "seq_no": seq, "quote": "form"}),
+                      seq, status)
+
+
 def _split_args(conn, settings: Settings, ctx: Ctx, exp,
                 value: str) -> tuple[list[int], dict[int, int], dict[int, int]] | str:
     """「分」的值 →（分攤者, 指定金額 {member_id: 份額}, 份數 {member_id: n}）；錯誤回字串（§8.4a）。
@@ -362,15 +411,20 @@ def quote_form(text: str) -> tuple[str, str] | None:
     return None
 
 
+def ambiguous_reply(seqs: list[int]) -> Reply:
+    """引用的訊息（記帳卡、分開記成多筆的收據）對到好幾筆：不猜，請他指定編號。"""
+    nums = "、".join(f"#{s}" for s in seqs)
+    return Reply([f"這則訊息有多筆（{nums}），請指定編號，例：@我 改 #{seqs[0]} 金額 350"],
+                 {"command": "quote", "error": "ambiguous"})
+
+
 def run_quote(db: Database, settings: Settings, ctx: Ctx, seqs: list[int], form: tuple[str, str]) -> Reply:
     """跟「改 #N …／確認 #N／刪 #N」走同一條路、同樣權限。"""
     field, value = form
 
     def go(conn) -> Reply:
         if len(seqs) != 1:
-            nums = "、".join(f"#{s}" for s in seqs)
-            return Reply([f"這則訊息有多筆（{nums}），請指定編號，例：@我 改 #{seqs[0]} 金額 350"],
-                         {"command": "quote", "error": "ambiguous"})
+            return ambiguous_reply(seqs)
         seq = seqs[0]
         if field == "確認":
             reply = confirm_seq(conn, settings, ctx, seq)

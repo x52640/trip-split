@@ -31,7 +31,7 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
     import dataclasses
     import json
     from .. import choices
-    from ..entries import Ask, _Abort, ask_reply, commit_items, items_reply, receipt_ask
+    from ..entries import Ask, _Abort, ask_reply, commit_items, items_reply, receipt_ask, recent_receipt
     try:
         with db.write() as conn:
             ensure_open(conn, ctx, settings)
@@ -81,6 +81,8 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 reply = Reply(["這題已經處理過了"], {"choice": kind, "error": "choice"})
                 close_job(conn, ctx, reply)
                 return reply
+            if kind == recent_receipt.KIND:               # 傳完圖直接打字的卡（Q5）：引用那張圖重跑原句，或照文字意圖記
+                return recent_receipt.press(ctx, row, payload, opt)
             if kind == "multi":
                 return _resolve_multi(conn, settings, ctx, row, payload, opt)
             if kind == receipt_ask.KIND:                  # 收據分攤提問卡：圖還能用才照按鈕的完整帳寫入

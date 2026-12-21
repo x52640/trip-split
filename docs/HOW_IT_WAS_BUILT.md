@@ -45,7 +45,7 @@
 
 ## 真實例子
 
-（三個例子都來自「拍收據記帳不只平分」這個功能的後半段：程式在私人版已完成、還沒上線，上線後才會同步到這個公開版。）
+（三個例子都來自「拍收據記帳不只平分」這個功能的後半段，程式在 `app/entries/recent_receipt.py`、`app/ledger.py` 的 `image_seqs`、測試在 `tests/test_text_after_image.py`、`tests/test_quote_recorded_receipt.py`。）
 
 ### 例子 1：規格討論抓到「重複記帳」
 

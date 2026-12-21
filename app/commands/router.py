@@ -148,12 +148,13 @@ def run(db: Database, settings: Settings, ctx: Ctx, llm: bool = True) -> Reply |
         if m[1] in ("刪", "刪除"):
             return write(db, settings, ctx, lambda conn: delete_expense(conn, settings, ctx, rest))
         return write(db, settings, ctx, lambda conn: edit_expense(conn, settings, ctx, rest))
-    return free_text(db, settings, ctx)
+    return free_text(db, settings, ctx, quote_entry=llm)
 
 
-def free_text(db: Database, settings: Settings, ctx: Ctx):
-    """不是固定指令：記帳規劃／交給 LLM 理解（IntentPlan）。"""
-    outcome = entries.plan(db, settings, ctx)
+def free_text(db: Database, settings: Settings, ctx: Ctx, quote_entry: bool = False):
+    """不是固定指令：記帳規劃／交給 LLM 理解（IntentPlan）。
+    quote_entry：@ 引用已記帳的收據 → entries.QuotedEntry（worker 走引用記帳卡改帳；image-custom-split §5.2）。"""
+    outcome = entries.plan(db, settings, ctx, quote_entry=quote_entry)
     if isinstance(outcome, Reply):
         return respond(db, settings, ctx, outcome)
     return outcome
