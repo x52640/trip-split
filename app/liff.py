@@ -5,6 +5,9 @@
 「📝 記帳：晚餐 1200 TWD｜付：Remus｜分：Remus、阿明｜日期：2026-12-08」
 → 機器人不需 @ 就認得這個格式，照一般文字記帳寫入（身分來自 webhook 簽章）。
 
+不只一人付（MP-04，只有新增）：「付：」每人一段「小美 2000、阿明 1000」（寫法同「分：」，金額＝各付多少、加總＝總額）
+→ 一位付款人記一筆。一人付的訊息不變；修改訊息只收一位付款人。
+
 記帳卡〔✏️ 修改〕：同一個表單多帶 e=編號 → API 回 edit 預填 → 送出「✏️ 修改 #12：…｜分：…（或 不變）｜日期：…」
 → 機器人免 @ 辨識，走打字「改 #N」同一套權限與 ledger.update_expense（commands/liff_form.liff_edit）。
 
@@ -24,6 +27,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import quote
 
 import httpx
 
@@ -38,6 +42,7 @@ SPLIT_WORD = "分帳"                               # @我 分帳 → 填表記�
 LEDGER_WORDS = {"帳本", "網頁帳本"}                 # @我 ＋這些字 → 網頁帳本（M5）卡片
 ALL = "全部"
 TOKEN_TTL_SEC = 30 * 86400
+URI_MAX = 1000                                    # LINE 按鈕連結的長度上限
 DEFAULT_DESCRIPTION = "未填名目"
 MAX_DESCRIPTION = 40                              # 同文字記帳的描述上限
 BAD_TEXT = re.compile(r"[｜：、\r\n]")             # 名字／名目裡不能有的字（會破壞格式）
@@ -71,6 +76,7 @@ class FormEntry:
     splitters: tuple[str, ...] | None   # None＝全部
     date: str                       # YYYY-MM-DD
     description: str = ""
+    payers: tuple[str, ...] = ()    # 不只一人付：每人一段「小美 2000」（split_part）；這時 payer 是空字串
 
 
 @dataclass(frozen=True)
@@ -130,7 +136,10 @@ def is_edit_message(text: str) -> bool:
 
 
 def _body(e: FormEntry, keep_split: bool = False) -> str:
-    names = [e.payer, *(() if keep_split else (e.splitters or ()))]
+    if e.payers and len(e.payers) < 2:
+        raise FormatError("付款人至少要兩位")
+    payers = e.payers or (e.payer,)
+    names = [*payers, *(() if keep_split else (e.splitters or ()))]
     if any(not n or BAD_TEXT.search(n) for n in names):
         raise FormatError("成員名字含有 ｜ ： 、 或換行，不能用表單記帳")
     if not keep_split and e.splitters is not None and not e.splitters:
@@ -140,7 +149,10 @@ def _body(e: FormEntry, keep_split: bool = False) -> str:
         raise FormatError(f"名目不能有 ｜ ： 、，最多 {MAX_DESCRIPTION} 字")
     split = KEEP if keep_split else ALL if e.splitters is None else "、".join(e.splitters)
     head = f"{desc} " if desc else ""
-    return f"{head}{e.amount} {e.currency}｜付：{e.payer}｜分：{split}｜日期：{e.date}"
+    return f"{head}{e.amount} {e.currency}｜付：{'、'.join(payers)}｜分：{split}｜日期：{e.date}"
+
+
+EDIT_ONE_PAYER = "修改一次只能填一位付款人，請重新按〔✏️ 修改〕"
 
 
 def format_message(e: FormEntry) -> str:
@@ -148,6 +160,8 @@ def format_message(e: FormEntry) -> str:
 
 
 def format_edit(e: EditEntry) -> str:
+    if e.entry.payers:
+        raise FormatError(EDIT_ONE_PAYER)
     if e.tr is not None and not re.fullmatch(r"[0-9a-z]{1,16}", e.tr):
         raise FormatError("旅程碼不對，請重新按〔✏️ 修改〕")
     if e.ver is not None and not re.fullmatch(r"[0-9a-f]{10}", e.ver):
@@ -165,7 +179,12 @@ def _entry(m: re.Match, keep_ok: bool = False) -> tuple[FormEntry, bool]:
     desc = (m["desc"] or "").strip()
     if len(desc) > MAX_DESCRIPTION:
         raise FormatError(f"名目最多 {MAX_DESCRIPTION} 字")
-    return FormEntry(m["amount"], m["cur"], m["payer"].strip(), splitters, m["date"], desc), keep
+    payers = tuple(n.strip() for n in m["payer"].split("、"))      # 名字不能有「、」：有＝不只一人付
+    if any(not n for n in payers):
+        raise FormatError("付款人格式不對，請重新填表")
+    if len(payers) == 1:
+        return FormEntry(m["amount"], m["cur"], payers[0], splitters, m["date"], desc), keep
+    return FormEntry(m["amount"], m["cur"], "", splitters, m["date"], desc, payers), keep
 
 
 def parse_message(text: str) -> FormEntry:
@@ -186,6 +205,8 @@ def parse_edit(text: str) -> EditEntry:
     if not m:
         raise FormatError("修改訊息格式不對（請不要手動修改送出的文字），請重新按〔✏️ 修改〕")
     entry, keep = _entry(m, keep_ok=True)
+    if entry.payers:
+        raise FormatError(EDIT_ONE_PAYER)
     return EditEntry(int(m["seq"]), entry, keep, m["tr"], m["ver"])
 
 
@@ -721,6 +742,26 @@ def form_url(settings: Settings, group_id: str) -> str | None:
     if not settings.liff_enabled or not group_ok(settings, group_id):
         return None
     return f"https://liff.line.me/{settings.liff_id}?t={make_token(settings, group_id)}"
+
+
+def prefill_url(settings: Settings, group_id: str, *, amount: str | None, currency: str | None,
+                payers: list[tuple[int, str | None]], splitters: list[int] | None, occurred_on: str,
+                description: str | None) -> str | None:
+    """提問卡〔📝 用網頁填〕（MP-03）：同一個新增表單，多帶已經看懂的部分；網頁只拿來預填（add.js 的 prefill），
+    送出後照一般表單重驗。a 總額、c 幣別、p 誰付多少「編號-金額_編號-金額」（金額可省）、s 誰分「編號-編號」
+    （空名單＝0：一個都不勾，讓他自己選）、on 日期、d 名目。放不下 LINE 上限 → 從那一項起都不帶（重要的排前面；
+    付款人沒帶就不能帶總額，不然網頁會變成開表單的人付全部）。"""
+    url = form_url(settings, group_id)
+    if not url:
+        return None
+    for k, v in (("p", "_".join(f"{mid}-{a}" if a else str(mid) for mid, a in payers)),
+                 ("s", None if splitters is None else "-".join(map(str, splitters)) or "0"),
+                 ("c", currency), ("a", amount), ("on", occurred_on), ("d", clean_description(description))):
+        more = f"&{k}={quote(v, safe='')}" if v else ""
+        if len(url) + len(more) > URI_MAX:
+            break
+        url += more
+    return url
 
 
 def edit_url(settings: Settings, group_id: str, seq: int) -> str | None:

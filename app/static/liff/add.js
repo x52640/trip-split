@@ -6,6 +6,9 @@
  * 分法（image-custom-split §5.1）：平分／份數／指定金額（空著＝平分剩下的）；修改時照 edit.splitForm 預填，
  * 複雜分法預設保留（送「分：不變」）。每人負擔照 ledger.compute_shares 同一套算法（整數最小單位、最大餘數法、
  * 平手付款人先、再照 member_id），tests/test_split_preview.py 用同一份案例比對 JS 與 Python。
+ * 不只一人付（MP-04，只有新增）：「付：」每人一段「小美 2000、阿明 1000」，機器人一位付款人記一筆；
+ * 第一位的金額＝總額扣掉別人付的（整數最小單位相減）。每人負擔＝每一筆各自分完再加總，跟入帳一分不差。
+ * 提問卡〔📝 用網頁填〕的連結多帶 p、s、c、a、on、d → 預填（prefill，MP-03）。
  * 下面到 module.exports 為止都不碰畫面，tests 用 node 直接呼叫。 */
 "use strict";
 
@@ -19,19 +22,22 @@ const MAX_WEIGHT = 20;
 const ZERO_HINT = "目前負擔 0：要分就填金額，不分就取消勾選";
 
 function body(e, keepSplit) {
-  const names = [e.payer].concat(keepSplit ? [] : (e.splitters || []));
+  if (e.payers && e.payers.length < 2) throw new Error("付款人至少要兩位");
+  const payers = e.payers || [e.payer];
+  const names = payers.concat(keepSplit ? [] : (e.splitters || []));
   if (names.some((n) => !n || BAD_TEXT.test(n))) throw new Error("成員名字含有 ｜ ： 、 或換行，不能用表單記帳");
   if (!keepSplit && !(e.splitters && e.splitters.length)) throw new Error("至少要有一位分攤者");
   const desc = (e.description || "").split(/\s+/).filter(Boolean).join(" ");
   if (BAD_TEXT.test(desc) || desc.length > 40) throw new Error("名目不能有 ｜ ： 、，最多 40 字");
   const split = keepSplit ? KEEP : e.splitters.join("、");
   return (desc ? desc + " " : "") + e.amount + " " + e.currency +
-    "｜付：" + e.payer + "｜分：" + split + "｜日期：" + e.date;
+    "｜付：" + payers.join("、") + "｜分：" + split + "｜日期：" + e.date;
 }
 
 function buildMessage(e) { return PREFIX + body(e, false); }
 
 function buildEdit(e) {
+  if (e.payers) throw new Error("修改一次只能填一位付款人，請重新按〔✏️ 修改〕");
   if (e.tr && !/^[0-9a-z]{1,16}$/.test(e.tr)) throw new Error("旅程碼不對，請重新按〔✏️ 修改〕");
   if (e.ver && !/^[0-9a-f]{10}$/.test(e.ver)) throw new Error("版本記號不對，請重新按〔✏️ 修改〕");
   return EDIT_PREFIX + e.seq + "：" + body(e, !!e.keepSplit) + (e.ver ? VERSION_WORD + e.ver : "") +
@@ -278,10 +284,59 @@ function convertComplex(data, f, target) {
   return out;
 }
 
+// ---- 誰付的（MP-04）。pays＝[{id, amount}…]，第一位的金額用算的、不看 amount ----
+
+/* 第 i 位付款人的選單：所有成員（修改時加上這筆原本的付款人），扣掉別行已經選的人。 */
+function payerOptions(data, pays, i) {
+  const all = data.members.map((m) => String(m.id));
+  if (data.edit && !all.includes(String(data.edit.payer.id))) all.push(String(data.edit.payer.id));
+  return all.filter((id) => !pays.some((p, k) => k !== i && String(p.id) === id));
+}
+
+/* 〔＋ 還有別人付〕：多一位還沒選到的人。修改一次只改一筆、或人都選完了 → null（不出按鈕）。 */
+function addPayer(data, pays) {
+  const free = data.edit ? [] : payerOptions(data, pays, -1);
+  return free.length ? pays.concat([{ id: free[0], amount: "" }]) : null;
+}
+
+/* 付多少的寫法：整數不帶小數（2000），有零頭才寫（2000.50）。 */
+function plain(minor) { return fmt(minor, minor % 100 ? 2 : 0); }
+
+/* 不只一人付時各付多少。total＝總額（最小單位；還沒填或填錯＝0）。回傳：
+ * left（第一位付的；算不出來＝null）／reason、quiet（同 preview）／list [[編號, 金額]…]、segments（「付：」每人一段）。 */
+function readPays(data, f, total) {
+  const out = { left: null, reason: null, quiet: false, list: null, segments: null };
+  const read = f.others.map((o) => ({ id: Number(o.id), text: String(o.amount == null ? "" : o.amount).trim() }))
+    .map((o) => Object.assign(o, readMinor(data, o.text, f.currency)));
+  const first = Number(f.payer);
+  if (new Set([first].concat(read.map((o) => o.id))).size !== read.length + 1) { out.reason = "付款人重複"; return out; }
+  const bad = read.find((o) => o.error && o.error !== "empty");
+  if (bad) {
+    const name = nameOf(data, bad.id);
+    out.reason = {
+      format: `${name} 付的金額格式不對（最多兩位小數，不要逗號）`,
+      zero: `${name} 付的金額要大於 0`,
+      decimals: `${name} 付的金額有小數，${(data.currencyNames || {})[f.currency] || f.currency}沒有小數`,
+      large: `${name} 付的金額超過上限`,
+    }[bad.error];
+    return out;
+  }
+  if (!total) return out;
+  out.left = total - sum(read.map((o) => o.minor || 0));
+  if (read.some((o) => o.error)) { out.reason = "先填每個人付多少"; out.quiet = true; return out; }
+  if (out.left < 0) { out.reason = `付的錢超過總額 ${plain(total)}`; return out; }
+  if (out.left === 0) { out.reason = `${nameOf(data, first)} 沒有付錢，請換人或改金額`; return out; }
+  out.list = [[first, out.left]].concat(read.map((o) => [o.id, o.minor]));
+  out.segments = [splitPart(nameOf(data, first), plain(out.left), null)]
+    .concat(read.map((o) => splitPart(nameOf(data, o.id), o.text, null)));
+  return out;
+}
+
 /* 表單上的值 → 即時核對。f＝{amount, currency, payer, mode, picked（勾的編號，照畫面順序）, weights, amounts}；
- * 沒給 mode／weights／amounts 就照 initialForm。回傳：
+ * 沒給 mode／weights／amounts 就照 initialForm。others＝第一位以外的付款人 [{id, amount}…]（沒有＝一人付）。回傳：
  *   ok／reason（不能送出的原因）／quiet（金額還空著：原因不出紅字）／summary、summaryErr（上方那一行）／rows {編號: {minor, rest, parts}}／
- *   shares [[編號, 金額]…]／ids、split（要送的分法）／segments（「分：」每人一段）／keep（複雜分法保留）。 */
+ *   shares [[編號, 金額]…]／ids、split（要送的分法）／segments（「分：」每人一段）／keep（複雜分法保留）／
+ *   pay（不只一人付時的 readPays；一人付＝null）。 */
 function preview(data, f) {
   const ed = data.edit;
   const init = initialForm(data);
@@ -293,7 +348,7 @@ function preview(data, f) {
   const unit = unitOf(data, code);
   const money = (v) => fmt(v, dec);
   const curName = (data.currencyNames || {})[code] || code;
-  const out = { ok: false, reason: null, summary: "", summaryErr: false, rows: {}, shares: null,
+  const out = { ok: false, reason: null, summary: "", summaryErr: false, rows: {}, shares: null, pay: null,
     ids: [], split: null, segments: null, keep: mode === "complex" };
   const fail = (reason, summary, err) => {
     out.reason = reason;
@@ -302,6 +357,7 @@ function preview(data, f) {
   };
   const payer = Number(f.payer);
   const total = readMinor(data, f.amount, code);
+  if (f.others && f.others.length) out.pay = readPays(data, f, total.minor || 0);
   const totalWhy = {
     empty: "先填金額", format: "金額要大於 0，最多兩位小數（不要逗號）", zero: "金額要大於 0",
     decimals: `${curName}沒有小數，金額請填整數`, large: `金額超過上限（${code} 每筆最多 ${money(rule(data, code).maxMinor || 0)}）`,
@@ -372,15 +428,18 @@ function preview(data, f) {
 
   // 撞名（ISS-0011）：組出的一段剛好是另一位成員的完整名字 → 伺服器會整段當成那個人
   const scope = ed && ed.nameIds ? Object.keys(ed.nameIds) : data.members.map((x) => x.name);   // 伺服器用原名精確比對
-  for (let i = 0; i < ids.length; i++) {
-    if (segs[i] !== nameOf(data, ids[i]) && scope.includes(segs[i].trim())) {     // 伺服器去掉前後空白再比
-      out.collision = `${segs[i]} 跟另一位成員的名字一樣，請先幫那位設暱稱`;
+  const paySegs = (out.pay && out.pay.segments) || [];
+  const said = ids.map((m, i) => [m, segs[i]]).concat(paySegs.map((s, i) => [out.pay.list[i][0], s]));
+  for (const [m, seg] of said) {
+    if (seg !== nameOf(data, m) && scope.includes(seg.trim())) {     // 伺服器去掉前後空白再比
+      out.collision = `${seg} 跟另一位成員的名字一樣，請先幫那位設暱稱`;
       break;
     }
   }
 
   if (total.error) { out.quiet = total.error === "empty"; return fail(totalWhy[total.error], total.error === "empty" ? "填了金額就會算出每人負擔" : null, false); }
   const T = total.minor;
+  if (out.pay && mode === "amounts") return fail("不只一人付的時候只能平分或照份數分", null);
 
   if (mode === "amounts") {
     const S = sum(Object.values(fixed));
@@ -398,9 +457,13 @@ function preview(data, f) {
     }
   }
 
+  // 不只一人付：一位付款人記一筆，各自分完再加總（零頭跟著各自的付款人走）。金額還沒填好 → 先照總額分給他看
+  const bills = (out.pay && out.pay.list) || [[payer, T]];
   let d;
-  try { d = computeDetail(T, ids, payer, out.split, unit, money); }
-  catch (e) { return fail(e.message, null); }
+  try {
+    const each = bills.map(([who, v]) => new Map(computeDetail(v, ids, who, out.split, unit, money).shares));
+    d = { shares: payerFirst(ids, payer).map((m) => [m, sum(each.map((s) => s.get(m)))]) };
+  } catch (e) { return fail(e.message, null); }
   out.shares = d.shares;
   d.shares.forEach(([m, v]) => { out.rows[m] = { minor: v, rest: mode === "amounts" && !fixed[m], parts: null }; });
   const vals = d.shares.map(([, v]) => v);
@@ -409,13 +472,14 @@ function preview(data, f) {
     out.summary = `${ids.length} 人平分，每人 ${money(lo)}` + (hi !== lo ? `～${money(hi)}` : "");
   } else if (mode === "weights") {
     const W = sum(ids.map((m) => restW[m] || 1));
-    const units = T / unit;
-    out.summary = `共 ${W} 份，每份` + (units % W ? "約 " : " ") + money(Math.floor(units / W) * unit);
+    const even = bills.every(([, v]) => (v / unit) % W === 0);
+    out.summary = `共 ${W} 份，每份` + (even ? " " : "約 ") + money(Math.floor(T / unit / W) * unit);
   } else {
     const S = sum(Object.values(fixed));
     out.summary = rest.length ? `已指定 ${money(S)}／總額 ${money(T)}，剩下 ${money(T - S)} 由 ${rest.length} 人平分`
       : `已指定 ${money(S)}／總額 ${money(T)}，剛好分完`;
   }
+  if (out.pay && out.pay.reason) { out.quiet = out.pay.quiet; return fail(out.pay.reason, null); }
   out.ok = true;
   return out;
 }
@@ -430,7 +494,7 @@ function complexText(data, f) {
 }
 
 /* 表單上的值 → 要送出的固定格式訊息。f＝{amount, description, currency, payer（成員編號）, picked（勾的成員編號）,
- * date, mode?, weights?, amounts?}。填得不對就丟 Error（訊息直接顯示）。
+ * date, mode?, weights?, amounts?, others?}。填得不對就丟 Error（訊息直接顯示）。
  * 修改：分法跟這筆現在的一樣（人、金額、份數、rest 都比；複雜分法沒轉換）→ 送「分：不變」；一律帶版本記號。 */
 function compose(data, f) {
   const ed = data.edit;
@@ -451,15 +515,39 @@ function compose(data, f) {
   if (!keep && p.collision) throw new Error(p.collision);     // 撞名只看真的要送出的新分法（ISS-0011）
   const entry = {
     description: f.description, amount, currency: f.currency,
-    payer: nameOf(data, f.payer), splitters: keep ? null : p.segments, date: f.date,
+    payer: nameOf(data, f.payer), payers: p.pay ? p.pay.segments : null, splitters: keep ? null : p.segments, date: f.date,
   };
   return ed ? buildEdit(Object.assign(entry, { seq: ed.seq, keepSplit: keep, tr: ed.tr || null, ver: ed.ver || null }))
     : buildMessage(entry);
 }
 
+/* 提問卡〔📝 用網頁填〕帶來的內容（MP-03；liff.prefill_url）→ 表單一開始的樣子。只有新增能用，只是預填、不會送出。
+ * q＝{p, s, c, a, on, d}（網址參數，沒有＝null）。任何一項不合法就不帶，而且留下「一定要自己填」的空格，不能變成別的意思：
+ *   付款人不合法（例：名單變了）→ 總額也不帶；各人付的加起來不等於總額 → 只帶人，每個人付多少空著（不然第一位會被
+ *   算成總額減別人，看起來很正常卻是錯的）；誰分不合法 → 一個都不勾。 */
+function prefill(data, q) {
+  const out = { pays: null, picked: null, currency: null, amount: null, date: null, description: null };
+  const ids = data.members.map((m) => String(m.id));
+  const fits = (xs) => xs.every((id) => ids.includes(id)) && new Set(xs).size === xs.length;
+  if (data.edit) return out;
+  if (q.s) { const s = q.s.split("-"); out.picked = fits(s) ? s : []; }
+  if (q.c && data.currencies.includes(q.c)) out.currency = q.c;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(q.on || "") && !Number.isNaN(Date.parse(q.on))) out.date = q.on;
+  const desc = (q.d || "").split(/\s+/).filter(Boolean).join(" ");
+  if (desc && desc.length <= data.maxDescription && !BAD_TEXT.test(desc)) out.description = desc;
+  const people = (q.p || "").split("_").map((x) => { const [id, amount] = x.split("-"); return { id, amount: amount || "" }; });
+  if (people.length < 2 || !fits(people.map((p) => p.id))) return out;
+  const paid = people.map((p) => readMinor(data, p.amount, out.currency).minor);
+  const total = out.currency ? readMinor(data, q.a, out.currency).minor : null;
+  if (total) out.amount = q.a;
+  const same = total && sum(paid) === total;             // 有一位沒寫或不合法 → 加起來是 NaN，也算不等於
+  out.pays = people.map((p, i) => ({ id: p.id, amount: same && i ? p.amount : "" }));
+  return out;
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { buildMessage, buildEdit, splitPart, initialPicked, quickPicks, compose, preview, initialForm,
-    convertComplex, computeShares, splitWeighted, splitKey, flatSplit, complexText, readMinor, fmt };
+  module.exports = { prefill, buildMessage, buildEdit, splitPart, initialPicked, quickPicks, compose, preview, initialForm,
+    convertComplex, computeShares, splitWeighted, splitKey, flatSplit, complexText, readMinor, fmt, payerOptions, addPayer };
 }
 
 if (typeof document !== "undefined") (function () {
@@ -467,6 +555,7 @@ if (typeof document !== "undefined") (function () {
   let data = null;
   let quick = null;
   let st = null;              // 分法狀態：{mode, picked:Set, weights, amounts, zero:Set}
+  let pays = [];              // 誰付的：[{id, amount}…]，平常只有一位
   let order = [];             // 名單順序（編號字串）：打開時勾的人在前，之後不再變
   let sending = false;        // 送出中：refresh 不重新啟用送出鈕（避免送兩次）
 
@@ -500,7 +589,7 @@ if (typeof document !== "undefined") (function () {
   function fields() {
     return {
       amount: $("amount").value, description: $("desc").value, currency: $("currency").value,
-      payer: $("payer").value, date: $("date").value, mode: st.mode,
+      payer: pays[0].id, others: pays.slice(1), date: $("date").value, mode: st.mode,
       picked: order.filter((id) => st.picked.has(id)), weights: st.weights, amounts: st.amounts,
     };
   }
@@ -513,6 +602,43 @@ if (typeof document !== "undefined") (function () {
       amounts: Object.assign({}, s.amounts), zero: new Set(s.zero || []) };
   }
 
+  /* 誰付的：一位＝一個選單；不只一位＝每人一行，第一位的金額是算出來的、其他人填金額＋×。 */
+  function buildPays() {
+    const box = $("pays");
+    box.textContent = "";
+    const multi = pays.length > 1;
+    pays.forEach((p, i) => {
+      const row = el("div", multi ? "pay" : "pay one");
+      const sel = document.createElement("select");
+      sel.id = i ? "payer" + i : "payer";
+      if (i) sel.setAttribute("aria-label", "還有誰付");
+      payerOptions(data, pays, i).forEach((id) => {
+        // 代加入的人：名字旁多一行說明（「阿明負責」）；選單的值是成員編號，送出時換回原本的名字
+        const m = data.members.find((x) => String(x.id) === id);
+        sel.append(option(id, m && m.note ? `${m.name}（${m.note}）` : nameOf(data, id)));
+      });
+      sel.value = p.id;
+      sel.addEventListener("change", () => { p.id = sel.value; if (multi) buildPays(); refresh(); });   // 一人付不重畫：選單可能還開著
+      row.append(sel);
+      if (i) {
+        const inp = document.createElement("input");
+        inp.type = "text"; inp.inputMode = "decimal"; inp.autocomplete = "off"; inp.placeholder = "付多少";
+        inp.setAttribute("aria-label", `${nameOf(data, p.id)} 付多少`);
+        inp.value = p.amount;
+        inp.addEventListener("input", () => { p.amount = inp.value; refresh(); });
+        const x = el("button", "x", "×");
+        x.type = "button";
+        x.setAttribute("aria-label", `移除 ${nameOf(data, p.id)}`);
+        x.addEventListener("click", () => { pays.splice(i, 1); buildPays(); buildRows(); });
+        row.append(inp, x);
+      } else if (multi) {
+        row.append(el("span", "auto"), el("span"));
+      }
+      box.append(row);
+    });
+    $("addPay").hidden = !addPayer(data, pays);
+  }
+
   /* 名單整個重畫（換分法、勾選、轉換時）；打字時只更新數字（refresh），不重畫，免得輸入框失去焦點。 */
   function buildRows() {
     const box = $("members");
@@ -522,7 +648,12 @@ if (typeof document !== "undefined") (function () {
     $("modeSeg").hidden = complex;
     $("complexBox").hidden = !complex;
     $("convert").hidden = !complex;
-    document.querySelectorAll("#modeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === st.mode));
+    const multi = pays.length > 1;                // 不只一人付：只有平分、份數
+    $("modeSeg").classList.toggle("two", multi);
+    document.querySelectorAll("#modeSeg button").forEach((b) => {
+      b.classList.toggle("on", b.dataset.mode === st.mode);
+      b.hidden = multi && b.dataset.mode === "amounts";
+    });
     const ids = complex ? data.edit.splitters.map(String) : order;
     ids.forEach((id, i) => {
       const row = el("div", "prow");
@@ -632,6 +763,13 @@ if (typeof document !== "undefined") (function () {
       w.textContent = zero ? ZERO_HINT : "";
       w.hidden = !zero;
     });
+    const auto = document.querySelector("#pays .auto");
+    if (auto) {
+      const left = p.pay ? p.pay.left : null;
+      auto.textContent = left > 0 ? plain(left) : "—";
+      auto.classList.toggle("bad", left !== null && left <= 0);
+    }
+    if (!data.edit && !sending) $("submit").textContent = pays.length > 1 ? `送出（記成 ${pays.length} 筆）` : "送出";
     let why = p.ok ? "" : p.reason;
     if (p.ok) { try { compose(data, f); } catch (e) { why = e.message; } }
     $("why").textContent = why;
@@ -647,11 +785,7 @@ if (typeof document !== "undefined") (function () {
     const ed = data.edit;
     quick = quickPicks(data);
     if (quick.usual) { $("pickUsual").textContent = quick.usualLabel; $("pickUsual").hidden = false; }
-    data.members.forEach((m) => {
-      // 代加入的人：名字旁多一行說明（「阿明負責」）；選單的值是成員編號，送出時換回原本的名字
-      $("payer").append(option(String(m.id), m.note ? `${m.name}（${m.note}）` : m.name));
-    });
-    $("payer").value = String(data.me);
+    pays = [{ id: String(ed ? ed.payer.id : data.me), amount: "" }];
     $("date").value = data.today;
     $("desc").maxLength = data.maxDescription;
     if (ed) {                                   // 修改模式：照這筆帳預填
@@ -664,17 +798,22 @@ if (typeof document !== "undefined") (function () {
       $("currency").value = ed.currency;
       $("desc").value = ed.description;
       if (ed.merchant) { $("merchant").textContent = `店家：${ed.merchant}`; $("merchant").hidden = false; }
-      if (!data.members.some((m) => m.id === ed.payer.id)) $("payer").append(option(String(ed.payer.id), ed.payer.name));
-      $("payer").value = String(ed.payer.id);
       $("date").value = ed.date;
       $("complexText").textContent = ed.splitText || "";
     }
-    setState(initialForm(data));
+    const init = initialForm(data);
+    const pre = prefill(data, { p: param("p"), s: param("s"), c: param("c"), a: param("a"), on: param("on"), d: param("d") });
+    if (pre.pays) pays = pre.pays;
+    if (pre.picked) init.picked = pre.picked;
+    [["currency", pre.currency], ["amount", pre.amount], ["date", pre.date], ["desc", pre.description]]
+      .forEach(([id, v]) => { if (v) $(id).value = v; });
+    setState(init);
     // 名單順序：打開時勾的人在前（照成員順序，修改時停用的原分攤者接在後面），其他人在後
     const all = data.members.map((m) => String(m.id)).concat(
       ed ? (ed.inactive || []).map((x) => String(x.id)).filter((id) => ed.splitters.map(String).includes(id)) : []);
     const uniq = Array.from(new Set(all));
     order = uniq.filter((id) => st.picked.has(id)).concat(uniq.filter((id) => !st.picked.has(id)));
+    buildPays();
     buildRows();
     $("status").hidden = true;
     $("form").hidden = false;
@@ -719,6 +858,13 @@ if (typeof document !== "undefined") (function () {
     st.picked = new Set(quick.usual);
     buildRows();
   });
+  $("addPay").addEventListener("click", () => {
+    pays = addPayer(data, pays) || pays;
+    if (st.mode === "amounts") st.mode = "equal";
+    buildPays();
+    buildRows();
+    $("pays").lastChild.querySelector("input").focus();
+  });
   document.querySelectorAll("#modeSeg button").forEach((b) => b.addEventListener("click", () => {
     st.mode = b.dataset.mode;
     buildRows();
@@ -728,12 +874,12 @@ if (typeof document !== "undefined") (function () {
     setState(next);
     buildRows();
   }));
-  ["amount", "payer", "date", "desc"].forEach((id) => $(id).addEventListener("input", refresh));
-  $("payer").addEventListener("change", refresh);
+  ["amount", "date", "desc"].forEach((id) => $(id).addEventListener("input", refresh));
   $("currency").addEventListener("change", () => {
     // 改幣別：數字原樣保留、不換算；有填數字才提醒
     const cur = $("currency").value;
-    const typed = $("amount").value.trim() || Object.values(st.amounts).some((v) => String(v || "").trim());
+    const typed = $("amount").value.trim() || Object.values(st.amounts).concat(pays.map((p) => p.amount))
+      .some((v) => String(v || "").trim());
     $("curWarn").textContent = typed ? `已改用 ${cur}，金額沒有換算` : "";     // 有填數字：每次切換都提醒（切回原幣別也是）
     $("curWarn").hidden = !$("curWarn").textContent;
     refresh();

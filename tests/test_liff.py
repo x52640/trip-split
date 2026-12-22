@@ -274,7 +274,8 @@ def test_api_rejections(bot, client, settings, verifier):
     bot.setup_roster()
     r = api(client, settings, "tok-stranger")
     assert r.status_code == 403 and "我是" in r.json()["error"]
-    r = api(client, settings, token=liff.make_token(settings, GROUP)[:-2] + "xx")
+    good = liff.make_token(settings, GROUP)
+    r = api(client, settings, token=good[:-10] + ("A" if good[-10] != "A" else "B") + good[-9:])   # 換一個字：一定跟原本不同
     assert r.status_code == 403 and "連結" in r.json()["error"]
     expired = liff.make_token(settings, GROUP, now=0)
     assert api(client, settings, token=expired).status_code == 403

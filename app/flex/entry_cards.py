@@ -189,8 +189,9 @@ def details_message(rows: list[dict], heading: str, page: int, totals: str, summ
 # ---- 待選擇的問題（按鈕回答；只放 cmd=choice&id=…&opt=…）----
 
 def choice_message(title: str, read: list[str], question: str, options: list[tuple[str, str]],
-                   token: str, note: str | None = None) -> dict | None:
-    """options：[(opt, 按鈕文字)]；opt＝cancel（或排隊時的 skip）的按鈕放最後、灰色。"""
+                   token: str, note: str | None = None, web: tuple[str, str] | None = None) -> dict | None:
+    """options：[(opt, 按鈕文字)]；opt＝cancel（或排隊時的 skip）的按鈕放最後、灰色。
+    web：（按鈕文字, 網址）→ 多一顆開網頁的連結鈕，排在取消前面。"""
     body = _text_lines(read)
     body.append(_sep())
     body.append(_t(question, "sm", weight="bold", wrap=True, margin="md"))
@@ -198,6 +199,8 @@ def choice_message(title: str, read: list[str], question: str, options: list[tup
         body.append(_t(note, "xxs", color=GREY, wrap=True, margin="sm"))
     btns = [pb_button(label, f"cmd=choice&id={token}&opt={opt}", f"（{label}）",
                       "secondary" if opt in ("cancel", "skip") else "primary") for opt, label in options]
+    if web:
+        btns.insert(len(btns) - sum(opt in ("cancel", "skip") for opt, _ in options), uri_button(*web))
     bubble = {"type": "bubble", "size": "mega",
               "header": {"type": "box", "layout": "vertical", "contents": [
                   _t(title, "md", weight="bold", color=ORANGE, wrap=True)]},

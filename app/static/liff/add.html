@@ -61,6 +61,16 @@
   #status { text-align: center; color: var(--grey); padding: 48px 16px; white-space: pre-line; }
   #fallback textarea { font-size: 14px; min-height: 96px; resize: none; }
   #fallback .copy { background: var(--green); color: #fff; margin-top: 8px; width: 100%; }
+  /* 誰付的（MP-04）：不只一人付時一人一行＝選人｜付多少｜移除；第一位的金額是算出來的 */
+  .pay { display: grid; grid-template-columns: minmax(0, 1fr) 112px 36px; gap: 8px; align-items: center; margin-top: 8px; }
+  .pay:first-child { margin-top: 0; }
+  .pay.one { grid-template-columns: 1fr; }
+  .pay input { text-align: right; font-variant-numeric: tabular-nums; }
+  .pay .auto { text-align: right; padding: 10px 12px; font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+  .pay .auto.bad { color: var(--red); }
+  .pay .x { background: none; color: #6b6b6b; padding: 0; height: 44px; font-size: 20px; }
+  .addpay { display: block; margin: 8px 0 -4px -6px; min-height: 40px; }
+  .seg.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -85,7 +95,8 @@
     </div>
     <div class="card">
       <label class="field" for="payer">誰付的</label>
-      <select id="payer"></select>
+      <div id="pays"></div>
+      <button type="button" class="link addpay" id="addPay" hidden>＋ 還有別人付</button>
     </div>
     <div class="card" id="splitCard">
       <div class="head">
