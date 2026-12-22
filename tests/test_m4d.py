@@ -237,7 +237,7 @@ def test_summary_readonly_for_members_and_editable_for_admin(bot, tap):
     assert not bot.line.replies[-1]["messages"][-1].get("quickReply")
     bot.send("設定", user=ADMIN)
     data = [a["data"] for a in quick(bot.line)]
-    assert "cmd=setup&step=coadmin" in data and "cmd=setup&step=disable" in data
+    assert "cmd=setup&step=coadmin" in data and "cmd=setup&step=stop" in data and "cmd=setup&step=disable" not in data
     assert "只有管理員或共同管理員" in tap("cmd=setup&step=members&v=4", user="Uuser1", group=GROUP)
 
 

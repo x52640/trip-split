@@ -10,6 +10,7 @@ webhook → 事件佇列 → worker → 記帳／結算／設定指令 → reply
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -107,6 +108,8 @@ def run(data_dir: Path, log=print) -> dict:
         say("燒肉 26400 全部分", "Uremy", 23, 20)
         say(f"匯率 JPY {RATE}", ADMIN, 24, 10)
         out["settle"] = say("結算", ADMIN, 24, 10, 5)
+        worker = app.state.worker                             # 有設定網頁（LIFF）時的設定卡：設定都在網頁裡改
+        worker.settings = dataclasses.replace(worker._settings, liff_id="2001234567-AbCdEfGh")
         out["setup"] = say("設定", ADMIN, 24, 11)
 
     # 第一次設定精靈的 ① 選國家（群組剛啟用、還沒選國家時 bot 送的卡；同 flex_preview --setup country）

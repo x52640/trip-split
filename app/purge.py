@@ -6,6 +6,7 @@
 - 預告卡（§5.3）：worker 推播用（notice_message）；標題、會刪什麼、bot 會退群、備份 X 天後完全清除、按鈕。
 - 按鈕 cmd=purge&step=…&tr=<旅程記號>[&at=發卡時間]（§5.4）：未啟用群組也收（main.setup_event）。
   延後 14 天＝管理員本人＋共同管理員；現在就刪、結束這趟＝只有管理員本人（同 setup.OWNER_STEPS）。
+  〔停用或刪除〕卡（stop_view，settings-cleanup §4）用 cmd=setup&step=stop 開，裡面是這裡的按鈕＋停用記帳。
   旅程記號不符 → 舊按鈕提示、什麼都不改；兩顆「確定」10 分鐘內有效。
 - 現在就刪（§5.5 手動）：只寫 delete_requested_at＋回覆；真正刪除由 worker 下一輪做（core.run_retention）。
 - 結束這趟（§5.7）：只限啟用中群組；資料部分在 deletion.end_trip（跟整群刪除共用刪表清單與刪檔）。
@@ -33,6 +34,8 @@ EXTEND_DAYS = 14
 REMIND_BEFORE_DAYS = 21            # 沒填回程日：實際刪除日前幾天開始附提醒（同回程日＋21 的長度）
 
 REPORT_LABEL = "⬇️ 下載報告"
+REPORT_FIRST_LABEL = "⬇️ 先下載報告"            # 結束這趟的確認卡
+END_WARN = "⚠ 這趟的帳會全部消失，不能復原。"
 EXTEND_LABEL = "⏳ 延後 14 天"
 NOW_LABEL = "🗑 現在就刪"
 END_LABEL = "🏁 結束這趟、開新旅程"
@@ -134,9 +137,9 @@ def pb(label: str, step: str, tr: str | None, at: int | None = None, display: st
     return flex.postback_action(label, data(step, tr, at), display or f"（{label}）")
 
 
-def report_action(settings: Settings, group_id: str) -> dict | None:
+def report_action(settings: Settings, group_id: str, label: str = REPORT_LABEL) -> dict | None:
     url = liff.report_url(settings, group_id)
-    return {"type": "uri", "label": REPORT_LABEL, "uri": url} if url else None
+    return {"type": "uri", "label": label, "uri": url} if url else None
 
 
 def parse(event: dict) -> tuple[str, dict] | None:
@@ -157,16 +160,41 @@ def parse(event: dict) -> tuple[str, dict] | None:
 
 
 def purge_buttons(settings: Settings, conf: GroupConf, can_extend: bool, owner: bool) -> list[dict]:
-    """預告卡／設定摘要卡的一組：〔⏳ 延後 14 天〕（on 且還沒延後過）〔🗑 現在就刪〕〔🏁 結束這趟〕（啟用中）。"""
+    """設定摘要卡最後幾顆（settings-cleanup §3）。啟用中：管理員本人＝〔🏁 結束這趟〕〔停用或刪除〕（延後收在裡面）；
+    共同管理員開不了那張，所以直接給〔⏳ 延後 14 天〕（可以延後時）。
+    沒啟用：〔停用或刪除〕按了沒用，照舊直接給延後、現在就刪；從沒啟用過 → 沒有。"""
+    from . import setup
     tr = conf.trip_ref
-    out = []
-    if can_extend and deletion_on(settings) and not conf.delete_extended:
-        out.append(pb(EXTEND_LABEL, "extend", tr))
-    if owner:
-        out.append(pb(NOW_LABEL, "now", tr))
-        if conf.enabled:
-            out.append(pb(END_LABEL, "end", tr))
-    return out
+    if owner and conf.enabled:
+        return [pb(END_LABEL, "end", tr), setup.pb(setup.STOP_LABEL, "stop")]
+    if not conf.enabled and not conf.enabled_at:
+        return []
+    out = [pb(EXTEND_LABEL, "extend", tr)] if can_extend and extendable(settings, conf) else []
+    return out + ([pb(NOW_LABEL, "now", tr)] if owner else [])
+
+
+def extendable(settings: Settings, conf: GroupConf) -> bool:
+    """現在按〔延後 14 天〕會成功：會自動刪除（on、啟用過）而且這趟還沒延後過。"""
+    return deletion_on(settings) and conf.enabled_at is not None and not conf.delete_extended
+
+
+def extended_day(conf: GroupConf, today: date) -> date:
+    """按下〔延後 14 天〕之後的刪除日（卡片上寫的、真的寫進去的都用這個）。"""
+    return shown_delete_on(conf, today) + timedelta(days=EXTEND_DAYS)
+
+
+def stop_view(settings: Settings, conf: GroupConf, now: datetime | None = None) -> tuple:
+    """〔停用或刪除〕卡（settings-cleanup §4）：延後（不能延後時整段不出現）、停用、現在就刪，各一句說明＋一顆按鈕。"""
+    from . import setup
+    today, tr = today_of(conf, now), conf.trip_ref
+    sections = []
+    if extendable(settings, conf):
+        sections.append(("⏳ 晚一點再刪", f"刪除日從 {md(shown_delete_on(conf, today))} 延到 {md(extended_day(conf, today))}，"
+                         "每趟只能延一次。", pb("延後 14 天", "extend", tr)))
+    sections += [("⏸ 先不記帳", f"{keep_phrase(settings, conf, now)}，之後可以再啟用。", setup.pb("停用記帳", "disable")),
+                 ("🗑 以後都不用了", "刪掉整個帳本和成員名單，我也會退出群組。", pb("現在就刪", "now", tr))]
+    return (setup.STOP_LABEL, [f"{head}：{text}" for head, text, _ in sections], [a for *_, a in sections],
+            {"sections": sections})
 
 
 # ---- 預告卡（§5.3）----
@@ -254,7 +282,7 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict, out: Out
             return _err(NO_SCHEDULE, step, "off")
         if conf.delete_extended:
             return _err(f"已經延後過一次了（{md(shown_delete_on(conf, today))} 刪除）", step, "already")
-        day = shown_delete_on(conf, today) + timedelta(days=EXTEND_DAYS)
+        day = extended_day(conf, today)
         group_conf.update(conn, ctx.group_id, delete_announced_on=day.isoformat(), delete_extended=1)
         return Reply([f"⏳ 好，改成 {md(day)} 刪除（只能延後這一次）"],
                      {"command": "purge", "step": "extend", "day": day.isoformat()})
@@ -322,18 +350,21 @@ FAMILY_LINE = "幫忙加入的家人朋友，新旅程按一下就能加回。" 
 
 def end_card(settings: Settings, conf: GroupConf, at: int, n: int, m: int, unsettled: bool,
              family: bool = False) -> tuple:
-    """family：這趟有幫忙加入的家人朋友（kind='virtual' 且已加入）→ 多一句新旅程怎麼加回。"""
-    gid, tr = conf.group_id, conf.trip_ref
-    lines = [f"會清掉這趟 {n} 筆帳、{m} 張收據與修改紀錄；清掉之後就不能再下載這趟的報告。"]
+    """確認卡（settings-cleanup §5）。沒有報告連結（沒設定網頁帳本）→ 不提下載，確定鈕也不變成綠色主鈕。
+    family：這趟有幫忙加入的家人朋友（kind='virtual' 且已加入）→ 多一句新旅程怎麼加回。"""
+    tr = conf.trip_ref
+    report = report_action(settings, conf.group_id, REPORT_FIRST_LABEL)
+    lines = [f"會清掉 {n} 筆帳、{m} 張收據和修改紀錄。"]
     if unsettled:
-        lines.append("⚠ 還有人沒結清（結算還有轉帳）；確定結束也可以，但之後就查不到了。")
-    lines.append("成員名單保留暱稱和別名；新旅程每個人再按一下加入就好。")
+        lines.append("還有人沒結清，結束後就查不到誰欠誰了。")
+    lines.append("我會留在群組，大家的暱稱也會留著；新旅程每個人再按一下加入就好。")
     if family:
         lines.append(FAMILY_LINE)
-    lines += ["我會留在群組，接著設定新旅程。", "・〔確定結束這趟〕10 分鐘內有效"]
-    actions = [a for a in (report_action(settings, gid),) if a]
-    actions += [pb("🏁 確定結束這趟", "end_yes", tr, at), pb("取消", "cancel", tr)]
-    return ("🏁 結束這趟、開新旅程？", lines, actions, {"per_row": 1, "primary": 0, "accent": flex.RED})
+    actions = [report] if report else []
+    actions += [pb("🏁 已下載，確定結束這趟" if report else "🏁 確定結束這趟", "end_yes", tr, at), pb("取消", "cancel", tr)]
+    return ("🏁 結束這趟、開新旅程？", lines, actions,
+            {"per_row": 1, "primary": 1 if report else 0, "warn": END_WARN + ("請先下載報告！" if report else ""),
+             "note": "確定鈕 10 分鐘內有效", "note_last": True})
 
 
 def disabled_actions(settings: Settings, conf: GroupConf) -> list[dict]:

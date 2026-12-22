@@ -31,11 +31,11 @@
           none＝沒有任何匯率 → 原幣分開＋「台幣結算需要匯率」提示
     .venv/bin/python scripts/flex_preview.py --settle-mentions   # 結算整則回覆（flex＋textV2 @＋quick reply）
         → stdout 印 messages 陣列，可直接丟 LINE validate API（userId 是假的，validate 只檢查格式）
-    .venv/bin/python scripts/flex_preview.py --setup enable|leave|country|dates|end|members|summary|summary_readonly|coadmin|disable
-        → M4d 群組設定：啟用卡／退出確認／國家／出發日（datetimepicker）／回程日／人數／設定摘要（管理員、唯讀）／共同管理員／停用確認
-    .venv/bin/python scripts/flex_preview.py --setup enable_web|resume_web|setup_done_web|summary_web|updated_web|setup_error
+    .venv/bin/python scripts/flex_preview.py --setup enable|leave|country|dates|end|members|summary|summary_coadmin|summary_readonly|coadmin|disable
+        → M4d 群組設定：啟用卡／退出確認／國家／出發日（datetimepicker）／回程日／人數／設定摘要（管理員、共同管理員、唯讀）／共同管理員／停用確認
+    .venv/bin/python scripts/flex_preview.py --setup enable_web|resume_web|setup_done_web|summary_web|summary_web_coadmin|updated_web|setup_error
         → 有設定網頁（LIFF，2026-12-16）：啟用後〔⚙️ 開始設定〕／中途接回／第一次設定完（摘要＋加入進度）／
-          摘要卡一顆〔⚙️ 修改設定〕／改完的摘要／送出錯誤
+          摘要卡（管理員、共同管理員）／改完的摘要／送出錯誤
     .venv/bin/python scripts/flex_preview.py --members welcome|welcome_many|welcome_fail|add|add_button|register|roster_more|roster_less|gate
         → 新朋友入群（2026-12-10）：歡迎卡（一人／多人／取不到或不能用的名字）、「@我 加人」步驟卡（加入按鈕／附名單按鈕）、
           登記後「人數改成 N 並確認名單」、名單確認人數多／少、「全部分」被擋附按鈕

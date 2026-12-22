@@ -3,7 +3,7 @@
 - 開頁：POST /liff/api/setup（main.py）→ setup_data：能不能改（同精靈權限：管理員本人或共同管理員）、
   目前設定（預填）、可選國家、日期與人數規則（唯讀）。
 - 送出：網頁以管理員名義在群組發「⚙️ 設定：國家 馬來西亞｜出發 2027-01-10｜回程 2027-01-18｜人數 4｜群組碼 K7Q2」
-  （格式在 app/liff.py；修改時只帶有變的欄位；群組碼不符＝別的群組的連結 → 不寫）→ 機器人免 @ 辨識 → liff_setup：身分是 webhook 的發訊者，權限重查；
+  （格式在 app/liff.py；修改時只帶有變的欄位，另有「結算後@」「加／移除共同管理員」（settings-cleanup §2）；群組碼不符＝別的群組的連結 → 不寫）→ 機器人免 @ 辨識 → liff_setup：身分是 webhook 的發訊者，權限重查；
   驗證與套用用 setup.py 精靈同一套（start_error／end_error／dates_values／members_error／apply_members）。
 - 回覆：第一次設定 → 一張給大家看的卡（設定摘要＋加入進度＋〔🙋 我要加入記帳〕）；剛好讓名單自動確認 →
   摘要＋開始使用卡（同精靈）。之後修改 → 「✅ 設定已更新」＋摘要卡。錯誤一律附〔⚙️ 開始設定〕（開回網頁）。
@@ -45,14 +45,21 @@ def setup_data(db, settings: Settings, group_id: str, user_id: str) -> dict:
         if not setup._can_edit(settings, conf, user_id):
             return {"canEdit": False}
         active = len(ledger.default_roster(conn, group_id))     # 人數下限比的是預設名單
+        first = conf.setup_step in WIZARD_STEPS
+        # 共同管理員名單只給管理員本人；共同管理員、第一次設定 → 回應裡沒有這個欄位（settings-cleanup §2）
+        people = ({"coAdmins": [{"id": mid, "name": name, "msgName": liff.setup_name(name), "on": on}
+                                for mid, name, on in setup._coadmin_members(conn, settings, conf)]}
+                  if settings.is_owner_admin(user_id) and not first else {})
     return {
         "canEdit": True,
         "groupCode": liff.group_code(settings, group_id),
-        "firstTime": conf.setup_step in WIZARD_STEPS,
+        "firstTime": first,
         "current": {"country": conf.country if conf.country in COUNTRIES else None,
                     "start": conf.trip_start.isoformat() if conf.trip_start else None,
                     "end": conf.trip_end.isoformat() if conf.trip_end else None,
-                    "members": conf.expected_members, "settle": conf.settle_currency},
+                    "members": conf.expected_members, "settle": conf.settle_currency,
+                    "mentions": conf.settle_mentions},
+        **people,
         # 每個國家各自的「今天」（§5.6）：前端依選的國家驗日期，跟送出時機器人用新國家時區驗的一致
         "countries": [{"code": c, "name": n, "flag": f, "currency": cur, "currencyName": currency.name(cur),
                        "today": _today_in(tz).isoformat()} for c, (n, f, cur, tz) in COUNTRIES.items()],
@@ -80,6 +87,7 @@ def _error(settings: Settings, ctx: Ctx, text: str, code: str, label: str) -> Re
 
 
 WRONG_GROUP = "這是別的群組的設定連結，請在這個群組 @我 設定 重開"
+NOT_OWNER = "只有管理員本人可以改共同管理員，這次的設定都沒有改"
 KEEP_MARK = "\x00keep\x00"            # 先佔位，寫入後換成 purge.keep_suffix
 
 
@@ -102,6 +110,10 @@ def liff_setup(conn, settings: Settings, ctx: Ctx, raw: str) -> Reply:
         return Reply([WRONG_GROUP], {"command": "liff_setup", "error": "wrong_group"})
     if not setup._can_edit(settings, conf, ctx.user_id):     # 一般成員：不給重開網頁的按鈕（開了也不能送）
         return Reply([setup.NOT_ADMIN], {"command": "liff_setup", "error": "forbidden"})
+    if (e.add_admins or e.remove_admins) and not settings.is_owner_admin(ctx.user_id):     # 整句拒絕，人數等也不改
+        return Reply([NOT_OWNER], {"command": "liff_setup", "error": "not_owner"})
+    if first and e.edit_only:
+        return _error(settings, ctx, "第一次設定只填國家、旅程日期、人數、結算幣別", "liff_format", label)
     if first and not e.complete:
         return _error(settings, ctx, "第一次設定要一起填國家、旅程日期、人數", "liff_format", label)
 
@@ -130,6 +142,16 @@ def liff_setup(conn, settings: Settings, ctx: Ctx, raw: str) -> Reply:
             return _error(settings, ctx, f"⚠ 人數要在 {MIN_MEMBERS}–{MAX_MEMBERS} 人", "members", label)
         if bad := setup.members_error(e.members, len(ledger.default_roster(conn, ctx.group_id))):
             return _error(settings, ctx, bad, "too_few", label)
+    # 共同管理員：每個人都要是現在可以指派的人、名字跟開頁時一樣；有一個不符就整句不改
+    listed = {mid: (name, on) for mid, name, on in setup._coadmin_members(conn, settings, conf)}
+    wanted: dict[int, bool] = {}
+    for people, on in ((e.add_admins, True), (e.remove_admins, False)):
+        for mid, name in people:
+            if mid not in listed or liff.setup_name(listed[mid][0]) != name:
+                return _error(settings, ctx, f"⚠ 找不到「{name}」（可能改了名字、停用或離開了），這次的設定都沒有改",
+                              "coadmin", label)
+            if listed[mid][1] != on:             # 已經是那樣的人不算變動
+                wanted[mid] = on
 
     changes: list[str] = []
     values: dict = {}
@@ -147,10 +169,18 @@ def liff_setup(conn, settings: Settings, ctx: Ctx, raw: str) -> Reply:
     if e.settle is not None and e.settle != conf.settle_currency:
         values["settle_currency"] = e.settle
         changes.append(f"✅ 結算幣別：{group_conf.settle_label(e.settle)}")
+    if e.mentions is not None and e.mentions != conf.settle_mentions:
+        values["settle_mentions"] = int(e.mentions)
+        changes.append(f"✅ 結算後 @ 要付錢的人：{'開' if e.mentions else '關'}")
+    for word, on in (("加入", True), ("移除", False)):
+        if names := [listed[mid][0] for mid, v in wanted.items() if v is on]:
+            changes.append(f"✅ 共同管理員：{word}{'、'.join(names)}")
     if first:
         values["setup_step"] = "done"
     if values:
         group_conf.update(conn, ctx.group_id, **values)
+    if wanted:
+        setup.write_coadmins(conn, ctx, conf, wanted)
     if any(KEEP_MARK in c for c in changes):     # 「（帳本保留到 M/D）」用寫入後的設定算；off／dry_run 不寫日期
         from .. import purge
         suffix = purge.keep_suffix(conn, settings, ctx.group_id)

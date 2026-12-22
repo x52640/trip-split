@@ -485,9 +485,10 @@ SETUP_VIEW = {"country": "🇲🇾 馬來西亞", "currency": "MYR", "tz": "Asia
 
 
 SETUP_URL = "https://liff.line.me/2001234567-AbCdEfGh/setup?t=" + "Q2dyb3VwLWlkfDE3OTk5OTk5OTl8" * 4   # 設定網頁
-# 有設定網頁（2026-12-16，不在 --stress 裡；test_liff_setup 驗）：啟用後那張／中途接回／第一次設定完（給大家看）／
-# 「@我 設定」摘要（一顆〔⚙️ 修改設定〕）／改完的摘要／送出錯誤
-SETUP_WEB_KINDS = ["enable_web", "resume_web", "setup_done_web", "summary_web", "updated_web", "setup_error"]
+# 有設定網頁（2026-12-16；只有兩張摘要卡在 --stress 裡，其餘 test_liff_setup 驗）：啟用後那張／中途接回／第一次設定完（給大家看）／
+# 「@我 設定」摘要（管理員本人／共同管理員）／改完的摘要／送出錯誤
+SETUP_WEB_KINDS = ["enable_web", "resume_web", "setup_done_web", "summary_web", "summary_web_coadmin", "updated_web",
+                   "setup_error"]
 
 
 def _setup_web_preview(kind: str, big: bool, view: dict):
@@ -495,8 +496,7 @@ def _setup_web_preview(kind: str, big: bool, view: dict):
     start = {"type": "uri", "label": setup.WEB_START_LABEL, "uri": SETUP_URL}
     edit = {"type": "uri", "label": setup.WEB_EDIT_LABEL, "uri": SETUP_URL}
     if kind in ("enable_web", "resume_web"):
-        title, lines, actions, opts = setup.web_start_view(start, *(["⏳ 設定還沒做完"] if kind == "resume_web" else []))
-        return setup.card(title, lines, actions, opts["accent"], opts["per_row"], opts["primary"], opts["note"])
+        return setup.view_card(setup.web_start_view(start, *(["⏳ 設定還沒做完"] if kind == "resume_web" else [])))
     if kind == "setup_done_web":
         names = list(BIG8.values())[:7] if big else ["Remus"]
         title, lines, pairs, note = commands.join_view(names, 8 if big else 4, False, False, web=True)
@@ -506,12 +506,13 @@ def _setup_web_preview(kind: str, big: bool, view: dict):
         web = {"type": "uri", "label": commands.JOIN_LABEL, "uri": JOIN_URL}
         acts = [web if data == "cmd=join" else flex.postback_action(label, data, f"（{label}）") for label, data in pairs]
         return flex.action_card("⚙️ 設定好了！大家來加入記帳", head + lines, acts, note, accent=flex.GREEN, primary=1)
-    if kind in ("summary_web", "updated_web"):
-        title, lines, actions, opts = setup.summary_view(view, True, True, None, edit)
+    if kind in ("summary_web", "summary_web_coadmin", "updated_web"):
+        owner = kind != "summary_web_coadmin"
+        title, lines, actions, opts = setup.summary_view(view, True, owner, None, edit, summary_tail(owner))
         if kind == "updated_web":
             lines = ["✅ 國家：🇹🇼 台灣（幣別 TWD）\n✅ 旅程：2027-01-09 ～ 2027-01-16（保存到 2027-02-06）\n"
                      "✅ 人數：12 人（每筆最多 12 人分）；名單需重新確認", *lines]
-        return setup.card(title, lines, actions, opts.get("accent", flex.DARK), opts["per_row"], 0, opts["note"])
+        return setup.view_card((title, lines, actions, opts))
     text = (f"⚠ {'2027-04-30' if big else '2027-01-01'} 不行：旅程最長 90 天，回程日最早 14 天前"
             f"\n按下面〔{setup.WEB_START_LABEL}〕重新設定")
     return flex.text_card(text, [{"type": "button", "style": "primary", "height": "sm", "flex": 1, "action": start}],
@@ -540,7 +541,8 @@ def setup_preview(kind: str, big: bool = False):
         "dates": setup.start_view(True, today, None),
         "end": setup.end_view(True, date(2027, 1, 9), today, None),
         "members": setup.members_view(True, 12 if big else 4, 3),
-        "summary": setup.summary_view(view, True, True, setup.WIZARD_DONE if big else None),
+        "summary": setup.summary_view(view, True, True, setup.WIZARD_DONE if big else None, None, summary_tail(True)),
+        "summary_coadmin": setup.summary_view(view, True, False, None, None, summary_tail(False)),
         "summary_readonly": setup.summary_view(view, False, False),
         "coadmin": setup.coadmin_view(members),
         "disable": setup.disable_view(),
@@ -548,8 +550,7 @@ def setup_preview(kind: str, big: bool = False):
     title, lines, actions, opts = views[kind]
     if big:
         lines = ["✅ 人數：12 人（每筆最多 12 人分）；名單需重新確認", *lines]
-    return setup.card(title, lines, actions, opts.get("accent", flex.DARK), opts.get("per_row", 2),
-                      opts.get("primary", 0), opts.get("note"))
+    return setup.view_card((title, lines, actions, opts))
 
 
 REAL = {1: "帥哥馬克", 2: "Remy Hsiung", 3: "阿明同學", 4: "小王子"}     # 一般上限：11 個英文字／4 字中文
@@ -740,7 +741,7 @@ def stress_cases() -> dict:
             names=BIG8, review=True, notes=["⚠ 驗算不符"]), edit_url=LIFF_URL + "&e=9999")],
             f"記帳：#9999 {format_money('MYR', 99999999)}"),
         "choice_split_ask": split_ask_preview(big=True),
-        **{f"setup_{k}": setup_preview(k, big=True) for k in SETUP_KINDS},
+        **{f"setup_{k}": setup_preview(k, big=True) for k in (*SETUP_KINDS, "summary_web", "summary_web_coadmin")},
         **{f"purge_{k}": purge_preview(k, big=True) for k in PURGE_KINDS},
         **{f"member_{k}": member_preview(k, big=True) for k in MEMBER_KINDS},
         "admin_open": flex.admin_open_message(ADMIN_URL + "?x=" + "A" * 200),
@@ -865,37 +866,52 @@ def member_preview(kind: str, big: bool = False):
     return commands.with_action(s, reply, commands.roster_action(4, 4), "orange").messages[0]
 
 
-PURGE_KINDS = ["notice", "notice_disabled", "now", "end"]
+PURGE_KINDS = ["notice", "notice_disabled", "now", "end", "end_no_report", "stop", "stop_no_extend"]
 
 
-def purge_preview(kind: str, big: bool = False):
-    """到期刪除（settlement-report §5.3、§5.4、§5.7）：預告卡（啟用中＋沒填回程日／停用中）、現在就刪、結束這趟的確認卡。
-    big＝長群組名、未結清警告、鏡像備份天數。"""
+def purge_sample_conf(big: bool = False, enabled: bool = True, report: bool = True, on: bool = True):
+    """到期刪除樣張用的（套過群組設定的 Settings, GroupConf）。report：有沒有網頁帳本（報告連結）。"""
     from datetime import date
-    from app import group_conf, purge, setup
+    from app import group_conf
     from pathlib import Path
     from app.config import Settings
     s = Settings(line_channel_secret="x", line_channel_access_token="x", allowed_group_ids=frozenset(),
                  data_dir=Path("."), settle_flex=True, liff_id="2001234567-AbCdEfGh",
-                 liff_ledger_id="2001234567-LeDgErXx", line_login_channel_id="2001234567", group_deletion="on",
+                 liff_ledger_id="2001234567-LeDgErXx" if report else "", line_login_channel_id="2001234567",
+                 group_deletion="on" if on else "off",
                  backup_purge_days=90 if big else 14)
     conf = group_conf.GroupConf(
-        "C" + "0" * 32, True, kind != "notice_disabled", "MY", "MYR", "Asia/Kuala_Lumpur", None, None, 12 if big else 4,
+        "C" + "0" * 32, True, enabled, "MY", "MYR", "Asia/Kuala_Lumpur", None, None, 12 if big else 4,
         date(2027, 1, 30), True, frozenset(), "done", "2026-12-01T00:00:00.000Z", trip_ref="a1b2c3")
-    gs = group_conf.apply(s, conf)
+    return group_conf.apply(s, conf), conf
+
+
+def summary_tail(owner: bool) -> list[dict]:
+    """設定摘要卡最後幾顆（同 setup.summary）：管理員本人／共同管理員。"""
+    from app import purge
+    return purge.purge_buttons(*purge_sample_conf(), True, owner)
+
+
+def purge_preview(kind: str, big: bool = False):
+    """到期刪除（settlement-report §5.3、§5.4、§5.7；settings-cleanup §4、§5）：預告卡（啟用中＋沒填回程日／停用中）、
+    現在就刪、結束這趟的確認卡（有／沒有報告連結）、〔停用或刪除〕卡（可以延後／不能延後）。
+    big＝未結清、家人朋友、鏡像備份天數、兩位數的月日。"""
+    from datetime import UTC, date, datetime
+    from app import purge, setup
+    gs, conf = purge_sample_conf(big, kind != "notice_disabled", kind != "end_no_report", kind != "stop_no_extend")
     if kind in ("notice", "notice_disabled"):
         view = purge.notice_view(gs, conf, date(2027, 12, 31) if big else date(2027, 1, 30))
     elif kind == "now":
         view = purge.now_view(gs, conf, 1_800_000_000)
+    elif kind.startswith("stop"):
+        view = purge.stop_view(gs, conf, datetime(2027, 12, 10, tzinfo=UTC) if big else datetime(2027, 1, 16, tzinfo=UTC))
     else:
         view = purge.end_card(gs, conf, 1_800_000_000, 9999 if big else 42, 999 if big else 17, big, family=big)
-    title, lines, actions, opts = view
-    return setup.card(title, lines, actions, opts.get("accent", flex.DARK), opts.get("per_row", 2),
-                      opts.get("primary", 0), opts.get("note"))
+    return setup.view_card(view)
 
 
 SETUP_KINDS = ["enable", "leave", "country", "country_more", "settle", "settle_other", "dates", "end", "members",
-               "summary", "summary_readonly", "coadmin", "disable"]
+               "summary", "summary_coadmin", "summary_readonly", "coadmin", "disable"]
 
 
 # ---- 「@我 卡片檢查」（管理員隱藏指令）：最壞情況卡片一次回覆，到手機上看有沒有被切字 ----
