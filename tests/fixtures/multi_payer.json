@@ -1,0 +1,160 @@
+[
+ {
+  "id": "mp-stay-two-payers",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "住宿 12000 阿明付 8000 小王付 4000",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": [
+    "expense",
+    "expense_preview"
+   ],
+   "currency": "TWD",
+   "items": [
+    {
+     "amount": "8000",
+     "payer": "阿明",
+     "participants": "all"
+    },
+    {
+     "amount": "4000",
+     "payer": "小王",
+     "participants": "all"
+    }
+   ]
+  },
+  "note": "2026-12-21 多人一起付：一筆帳兩個人付 → 拆成兩筆（各自付款人、同樣分攤的人），總額與每人應負擔不變"
+ },
+ {
+  "id": "mp-dinner-me-and-ming",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "晚餐3000 我付2000 阿明付1000",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": [
+   {
+    "kind": [
+     "expense",
+     "expense_preview"
+    ],
+    "currency": "TWD",
+    "items": [
+     {
+      "amount": "2000",
+      "payer": "Remus",
+      "participants": "all"
+     },
+     {
+      "amount": "1000",
+      "payer": "阿明",
+      "participants": "all"
+     }
+    ]
+   },
+   {
+    "kind": "clarify"
+   }
+  ],
+  "note": "2026-12-21 多人一起付：「我付」＝傳訊的人；舊 prompt 有時先問「2000 和 1000 是各自負擔的金額嗎？」也算對（問了不會記錯）"
+ },
+ {
+  "id": "mp-car-half-each",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "租車 6000 阿明跟小王各付一半",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": [
+   {
+    "kind": [
+     "clarify",
+     "unclear"
+    ]
+   },
+   {
+    "kind": "expense",
+    "amount": "6000",
+    "payer": "Remus",
+    "participants": [
+     "阿明",
+     "小王"
+    ]
+   }
+  ],
+  "note": "2026-12-21 多人一起付：「各付一半」可以是他們付的、也可以是他們負擔（Remus 先付）；兩種讀法都合理，問或照負擔記都算對。改 prompt 讓它一定問會讓 s8-8-10、s8-3-05 退步（MP-01），不改"
+ },
+ {
+  "id": "mp-taxi-subset",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "計程車600 阿明付400 我付200 我跟阿明小王分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": [
+    "expense",
+    "expense_preview"
+   ],
+   "currency": "TWD",
+   "items": [
+    {
+     "amount": "400",
+     "payer": "阿明",
+     "participants": [
+      "Remus",
+      "阿明",
+      "小王"
+     ]
+    },
+    {
+     "amount": "200",
+     "payer": "Remus",
+     "participants": [
+      "Remus",
+      "阿明",
+      "小王"
+     ]
+    }
+   ]
+  },
+  "note": "2026-12-21 多人一起付＋指定分攤的人：兩筆都是同一組人分"
+ },
+ {
+  "id": "mp-sum-mismatch",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "住宿 12000 阿明付 8000 小王付 3000",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": [
+    "clarify",
+    "unclear"
+   ]
+  },
+  "note": "2026-12-21 多人一起付：付的加起來 11000 ≠ 12000 → 不能直接記，要問"
+ }
+]

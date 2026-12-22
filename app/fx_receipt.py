@@ -5,14 +5,14 @@
   否則這張不能用（不捨入）；比率、合理性、存檔、平均全部用同一組 minor。
 - 存法不分方向：幣別對 cur1 < cur2（依代碼排序）＋各自的 minor；rate＝1 cur1 = ? cur2（顯示用）；paid_code＝客人付出的幣別。
 - 合理性（取代 3–15）：在 (cur1, cur2) 方向，兆豐牌價區間 [buy(cur1)／sell(cur2) × 0.7, sell(cur1)／buy(cur2) × 1.3]
-  （TWD 固定 1；兩端都不是 TWD 須同一批）。區間內才列入平均；超出或沒有參考值 → 照存但 excluded=1、不影響結算。
+  （TWD 固定 1；兩端都不是 TWD 須同一批）；美金對沒有兆豐牌價的幣別（印度盧比等）改用幣別表的 usd_range。區間內才列入平均；超出或沒有參考值 → 照存但 excluded=1、不影響結算。
 - 加權平均以 (外幣, 結算目標) 對為單位：只用幣別對正好相符、excluded=0 的（D10）。**絕不自動設定結算匯率**。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 
 from . import currency as cur
@@ -24,7 +24,8 @@ from .settle import exact_text, num_text, rate_cmd
 WARN_DIFF = Fraction(2, 100)
 LEGACY_PAIRS = {"TWD_per_MYR": ("MYR", "TWD"), "MYR_per_TWD": ("MYR", "TWD"), "MYR_per_100TWD": ("MYR", "TWD")}
 MULTI_HINT = "多次換匯可以分別傳，我會幫你算加權平均（@我 匯率 平均）"
-NONE_YET = "還沒有換匯收據；引用收據照片 @我 匯率 就會幫你算"
+NONE_YET = "還沒有換匯收據；引用收據照片 @我 匯率 就會幫你算（成員傳的要管理員按〔確認這張〕才算）"
+PENDING = "⏳ 還沒生效，要管理員按〔確認這張〕才會用來結算"
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,12 @@ def compute(r: FxReceipt) -> FxCalc | str:
 
 def judge(c: FxCalc, board: fx_rates.Board | None) -> FxCalc:
     """合理性：兆豐牌價區間（同一對金額不管誰付、當時基準是什麼，結果都一樣）。沒有參考值或超出 → excluded。"""
+    for local, usd, per_usd in ((c.cur1, c.cur2, 1 / c.rate), (c.cur2, c.cur1, c.rate)):   # 一律換成 1 USD = ? 當地幣
+        if cur.usd_pair(local, usd):
+            if cur.usd_ok(local, per_usd):
+                return c
+            return replace(c, excluded=True, reason=f"匯率看起來不對（通常約 {cur.usd_range_text(local)}），"
+                                                    "這張先不列入平均、不影響結算；請確認照片")
     b = fx_rates.band(board, c.cur1, c.cur2)
     if b is None:
         return replace(c, excluded=True, reason="查不到兆豐牌價可以核對，這張先不列入平均、不影響結算")
@@ -183,7 +190,21 @@ def _money(code: str, minor: int) -> str:
     return cur.format_money(code, minor)
 
 
-def format_calc(c: FxCalc, average: Avg | None, duplicate: bool = False, base: str = "TWD") -> str:
+def via_usd(a: str, b: str, base: str) -> str | None:
+    """幣別對 (USD, X)、X ≠ base、base ≠ USD → X（結算時可經美金換算成 base，FX-01）；否則 None。"""
+    if base in (a, b) or "USD" not in (a, b):
+        return None
+    return b if a == "USD" else a
+
+
+def bridge_text(x: str, base: str, what: str = "這張") -> str:
+    return f"沒有 {x}↔{base} 的收據、管理員也沒設 {x} 匯率時，結算會用{what}經美金換算成 {base}"
+
+
+def format_calc(c: FxCalc, average: Avg | None, duplicate: bool = False, base: str = "TWD",
+                usd_leg: bool = False, pending: bool = False) -> str:
+    """usd_leg＝(USD, base) 目前選得到匯率（呼叫端用 choose_rate 判斷）；選不到就不說會經美金換算。
+    pending＝成員傳的、等管理員確認（FX-03）：只寫收據內容＋「還沒生效」，不提平均、不提會用來結算。"""
     one, other, value = oriented(c.cur1, c.cur2, c.rate, base)
     if c.cur1_minor is not None:
         got = {c.cur1: c.cur1_minor, c.cur2: c.cur2_minor}
@@ -203,6 +224,8 @@ def format_calc(c: FxCalc, average: Avg | None, duplicate: bool = False, base: s
         lines.append("（這張之前已經算過，沒有重複列入）")
     if c.warning:
         lines.append(c.warning)
+    if pending:
+        return "\n".join([*lines, PENDING])
     if c.excluded and c.reason:
         lines.append("⚠ " + c.reason)
     if average and average.n >= 2:
@@ -212,6 +235,8 @@ def format_calc(c: FxCalc, average: Avg | None, duplicate: bool = False, base: s
                      "（會再跟牌價核對）")
     elif base in (c.cur1, c.cur2):
         lines.append(f"要用這個當結算匯率，管理員請按下面的按鈕或打：{rate_cmd(one, value)}")
+    elif usd_leg and not c.excluded and c.cur1_minor is not None and (x := via_usd(c.cur1, c.cur2, base)) is not None:
+        lines.append(bridge_text(x, base))
     else:
         lines.append(f"這張的幣別對不含結算幣別 {base}，目前結算用不到")
     lines.append(MULTI_HINT)
@@ -236,6 +261,38 @@ def save(conn, group_id: str, message_id: str, c: FxCalc, by_user: str, event_id
          c.paid if c.paid in (c.cur1, c.cur2) else None, rate_column(c.rate), int(c.excluded), c.merchant,
          by_user, event_id, utc_iso()),
     ).rowcount == 1
+
+
+def to_pending(c: FxCalc, message_id: str, by_user: str) -> dict:
+    """成員傳的收據等管理員確認（FX-03）：放進那個事件 result_json 的 fx_pending，確認時才寫 fx_quotes。"""
+    return {"message_id": message_id, "cur1": c.cur1, "cur1_minor": c.cur1_minor, "cur2": c.cur2,
+            "cur2_minor": c.cur2_minor, "paid": c.paid, "merchant": c.merchant, "by": by_user,
+            "warning": c.warning, "fee": str(c.fee) if c.fee is not None else None}
+
+
+def from_pending(p) -> tuple[FxCalc, str, str] | None:
+    """to_pending 的內容 → (收據, 圖片訊息編號, 原本傳的人)；沒有或格式不對 → None。"""
+    if not isinstance(p, dict):
+        return None
+    c1, c2, m1, m2 = p.get("cur1"), p.get("cur2"), p.get("cur1_minor"), p.get("cur2_minor")
+    mid, by, merchant = p.get("message_id"), p.get("by"), p.get("merchant")
+    if not (isinstance(c1, str) and isinstance(c2, str) and cur.is_supported(c1) and cur.is_supported(c2) and c1 < c2
+            and type(m1) is int and type(m2) is int and m1 > 0 and m2 > 0
+            and isinstance(mid, str) and mid and isinstance(by, str) and isinstance(merchant, str | None)
+            and all(isinstance(p.get(k), str | None) for k in ("paid", "warning", "fee"))):
+        return None
+    try:
+        fee = Decimal(p["fee"]) if p.get("fee") else None
+    except InvalidOperation:
+        return None
+    return FxCalc(c1, c2, Fraction(m2, m1), m1, m2, p.get("paid"), None, p.get("warning"), fee, merchant), mid, by
+
+
+def drop_pending(conn, group_id: str, message_id: str) -> None:
+    """刪掉一張收據時，同一張照片還留著的〔確認這張〕一起失效（不然按舊按鈕會把刪掉的加回來）。"""
+    conn.execute("UPDATE event_jobs SET result_json=json_remove(result_json, '$.fx_pending') WHERE group_id=? "
+                 "AND CASE WHEN json_valid(result_json) THEN json_extract(result_json, '$.fx_pending.message_id') END=?",
+                 (group_id, message_id))
 
 
 def quotes(conn, group_id: str) -> list:
@@ -301,7 +358,7 @@ def list_text(conn, group_id: str, base: str = "TWD") -> str:
     return "\n".join(lines)
 
 
-def average_text(conn, group_id: str, base: str = "TWD") -> str:
+def average_text(conn, group_id: str, base: str = "TWD", usd_leg: bool = False) -> str:
     avgs = averages(conn, group_id, base)
     total = conn.execute("SELECT COUNT(*) FROM fx_quotes WHERE group_id=?", (group_id,)).fetchone()[0]
     if not avgs:
@@ -315,6 +372,8 @@ def average_text(conn, group_id: str, base: str = "TWD") -> str:
                   f"1 {avg.code} = {num_text(avg.rate)} {avg.base}"]
         if avg.base == base:
             lines.append(f"要用這個當結算匯率，管理員請打：{rate_cmd(avg.code, avg.rate)}")
+        elif usd_leg and (x := via_usd(avg.code, avg.base, base)) is not None:
+            lines.append(bridge_text(x, base, "這一對"))
         else:
             lines.append(f"這一對不含結算幣別 {base}，結算成 {base} 用不到")
     if excluded := total - sum(a.n for a in avgs):

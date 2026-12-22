@@ -198,6 +198,18 @@ def fx_set_button(fx: dict) -> dict:
                      f"（設為結算匯率 1 {fx['c']} = {fx['text']} {fx['b']}）", "primary")
 
 
+FX_FIX_MAX = 3            # 結算卡最多幾顆〔固定匯率〕（FX-02）
+
+
+def fx_fix_button(code: str, base: str, text: str, data: str) -> dict:
+    """結算卡的〔固定 PHP 匯率 0.555872〕（FX-02）：按鈕字有 20 字上限（pb_button 會切）→ 放不下數字就只寫幣別；
+    完整的「1 PHP = 0.555872 TWD」寫在 displayText。data＝settle_fx._data（c／b／n／d，精確分數）。"""
+    label = f"固定 {code} 匯率 {text}"
+    if len(label) > 20:
+        label = f"固定 {code} 匯率"
+    return pb_button(label, data, f"（固定匯率 1 {code} = {text} {base}）", "primary")
+
+
 def _button_rows(buttons: list[dict], per_row: int = 2) -> list[dict]:
     return [{"type": "box", "layout": "horizontal", "spacing": "sm", "margin": "sm",
              "contents": buttons[i:i + per_row]} for i in range(0, len(buttons), per_row)]

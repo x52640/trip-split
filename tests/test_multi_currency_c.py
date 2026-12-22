@@ -114,9 +114,16 @@ def test_mixed_alias_and_bare_dollar_blocked_in_multi(ready, fake_extractor):
     assert out == "一句話裡有 JPY 跟單獨的「$」，可能是兩種幣別，請分開記" and recorded(ready) == []
 
 
-def test_rule_path_unsupported_goes_other(ready, fake_line):
-    out = ready.send("晚餐 300 南非幣 全部分")
-    assert "ZAR" in out and "不在支援清單" in out and recorded(ready) == []
+def test_model_unsupported_goes_other(ready, fake_extractor):
+    """不支援的幣別（規則沒有寫法、模型回報 MXN）→ OTHER 流程；原本的例子南非幣 UB-01 起直接記。"""
+    fake_extractor.text_results = [llm("300", "MXN")]
+    out = ready.send("晚餐 300 墨幣 全部分")
+    assert "MXN" in out and "不在支援清單" in out and recorded(ready) == []
+
+
+def test_rule_path_former_unsupported_recorded(ready):
+    assert ready.send("晚餐 300 南非幣 全部分").startswith("記帳：#1 ZAR ")
+    assert recorded(ready) == [(30000, "ZAR")]
 
 
 @pytest.mark.parametrize("default,text,want", [("TWD", "晚餐 $100 全部分", "TWD"), ("USD", "晚餐 $100 全部分", "USD"),
@@ -200,10 +207,11 @@ def test_fixed_repay_command_reads_alias_table(ready, text, want):
     assert recorded(ready) == [want]
 
 
-def test_fixed_repay_command_unsupported_and_decimal_yen(ready):
-    assert "還款不支援 ZAR" in ready.send("還款 我 給 阿明 300 南非幣")
+def test_fixed_repay_command_former_unsupported_and_decimal_yen(ready):
     assert "日圓沒有小數" in ready.send("還款 我 給 阿明 12.5 日圓")
     assert recorded(ready) == []
+    assert "已登記" in ready.send("還款 我 給 阿明 300 南非幣")          # UB-01 起支援
+    assert recorded(ready) == [(30000, "ZAR")]
 
 
 # ---- 改帳（別名表）----
@@ -214,7 +222,9 @@ def test_edit_currency_any_supported_and_yen_decimals_blocked(ready):
     assert "沒有小數" in out and recorded(ready) == [(10050, "TWD")]       # §8 寫入驗證：TWD 100.50 改 JPY → 擋
     ready.send("改 #1 金額 1200 日圓")
     assert recorded(ready) == [(120000, "JPY")]
-    assert "不支援的幣別" in ready.send("改 #1 幣別 南非幣")
+    assert "不支援的幣別" in ready.send("改 #1 幣別 MXN")
+    ready.send("改 #1 幣別 南非幣")                                          # UB-01 起支援
+    assert recorded(ready) == [(120000, "ZAR")]
 
 
 # ---- 讀圖（§5.5）----
@@ -525,13 +535,14 @@ def test_currency_evidence_strength(text, strong, weak):
     assert (p.currencies, p.weak, p.mixed) == (strong, weak, None)
 
 
-def test_weak_currency_keeps_description_and_unsupported_weak_ignored():
+def test_weak_currency_keeps_description():
     from datetime import date
     assert parse_entry("小美元旦請客 100 全部分", [], date(2026, 12, 17)).description == "小美元旦請客"
     assert parse_entry("買 mop 200 全部分", [], date(2026, 12, 17)).description == "買 mop"
     p = parse_entry("ZAR 書 50", [], date(2026, 12, 17))
-    assert p.foreign is None and p.weak == []                 # 已知不支援的寫法沒貼著金額 → 不算
-    assert parse_entry("晚餐 50 ZAR", [], date(2026, 12, 17)).foreign == "ZAR"
+    assert p.foreign is None and p.weak == ["ZAR"]            # UB-01 起支援：沒貼著金額＝弱證據（跟其他幣別一樣）
+    p = parse_entry("晚餐 50 ZAR", [], date(2026, 12, 17))
+    assert p.foreign is None and p.currency == "ZAR"
 
 
 def test_weak_does_not_trigger_mixed_strong_wins(ready, fake_extractor):

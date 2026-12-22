@@ -158,7 +158,7 @@ def edit_expense(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
             except ledger.AmountError as exc:
                 bad = exc.message + "，例：改 #12 金額 84.60"
     elif field == "幣別":
-        code = cur.from_alias(value)
+        code = cur.from_alias(value) or (value if cur.is_supported(value) else None)   # 模型與 quote_form 給代碼（TRY 不是別名）
         if code is None:
             bad = f"不支援的幣別「{value}」（要寫支援的幣別，例：改 #12 幣別 TWD、改 #12 幣別 日圓）"
         else:

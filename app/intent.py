@@ -857,7 +857,11 @@ MULTI_SHARES = "一句有好幾筆時每筆只能平分；要指定某人出多�
 def _multi_written(plan: IntentPlan, ti: TextIntent) -> bool:
     """多筆的金額對得上原文（不多不少）：
     - 每筆是原文數字候選之一（同一個數字不重複用），或原文寫法（中文數字、k、算式）換算後相符；
-    - 原文裡清楚寫的金額（規則解析的嚴格候選，扣掉被換算寫法用掉的那段文字）每個都要有一筆用到。"""
+    - 原文裡清楚寫的金額（規則解析的嚴格候選，扣掉被換算寫法用掉的那段文字）每個都要有一筆用到；
+      唯一例外＝多人一起付（MP-01）：各筆是同一筆消費（描述都一樣）、付款人都不同（沒寫＝整句的付款人，再沒有＝
+      傳訊的人，換成同一種代號再比），而且剩下沒用到的只有一個、正好等於各筆加總＝寫出來的總額（「住宿 12000 阿明付
+      8000 小王付 4000」）。獨立的幾筆不放行：「午餐 480 酒 1200 住宿 1680」漏記住宿時 480＋1200 剛好＝1680，
+      不能當成總額（Codex r1、r2）。"""
     pool = plan.parsed.amount_pool
     loose = Counter(Decimal(c) for c in plan.parsed.numbers) | Counter(Decimal(c) for c in plan.parsed.candidates)
     used: Counter = Counter()
@@ -871,7 +875,17 @@ def _multi_written(plan: IntentPlan, ti: TextIntent) -> bool:
         else:
             return False
     strict = Counter(Decimal(m["num"].replace(",", "")) for m in AMOUNT_RE.finditer(pool))
-    return not (strict - used)
+    left = strict - used
+    if not left:
+        return True
+    sender = f"m{plan.sender_id}" if plan.sender_id is not None else None
+    payers = [it.payer_key or ti.payer_key or sender for it in ti.items]
+    descs = {(it.description or "").strip() for it in ti.items}
+    # 同一筆消費：分攤的人也要一樣（Codex r3：一筆讀成付款人自己負擔 → 每人應負擔就變了）
+    splits = {(tuple(sorted(it.participant_keys)) if it.participant_keys is not None else None,
+               tuple(sorted(it.exclude_keys)), tuple(sorted(it.include_keys))) for it in ti.items}
+    return (None not in payers and len(set(payers)) == len(payers) and len(descs) == 1 and "" not in descs
+            and len(splits) == 1 and left == Counter({sum(Decimal(it.amount) for it in ti.items): 1}))
 
 
 def _multi(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent) -> Reply:

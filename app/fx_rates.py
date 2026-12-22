@@ -141,13 +141,14 @@ def rate_example(base: str) -> str:
 
 def format_quote(board: Board | None, items: list[tuple[str, object]], base: str,
                  empty: str | None = None) -> str:
-    """「匯率」回覆：items＝[(幣別, 目前會選到的 RateSource 或 None)]；board=None 表示這次查不到。結算匯率只顯示、不改。"""
+    """「匯率」回覆：items＝[(幣別, 目前會選到的 RateSource／None／還沒有匯率時的說明文字)]；board=None 表示這次查不到。結算匯率只顯示、不改。"""
     if not items:
         lines = [UNAVAILABLE] if board is None else []
         lines.append(empty or f"目前沒有外幣帳；記了外幣帳後，管理員可以設定匯率，例：{rate_example(base)}")
         return "\n".join(lines)
     lines = []
-    shown = [c for c in dict.fromkeys([code for code, _ in items] + [base]) if c != "TWD"]
+    # 沒有兆豐牌價的幣別結算經美金 → 列美金的牌價
+    shown = [c for c in dict.fromkeys(["USD" if cur.no_mega(c) else c for c, _ in items] + [base]) if c != "TWD"]
     if board:
         quotes = [board[c].quote for c in shown if c in board]
         if quotes:
@@ -163,6 +164,8 @@ def format_quote(board: Board | None, items: list[tuple[str, object]], base: str
     for code, src in items:
         if src is None:
             lines.append(f"目前結算匯率：{code} 未設定（管理員：匯率 {code} 數字，1 {code} = ? {base}）")
+        elif isinstance(src, str):
+            lines.append(f"目前結算匯率：{src}")
         else:
             lines.append(f"目前結算匯率：{src.label.removeprefix('匯率 ')}")
     return "\n".join(lines)

@@ -16,7 +16,7 @@ log = logging.getLogger(__package__)       # 與拆檔前同名（app.worker）
 
 
 # 送出前補旅程記號的按鈕（router.TRIP_POSTBACKS 裡 seq 系列以外的）
-TRIP_PREFIXES = ("cmd=roster_fix&", "cmd=fx_set&", "cmd=vm_alias&", "cmd=vm_take&", "cmd=vm_drop&", "cmd=vm_default&",
+TRIP_PREFIXES = ("cmd=roster_fix&", "cmd=fx_set&", "cmd=fx_ok&", "cmd=vm_alias&", "cmd=vm_take&", "cmd=vm_drop&", "cmd=vm_default&",
                  "cmd=vm_back&", "cmd=vm_void&", "cmd=vm_readd_go&", "cmd=vm_readd_no&")
 
 

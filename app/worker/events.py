@@ -117,6 +117,10 @@ def postback_command(event: dict) -> tuple[str, int | None, dict] | None:
         if not re.fullmatch(r"U[0-9A-Za-z_-]{1,48}", one("u")):
             return None
         return cmd, None, {"u": one("u")}
+    if cmd == "fx_ok":                           # 〔確認這張〕：e＝讀那張換匯收據的事件編號（webhookEventId，ULID）
+        if not _MESSAGE_ID_RE.fullmatch(one("e")):
+            return None
+        return cmd, None, {"e": one("e"), **_tr(q)}
     if cmd == "fx_set":
         if one("rate"):                          # 舊卡：cmd=fx_set&rate=8.4270＝(MYR, TWD)（§5.9）
             if not re.fullmatch(r"\d{1,2}(\.\d{1,4})?", one("rate")):
@@ -130,7 +134,7 @@ def postback_command(event: dict) -> tuple[str, int | None, dict] | None:
         return cmd, None, {"c": c, "b": b, "n": n, "d": d, **({"f": "1"} if f else {}), **_tr(q)}
     if cmd in ("settle", "settle_detail") and one("cur"):     # 結算目標（§5.4）；沒帶＝照群組設定
         from .. import currency
-        if not (one("cur") == "original" or currency.is_supported(one("cur"))):
+        if not (one("cur") == "original" or currency.can_settle(one("cur"))):
             return None
         return cmd, None, {"cur": one("cur")}
     return cmd, None, {}

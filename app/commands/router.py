@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .. import entries, group_conf, learn, liff
+from .. import currency, entries, group_conf, learn, liff
 from ..config import Settings
 from ..context import Ctx, Reply, respond
 from ..db import Database
@@ -25,7 +25,8 @@ from .members import (ADD_MEMBER_WORDS, add_guide, confirm_roster, fix_roster, l
 from .onboarding import JOIN_WORDS, join_card, join_press, with_nudge
 from .views import details, query_view
 from .expenses import confirm_expense, confirm_seq, delete_ask, delete_expense, delete_seq, edit_expense
-from .settle_fx import fx_quotes_cmd, set_fx, set_fx_button, settle, settle_prefix, settle_words, target_code
+from .settle_fx import (confirm_receipt, fx_quotes_cmd, set_fx, set_fx_button, settle, settle_prefix, settle_words,
+                        target_code)
 from .repayment import repay
 from .aliases import alias_cmd
 from .natural import defers
@@ -132,7 +133,9 @@ def run(db: Database, settings: Settings, ctx: Ctx, llm: bool = True) -> Reply |
         target, detail = req
         if target_code(settings, target) is not None:   # 要合併（明講或群組設定）：可能要查兆豐牌價 → 交給 worker
             return SettlePlan(detail=detail, target=target)
-        return write(db, settings, ctx, lambda conn: settle(conn, settings, ctx, target="original", detail=detail))
+        if not currency.no_mega(target):              # 「結算 盧比」：settle 要看到原本的目標才會說明不能當結算幣別
+            target = "original"
+        return write(db, settings, ctx, lambda conn: settle(conn, settings, ctx, target=target, detail=detail))
     if REPAY_RE.match(text):
         return write(db, settings, ctx, lambda conn: repay(conn, settings, ctx, text[2:].strip()))
     if ctx.quoted_id and FX_IMAGE_RE.search(text) and not re.search(r"\d", text):
@@ -162,7 +165,7 @@ def free_text(db: Database, settings: Settings, ctx: Ctx, quote_entry: bool = Fa
 
 POSTBACK_COMMANDS = {"settle": "結算", "settle_detail": "結算 明細", "today": "明細 今天", "help": "說明",
                      "confirm": "確認", "delete": "刪除？", "delete_yes": "刪除",
-                     "choice": "（選擇）", "details": "明細", "fx_set": "匯率", "forget": "忘記",
+                     "choice": "（選擇）", "details": "明細", "fx_set": "匯率", "fx_ok": "（確認這張）", "forget": "忘記",
                      "spending": "花了多少", "pending": "待確認", "settle_twd": "結算 台幣", "fx": "匯率",
                      "settle_orig": "結算 原幣",
                      "members": "成員", "menu": "選單", "text_hint": "（記帳提示）",
@@ -179,7 +182,7 @@ SEQ_POSTBACKS = {"confirm", "delete", "delete_yes"}     # 這幾個要帶 seq=N
 # tr 由 delivery.stamp_trip 在送出前統一補上（seq 系列在產卡時就帶了）。
 # 不帶的：choice（答案 token 存在 pending_choices，結束這趟會清掉 → 舊按鈕自然失效）、welcome／join（加入群組
 # 跟哪一趟無關）、forget（學到的說法跨旅程保留）、其他都是唯讀查詢（結算、明細、成員、選單…）。
-TRIP_POSTBACKS = SEQ_POSTBACKS | {"roster_fix", "fx_set", "vm_alias", *member_card.TRIP_CMDS, readd.GO, readd.NO}
+TRIP_POSTBACKS = SEQ_POSTBACKS | {"roster_fix", "fx_set", "fx_ok", "vm_alias", *member_card.TRIP_CMDS, readd.GO, readd.NO}
 DETAIL_ARGS = {"all": "", "today": "今天", "yesterday": "昨天"}
 
 
@@ -255,9 +258,11 @@ def run_postback(db: Database, settings: Settings, ctx: Ctx, cmd: str, seq: int 
         if cmd == "details":
             page = params.get("page", 1)
             return details(conn, settings, ctx, DETAIL_ARGS.get(params["arg"], params["arg"]), page=page)
-        if cmd == "fx_set":
+        if cmd in ("fx_set", "fx_ok"):
             if not group_conf.trip_matches(conn, ctx.group_id, params.get("tr")):
                 return Reply([group_conf.STALE_BUTTON], {"postback": cmd, "error": "stale_trip"})
+            if cmd == "fx_ok":                    # 〔確認這張〕：成員傳的換匯收據（FX-03）
+                return confirm_receipt(conn, settings, ctx, params["e"])
             return set_fx_button(conn, settings, ctx, params)
         if cmd in ("spending", "pending"):
             return query_view(conn, settings, ctx, cmd)

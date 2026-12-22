@@ -84,6 +84,17 @@ def fx_sample(twd_minor: int, myr_minor: int, merchant: str | None, n: int = 1) 
     return fx_receipt.format_calc(c, avg, base="TWD"), fx_receipt.button_of(c, "TWD")
 
 
+def fx_pending_sample(twd_minor: int, myr_minor: int, merchant: str | None, warning: str | None = None):
+    """成員傳的換匯收據等管理員確認（FX-03；settle_fx.pending_card 的實際卡片）。"""
+    from fractions import Fraction
+
+    from . import fx_receipt
+    from .commands.settle_fx import pending_card
+    c = fx_receipt.FxCalc("MYR", "TWD", Fraction(twd_minor, myr_minor), myr_minor, twd_minor, "TWD", None, warning,
+                          None, merchant)
+    return pending_card(fx_receipt.format_calc(c, None, base="TWD", pending=True), "01HZZZZZZZZZZZZZZZZZZZZZZZ")
+
+
 def fx_list_sample(twd_minor: int, myr_minor: int, merchant: str | None, n: int = 1) -> str:
     """換匯收據清單（同 fx_receipt.list_text 的格式；n 張一樣的收據）。"""
     from fractions import Fraction
@@ -143,7 +154,7 @@ def choice_preview(kind: str):
                                    "這是哪個幣別？", [("MYR", "MYR 馬幣"), ("TWD", "TWD 台幣"), ("cancel", "取消")],
                                    "Tok3n_preview")
     if kind in ("foreign", "foreign_receipt"):
-        return foreign_preview("ZAR" if kind == "foreign" else "OTHER", "早餐", [1800])
+        return foreign_preview("MXN" if kind == "foreign" else "OTHER", "早餐", [1800])
     if kind == "quote_edit":
         return flex.choice_message("✏️ 要這樣改 #16 嗎？", ["指令：改 #16 幣別 MYR"], "按「✅ 執行」才會生效",
                                    [("run", "✅ 執行"), ("cancel", "取消")], "Tok3n_preview",
@@ -278,6 +289,9 @@ LIFF_URL = "https://liff.line.me/2001234567-AbCdEfGh?t=" + "Q2dyb3VwLWlkfDE3OTk5
 JOIN_URL = "https://liff.line.me/2001234567-AbCdEfGh/join?t=" + "Q2dyb3VwLWlkfDE3OTk5OTk5OTl8" * 4   # 加入網頁
 LEDGER_URL = "https://liff.line.me/2001234567-Ledger01?t=" + "Q2dyb3VwLWlkfDE3OTk5OTk5OTl8" * 4
 REPORT_URL = LEDGER_URL + "&a=report"          # 〔⬇️ 下載報告〕（settlement-report §5.6）
+# 結算卡〔固定 X 匯率〕最多 3 顆（FX-02）：最長的數字（IDR 這類小數多的）＋經美金換算的長分數
+FX_FIX_SAMPLE = [flex.fx_fix_button(c, "TWD", t, f"cmd=fx_set&c={c}&b=TWD&n={'9' * 30}&d={'7' * 30}")
+                 for c, t in (("IDR", "0.00198765"), ("PHP", "0.555872"), ("VND", "0.00123457"))]
 ADMIN_URL = "https://liff.line.me/2001234567-Ledger01/admin"
 HELP_URL = "https://linebot.example.com/help"     # 說明網頁（PUBLIC_BASE_URL＋/help）
 
@@ -359,6 +373,10 @@ def crowd_cases(names: dict, tag: str) -> dict:
     out = {
         f"settle_{tag}": flex.settle_message(derivs, pending, names, ledger_url=LEDGER_URL, group_size=k,
                                              report_url=REPORT_URL),
+        f"settle_{tag}_fx": flex.settle_message(derivs, pending, names, ledger_url=LEDGER_URL, group_size=k,
+                                                report_url=REPORT_URL, fx_buttons=FX_FIX_SAMPLE),
+        f"settle_detail_{tag}_fx": flex.detail_message(derivs, pending, names, {}, ledger_url=LEDGER_URL,
+                                                       group_size=k, report_url=REPORT_URL, fx_buttons=FX_FIX_SAMPLE),
         f"settle_detail_{tag}": crowd_detail(names, ledger_url=LEDGER_URL),
         # 極端值的明細（不給網址＝沒設定網頁帳本的備援）：8 人 60 筆、12 人 48 筆都還是清單版（12 人約 50 筆以上改送摘要＋網頁提示）
         f"settle_detail_{tag}_big": crowd_detail(names, 60 if k <= 8 else 48, big=True),
@@ -546,6 +564,7 @@ def check_cases() -> dict:
         "choice_repay_options": repay_preview("Remy Hsiung 幫阿明同學付了 12345", 2, 3, 1234500, True, names=REAL),
         "learned": flex.learned_message(learned_items(3), "🧠 學到的說法"),
         "fx_image": flex.text_card(CARDS["fx_image"][0], [flex.fx_set_button(CARDS["fx_image"][1])]),
+        "fx_pending": fx_pending_sample(1500000, 178000, "Max Money"),
         "fx_list": flex.text_card(CARDS["fx_list"][0]),
         "help": flex.help_message("MYR", 10),
         "help_web": flex.help_card_message("MYR", HELP_URL),
@@ -578,12 +597,14 @@ def stress_cases() -> dict:
                      "currency": "TWD" if i % 2 else "MYR", "amount_minor": 99999999, "payer": "Christopher",
                      "shares": [("帥哥馬克", 99999999)], "needs_review": int(i % 4 == 0),
                      "occurred_on": f"2027-01-{9 + i // 4:02d}"})
+    from .commands.settle_fx import no_usd_text
     entry = {"seq_no": 9999, "description": "超級豪華海鮮大餐含龍蝦帝王蟹與香檳塔", "merchant":
              "Restoran Nasi Kandar Pelita Jalan Ampang", "currency": "MYR", "amount_minor": 99999999,
              "payer": "Christopher", "shares": [("帥哥馬克", 33333333), ("Christopher", 33333333),
                                                 ("阿明", 33333333)], "needs_review": True,
              "notes": ["原因：驗算不符，讀到：小計 999999.99、服務費 99999.99、稅 59999.99、總額 999999.99",
-                       "日期用今天（收據上沒讀到日期）"],
+                       "日期用今天（收據上沒讀到日期）",
+                       "⚠ " + no_usd_text("TRY", "TWD")],
              "dup": "⚠ 跟 #9998（超級豪華海鮮大餐…，Christopher Alexander 付）、#9997（Restoran…，"
                     "帥哥馬克 付）同一天同金額，是不是記了兩次？"}
     lines = [{"date": f"2027-01-{9 + i % 9:02d}", "merchant": "Restoran Nasi Kandar Pelita Jalan Ampang",
@@ -595,6 +616,10 @@ def stress_cases() -> dict:
     cases = {
         "settle": flex.settle_message(derivs, pending, big),
         "settle_detail": flex.detail_message(derivs, pending, big, long_desc),
+        "settle_fx": flex.settle_message(derivs, pending, big, ledger_url=LEDGER_URL, report_url=REPORT_URL,
+                                         fx_buttons=FX_FIX_SAMPLE),
+        "settle_detail_fx": flex.detail_message(derivs, pending, big, long_desc, ledger_url=LEDGER_URL,
+                                                report_url=REPORT_URL, fx_buttons=FX_FIX_SAMPLE),
         "settle_detail_wide": wide_matrix(),
         "details": flex.details_message(rows, "2027-01-09 明細", 3, fmt.detail_totals(rows),
                                         "目前餘額：帥哥馬克 +999999.99、Christopher -999999.99",
@@ -613,10 +638,10 @@ def stress_cases() -> dict:
                                              "你是指誰？", [("m1", "Christopher Alexander"), ("m2", "Christina"),
                                                          ("m3", "Chris"), ("m4", "Christoph"), ("cancel", "取消")],
                                              "Tok3n_stress"),
-        "choice_foreign": foreign_preview("ZAR", "超級豪華海鮮大餐含龍蝦帝王蟹與香檳塔", [99999999],
+        "choice_foreign": foreign_preview("MXN", "超級豪華海鮮大餐含龍蝦帝王蟹與香檳塔", [99999999],
                                           "Christopher", "帥哥馬克、Christopher、阿明"),
         "choice_foreign_receipt": foreign_preview("OTHER", "Restoran Nasi Kandar Pelita Jalan Ampang", [99999999]),
-        "choice_foreign_multi": foreign_preview("SEK", "超級豪華海鮮大餐含龍蝦帝王蟹", [99999999] * 12),
+        "choice_foreign_multi": foreign_preview("MXN", "超級豪華海鮮大餐含龍蝦帝王蟹", [99999999] * 12),
         "choice_quote_edit": flex.choice_message(
             "✏️ 要這樣改 #9999 嗎？", ["指令：改 #9999 金額 999999.99", "指令：改 #9999 付款人 Christopher",
                                       "指令：改 #9999 分 帥哥馬克 Christopher 阿明 小王 阿傑"], "按「✅ 全部執行」才會生效",
@@ -628,6 +653,9 @@ def stress_cases() -> dict:
              "active": i % 5 != 0} for i in range(1, 13)], ["未登記：" + "、".join(["Christopher Alexander"] * 6)],
             "👥 成員"),
         "fx_image": flex.text_card(fx_stress[0], [flex.fx_set_button(fx_stress[1])]),
+        "fx_pending": fx_pending_sample(
+            99999999, 11800000, "Restoran Money Changer Jalan Ampang Sdn Bhd",
+            "⚠ 收據印的匯率換算是 1 MYR = 8.47458 TWD，跟實付金額算出的差超過 2%（多半是手續費）；結算建議用實付算出的匯率"),
         "fx_list": flex.text_card(fx_list_sample(99999999, 11800000, "Restoran Money Changer", 12)),
         "help": flex.help_message("MYR", 10, "每句都要先 @我。" + "先登記暱稱，人到齊後管理員確認名單。" * 4),
         "choice_options": options_preview("那個我們上次在雲頂高原那間超級豪華海鮮餐廳吃的龍蝦帝王蟹到底大家各自要付多少錢啊" * 2,

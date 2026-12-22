@@ -371,7 +371,7 @@ def test_form_message_redelivery_single_insert(bot, fake_line):
     ("📝 記帳：晚餐 1200 TWD｜付：Remus｜分：全部｜日期：2020-01-01", "日期"),
     (f"📝 記帳：晚餐 1200.123 TWD｜付：Remus｜分：全部｜日期：{TODAY}", "兩位小數"),
     (f"📝 記帳：晚餐 0 TWD｜付：Remus｜分：全部｜日期：{TODAY}", "大於 0"),
-    (f"📝 記帳：晚餐 1200 ZAR｜付：Remus｜分：全部｜日期：{TODAY}", "幣別"),
+    (f"📝 記帳：晚餐 1200 MXN｜付：Remus｜分：全部｜日期：{TODAY}", "幣別"),
     ("📝 記帳：晚餐 1200 TWD 我改過了", "格式"),
 ])
 def test_form_message_errors(bot, fake_line, text, needle):
@@ -626,7 +626,7 @@ def test_edit_message_permission_by_sender_not_text(bot, fake_line):
     (f"✏️ 修改 #1：晚餐 120 MYR｜付：Nobody｜分：全部｜日期：{TODAY}", "Nobody"),
     (f"✏️ 修改 #1：晚餐 120 MYR｜付：Remus｜分：阿明、阿明｜日期：{TODAY}", "重複"),
     (f"✏️ 修改 #1：晚餐 0 MYR｜付：Remus｜分：全部｜日期：{TODAY}", "大於 0"),
-    (f"✏️ 修改 #1：晚餐 120 ZAR｜付：Remus｜分：全部｜日期：{TODAY}", "幣別"),
+    (f"✏️ 修改 #1：晚餐 120 MXN｜付：Remus｜分：全部｜日期：{TODAY}", "幣別"),
     ("✏️ 修改 #1：晚餐 120 MYR 我改過了", "格式"),
 ])
 def test_edit_message_errors_reopen_same_entry(bot, fake_line, text, needle):

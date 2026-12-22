@@ -236,7 +236,7 @@ def test_one_twd_equals_33_krw_exact(ready):
 
 @pytest.mark.parametrize("arg,msg", [("1 JPY = 0.05 USD", "目前結算幣別是 TWD，請寫成 1 JPY = ? TWD"),
                                      ("1 TWD = 2 TWD", "兩邊都是 TWD"), ("1 TWD = 0 KRW", "匯率要大於 0"),
-                                     ("TWD 1", "結算幣別本身不用設匯率"), ("ZAR 1.7", "不支援的幣別 ZAR"),
+                                     ("TWD 1", "結算幣別本身不用設匯率"), ("MXN 1.7", "不支援的幣別 MXN"),
                                      ("JPY 0", "匯率要大於 0")])
 def test_rate_command_errors(ready, arg, msg):
     assert msg in ready.send(f"匯率 {arg}", user=ADMIN)
@@ -297,7 +297,7 @@ def test_bad_fx_set_postbacks_ignored():
     from app.worker.events import postback_command
     ok = postback_command({"postback": {"data": "cmd=fx_set&c=MYR&b=TWD&n=500&d=59"}})
     assert ok == ("fx_set", None, {"c": "MYR", "b": "TWD", "n": "500", "d": "59"})
-    for data in ("cmd=fx_set&c=MYR&b=MYR&n=1&d=1", "cmd=fx_set&c=ZAR&b=TWD&n=1&d=1", "cmd=fx_set&c=MYR&b=TWD&n=0&d=1",
+    for data in ("cmd=fx_set&c=MYR&b=MYR&n=1&d=1", "cmd=fx_set&c=MXN&b=TWD&n=1&d=1", "cmd=fx_set&c=MYR&b=TWD&n=0&d=1",
                  "cmd=fx_set&c=MYR&b=TWD&n=1&d=1&f=2", "cmd=fx_set&rate=123", "cmd=settle&cur=ZAR"):
         assert postback_command({"postback": {"data": data}}) is None
     assert postback_command({"postback": {"data": "cmd=settle_detail&cur=JPY"}}) == \
@@ -402,7 +402,7 @@ def send_receipt(bot, fake_extractor, mid, result, user="Uuser1"):
 def test_jpy_twd_receipt_and_set_button(ready, fake_extractor, fake_fx):
     fake_fx.body = {"rates": [{"currKey": "JPY|7", "cash": {"bid": "0.195", "ask": "0.2077"},
                                "update": "20261208110700"}]}
-    out = send_receipt(ready, fake_extractor, "800", fxr(frm="TWD", fa="1000", to="JPY", ta="4800"))
+    out = send_receipt(ready, fake_extractor, "800", fxr(frm="TWD", fa="1000", to="JPY", ta="4800"), user=ADMIN)
     assert "付 TWD 1,000.00 → 收 JPY 4,800" in out and "實際匯率 1 JPY = 0.208333 TWD" in out
     r = last_result(ready)
     assert r["fx_button"] == {"c": "JPY", "b": "TWD", "n": "5", "d": "24", "text": "0.208333"} and not r["excluded"]
@@ -445,7 +445,7 @@ def test_same_pair_same_result_whoever_paid():
 
 def test_usd_jpy_receipt_has_no_button_when_base_twd(ready, fake_extractor, fake_fx):
     out = send_receipt(ready, fake_extractor, "803", fxr(frm="USD", fa="100", to="JPY", ta="15000"))
-    assert "這張的幣別對不含結算幣別 TWD，目前結算用不到" in out
+    assert "這張的幣別對不含結算幣別 TWD，目前結算用不到" in out           # 查不到牌價核對 → 不列入，也不經美金
     assert "fx_button" not in last_result(ready)
 
 
@@ -654,7 +654,7 @@ def test_suggested_rate_commands_are_accepted(ready):
         src = settle_fx.choose_rate(conn, GROUP, "USD", "TWD")
     assert "1 USD = 31.6059 TWD" in text and "管理員請打：匯率 USD 31.6059（已四捨五入）" in text
     assert "匯率 USD 31.6059（已四捨五入）" in src.note
-    assert settle_fx.parse_rate("USD 31.6059", "TWD")[0] == "USD"
+    assert settle_fx.parse_rate("USD 31.6059", "TWD")[0] == ("USD", "TWD")
     rng = random.Random(7)
     for _ in range(300):
         value = Fraction(rng.randint(1, 10 ** 10), rng.randint(1, 10 ** 10))
@@ -664,7 +664,7 @@ def test_suggested_rate_commands_are_accepted(ready):
     assert "打：匯率 USD 31.6059（已四捨五入）" in fr.format_calc(c, None)
 
 
-@pytest.mark.parametrize("arg", ["ZAR 1.7", "zar 1.7", "1 ZAR = 2 TWD"])
+@pytest.mark.parametrize("arg", ["MXN 1.7", "mxn 1.7", "1 MXN = 2 TWD"])
 def test_explicit_unknown_code_handled_by_rule(ready, fake_extractor, arg):
     assert settle_fx.is_rate_syntax(arg)
     assert "不支援的幣別" in ready.send(f"匯率 {arg}", user=ADMIN)
@@ -693,10 +693,12 @@ def test_average_text_all_excluded_and_pair_without_base(ready):
     with ready.db() as conn:
         text = fr.average_text(conn, GROUP, "TWD")
     assert text.startswith("💱 換匯收據有 2 張，但都沒通過合理性檢查") and "不用於結算" in text
-    put_quote(ready, "JPY", 1_500_000, "USD", 10_000)                  # USD↔JPY，B＝TWD
+    put_quote(ready, "JPY", 1_500_000, "KRW", 15_000_000)              # JPY↔KRW，B＝TWD
+    put_quote(ready, "JPY", 1_500_000, "USD", 10_000)                  # USD↔JPY：經美金換算（FX-01）
     with ready.db() as conn:
-        text = fr.average_text(conn, GROUP, "TWD")
+        text = fr.average_text(conn, GROUP, "TWD", usd_leg=True)
     assert "這一對不含結算幣別 TWD，結算成 TWD 用不到" in text and "管理員請打" not in text
+    assert "沒有 JPY↔TWD 的收據、管理員也沒設 JPY 匯率時，結算會用這一對經美金換算成 TWD" in text
     assert "結算成 TWD 也會先用這個平均" not in text and "（另有 2 張沒通過合理性檢查，不列入平均）" in text
 
 
@@ -802,5 +804,5 @@ def test_rate_examples_never_use_base_currency(ready):
     assert settle_fx.rate_format("JPY") == "匯率格式：匯率 USD 數字（1 USD = ? JPY）、匯率 1 JPY = 數字 USD"
     set_group(ready, currency="JPY", settle_currency="JPY")
     assert "例：匯率 USD 數字（1 USD = ? JPY）" in ready.send("匯率 7", user=ADMIN)
-    assert "匯率 USD 數字" in ready.send("匯率 1 JPY = 2 ZAR", user=ADMIN)
+    assert "匯率 USD 數字" in ready.send("匯率 1 JPY = 2 MXN", user=ADMIN)
     assert "例：匯率 USD 數字（1 USD = ? JPY）" in ready.send("匯率")

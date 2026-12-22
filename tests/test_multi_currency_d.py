@@ -213,7 +213,7 @@ def test_settle_other_and_typed(bot, tap):
     bot.send("結算幣別 原幣", user=ADMIN, group=NEW)
     assert conf(bot)["settle_currency"] == "original"
     out = bot.send("結算幣別 南非幣", user=ADMIN, group=NEW)
-    assert "ZAR 沒有兆豐現鈔牌價" in out and conf(bot)["settle_currency"] == "original"
+    assert "ZAR 沒有兆豐牌價，不能當結算幣別" in out and conf(bot)["settle_currency"] == "original"
     out = bot.send("結算幣別 火星幣", user=ADMIN, group=NEW)
     assert "不認得「火星幣」" in out and conf(bot)["settle_currency"] == "original"
     out = bot.send("結算幣別", user=ADMIN, group=NEW)
@@ -229,7 +229,7 @@ def test_settle_typed_needs_editor(bot, tap):
 
 def test_group_conf_loads_any_supported_settle_currency(bot, tap):
     _ready(bot, tap)
-    for value, expect in (("USD", "USD"), ("original", "original"), ("ZAR", "TWD")):   # 不支援 → 預設
+    for value, expect in (("USD", "USD"), ("original", "original"), ("ZAR", "TWD"), ("MXN", "TWD")):   # 不能當結算幣別、不支援 → 預設
         _set(bot, settle_currency=value)
         with bot.db() as c:
             assert group_conf.load(c, NEW, bot.client.app_state.settings).settle_currency == expect

@@ -90,6 +90,7 @@ POSTBACKS: dict[str, str | None] = {
     "choice": None,                        # 回答待選問題
     "details": "command:明細",
     "fx_set": "command:匯率",
+    "fx_ok": None,                         # 〔確認這張〕：管理員確認成員傳的換匯收據，只有按鈕
     "forget": "command:忘記",
     "spending": "intent:query",            # view=spending
     "pending": "intent:query",             # view=pending
