@@ -6,9 +6,12 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import html
 import io
 import json
 import re
+import shutil
+import subprocess
 import zipfile
 from pathlib import Path
 from urllib.parse import unquote
@@ -23,7 +26,7 @@ from app.context import Ctx
 from app.fx_rates import FxClient
 from app.line_client import LineClient
 from app.main import create_app
-from tests.conftest import GROUP
+from tests.conftest import ADMIN, GROUP
 from tests.test_ledger_web import CHANNEL, LEDGER_ID, FakeVerifier, add_image_expense
 
 NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
@@ -207,7 +210,7 @@ def test_html_static_no_external_escaped(booked, client, settings):
 def test_html_content(booked, client, settings):
     text = get_html(client, settings, booked).text
     for want in ("總覽", "結算", "每日", "明細", "待確認（1 筆", "這是 ", "產生的快照", "待確認 1 筆", "修改紀錄",
-                 "金額從", "Remus", "阿明", "最少轉帳", "沒有收據檔", "旅程"):
+                 "金額從", "Remus", "阿明", "每筆怎麼算（MYR）", "沒有收據檔", "旅程"):
         assert want in text, want
     # 待確認帳另列：#5 在待確認區、不在明細區
     listed, pend = text.split('id=pending', 1)
@@ -226,7 +229,10 @@ def test_numbers_match_derive(booked, client, settings):
     for d in derivs:
         for m, p in d.people.items():
             row = next(r for r in settle_rows if r and r[0] == str(names[m]) and r[1] == d.currency)
-            assert [x.minor for x in row[2:5]] == [p.outlay, p.owed, p.net]
+            assert [x.minor for x in row[2:7]] == [
+                sum(v for _, v in p.paid), sum(v for _, v in p.repaid_out), sum(v for _, v in p.repaid_in),
+                p.owed, p.net]
+            assert row[2].minor + row[3].minor - row[4].minor == p.outlay
         for a, b, v in d.transfers:
             assert f"{d.currency} {report._amt(d.currency, v)}" in text
             assert any(r[:4] == [str(names[a]), d.currency, report.Num(v, d.currency), str(names[b])]
@@ -309,7 +315,7 @@ def test_xlsx_structure(booked, client, settings):
     assert ct.count("worksheet+xml") == 3 and "styles+xml" in ct
     detail = sheet_cells(z, 1)
     head = [v for _, _, v in detail[0]]
-    assert head[:10] == ["編號", "日期", "狀態", "分類", "說明", "商家", "幣別", "金額", "付款人", "分攤說明"]
+    assert head[:11] == ["編號", "日期", "狀態", "分類", "說明", "商家", "幣別", "金額", "付款人", "還款給", "分攤說明"]
     assert "Remus 份額" in head
     row4 = next(r for r in detail if r[0][2] == "4")
     texts = [v for _, _, v in row4]
@@ -512,3 +518,294 @@ def test_xlsx_detail_has_history(booked, client, settings):
     styles = ET.fromstring(z.read("xl/styles.xml"))
     xfs = styles.find("m:cellXfs", NS)
     assert int(xfs.get("count")) == len(xfs) and xfs[report.S_WRAP].find("m:alignment", NS).get("wrapText") == "1"
+
+
+# ---- RP-01：分帳計算讓人看得懂（手算例子＝設計稿）----
+
+@pytest.fixture
+def trip2(bot, client, settings):
+    """住宿 3000（Remus 付）、晚餐 800（阿明付）、阿明還 Remus 500、拉麵 JPY 5,200（Remus 付）；都是兩人平分。
+    TWD：阿明 → Remus 600；JPY：阿明 → Remus 2,600；1 JPY = 0.2089 TWD → 拉麵 1,086.28，合併 1,143.14。"""
+    bot.setup_roster()
+    bot.send("住宿 TWD 3000 我跟阿明分")
+    bot.send("晚餐 TWD 800 阿明付 我跟阿明分")
+    bot.send("還款 阿明 給 Remus TWD 500")
+    bot.send("拉麵 JPY 5200 我跟阿明分")
+    bot.send("匯率 JPY 0.2089", user=ADMIN)
+
+    def collect() -> report.ReportData:
+        return report.collect(client.app_state.db, settings, GROUP, trip(bot))
+    return bot, collect
+
+
+def plain(html_text: str) -> str:
+    return re.sub(r"\s", "", html.unescape(re.sub(r"<[^>]*>", "", html_text)))
+
+
+def settle_part(data) -> str:
+    """報告「結算」段落的純文字（去掉所有空白）。"""
+    text = report.render_html(data).decode()
+    return plain(text.split("<h2 id=settle>結算</h2>", 1)[1].split("<h2 id=daily>", 1)[0])
+
+
+# 夠 ledger.js 畫出總覽與推演表的最小 DOM：節點只記文字，樣式、事件都不管
+FAKE_DOM = """
+const [file, snap] = [process.argv[1], JSON.parse(process.argv[2])];
+class Node {
+  constructor() { this.nodeType = 1; this.kids = []; this.dataset = { dev: "1" }; this.value = ""; }
+  append(...k) { this.kids.push(...k); }
+  replaceChildren(...k) { this.kids = k; }
+  setAttribute() {} addEventListener() {}
+  set textContent(t) { this.kids = [t]; }
+  get textContent() { return this.kids.map((k) => (k.nodeType ? k.textContent : String(k))).join(""); }
+}
+const ids = {};
+global.document = { body: new Node(), createElement: () => new Node(), querySelectorAll: () => [],
+  getElementById: (id) => (ids[id] = ids[id] || new Node()) };
+global.window = { scrollTo() {} };
+global.location = { search: "?t=x", href: "http://x/" };
+global.fetch = async () => ({ ok: true, json: async () => snap });
+require(file);
+setTimeout(() => console.log(JSON.stringify([ids.overview.textContent, ids.matrix.textContent])), 20);
+"""
+
+
+def web_text(snap: dict) -> tuple[str, str]:
+    """同一份快照餵 ledger.js → (總覽, 推演表) 的純文字（去掉所有空白）。"""
+    out = subprocess.run(["node", "-e", FAKE_DOM, str(LEDGER_JS), json.dumps(snap, ensure_ascii=False)],
+                         capture_output=True, text=True, check=True).stdout
+    overview, matrix = (re.sub(r"\s", "", t) for t in json.loads(out))
+    return overview, matrix
+
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="沒有 node")
+PICK = "兩種付法，選一種就好不要兩種都轉，會重複付錢"
+
+
+def test_readable_settlement_by_hand(trip2):
+    text = settle_part(trip2[1]())
+    cards = [
+        PICK + "A各幣別分開付TWD600.00＋JPY2,600B全部換成台幣，一次付TWD1,143.14",
+        "A各幣別分開付｜TWDRemus還要收600.00付了3,000.00−已收到還款500.00−該負擔1,900.00"
+        "阿明還要付600.00付了800.00＋已還款500.00−該負擔1,900.00👉阿明→RemusTWD600.00",
+        "A各幣別分開付｜JPYRemus還要收2,600付了5,200−該負擔2,600阿明還要付2,600付了0−該負擔2,600"
+        "👉阿明→RemusJPY2,600",
+        "B全部換成台幣，一次付用的匯率：1JPY=0.2089TWD（管理員設定）"
+        "Remus還要收1,143.14付了4,086.28−已收到還款500.00−該負擔2,443.14"
+        "阿明還要付1,143.14付了800.00＋已還款500.00−該負擔2,443.14👉阿明→RemusTWD1,143.14",
+        "A🧮每筆怎麼算（TWD）", "A🧮每筆怎麼算（JPY）",
+        "B🧮每筆怎麼算（全部換成台幣）每人那欄＝這筆他該負擔多少。人多時往右滑看其他人→項目金額Remus阿明"
+        "#1住宿Remus付3,000.001,500.001,500.00#2晚餐阿明付800.00400.00400.00"
+        "#3💸還款阿明還給Remus500.00收500.00還500.00#4拉麵Remus付JPY5,200×0.20891,086.28543.14543.14"
+        "該負擔2,443.142,443.14付了＋還出去−收到還款3,586.281,300.00還要收／付收1,143.14付1,143.14"]
+    at = [text.index(c) for c in cards]                     # 每張都在，而且照這個順序
+    assert at == sorted(at) and at[0] == 0
+    assert text.index(cards[2]) == at[1] + len(cards[1])     # 中間沒有「原幣分開結算（參考）」小標
+    assert "參考" not in text and "驗算" not in text and "淨額" not in text
+
+
+def _one_currency(snap):
+    snap["merged"], snap["settlements"] = None, snap["settlements"][:1]
+
+
+def _missing_rate(snap):
+    snap.update(merged=None, fx_missing=True, fx_missing_codes=["JPY"])
+
+
+def _merged_even(snap):
+    d = snap["merged"]["settlements"][0]
+    d.update(transfers=[], offset=True)
+
+
+def _reverse_pair(snap):
+    t = snap["settlements"][1]["transfers"][0]
+    t["from"], t["to"] = t["to"], t["from"]
+
+
+def _other_payee(snap):
+    """同一個人付、收款的人不同：金額也不能並列。"""
+    snap["settlements"][1]["transfers"][0]["to"] = snap["members"][2]["id"]
+
+
+def _original_setting(snap):
+    snap["settle_currency"] = "original"
+
+
+def _received_more(snap):
+    """只收過還款的人：付了＋還出去−收到是負的，兩邊負號要一樣。"""
+    for d in snap["settlements"] + snap["merged"]["settlements"]:
+        for p in d["people"]:
+            p["paid"] = -12345
+
+
+def _all_square(snap):
+    for d in snap["settlements"] + snap["merged"]["settlements"]:
+        for p in d["people"]:
+            p["net"] = 0
+
+
+def _rounded_rate(snap):
+    snap["merged"]["rates"][0].update(rate="0.2089", num="4712", den="22556", note="要固定用這個匯率，請管理員打：X")
+
+
+CASES = [lambda snap: None, _one_currency, _missing_rate, _merged_even, _reverse_pair, _other_payee,
+         _original_setting, _received_more, _all_square, _rounded_rate]
+
+
+@pytest.mark.parametrize("change, titles, box", [
+    (CASES[0], ["A各幣別分開付｜TWD", "A各幣別分開付｜JPY", "B全部換成台幣，一次付用的匯率"], True),
+    (_original_setting, ["A各幣別分開付｜TWD", "A各幣別分開付｜JPY", "B全部換成台幣，一次付用的匯率"], True),
+    (_one_currency, ["結算｜TWD"], False),
+    (_missing_rate, ["結算成TWD需要匯率（缺JPY）", "結算｜TWD", "結算｜JPY"], False),
+    (_merged_even, ["全部換成台幣用的匯率", "換算成TWD後不用轉帳", "原幣分開結算（參考）", "結算｜TWD", "結算｜JPY",
+                    "每筆怎麼算（全部換成台幣）", "原幣分開的推演（參考）", "每筆怎麼算（TWD）"], False),
+])
+def test_two_ways_only_when_both_need_transfers(trip2, change, titles, box):
+    data = trip2[1]()
+    change(data.snap)
+    text = settle_part(data)
+    at = [text.index(t) for t in titles]
+    assert at == sorted(at)
+    assert text.startswith(PICK) is box and (PICK in text) is box
+    assert ("一次付" in text) is box and ("各幣別分開付" in text) is box
+    assert (report.XLSX_PICK in [r[0] for r in report.xlsx_rows(data)[1] if r]) is box
+
+
+@pytest.mark.parametrize("change", [_reverse_pair, _other_payee])
+def test_pick_box_amounts_only_same_direction(trip2, change):
+    data = trip2[1]()
+    assert report.two_ways(data.snap) == {"a": ["TWD 600.00", "JPY 2,600"], "b": "TWD 1,143.14"}
+    change(data.snap)
+    assert report.two_ways(data.snap) == {"a": [], "b": ""}
+    assert settle_part(data).startswith(PICK + "A各幣別分開付B全部換成台幣，一次付A各幣別分開付｜TWD")
+
+
+def test_matrix_first_column_sticks():
+    """手機往右滑時項目欄留在左邊（報告、網頁都要）。"""
+    for css in (report.CSS, LEDGER_HTML.read_text(encoding="utf-8")):
+        rule = re.search(r"table\.matrix th:first-child,\s*table\.matrix td:first-child\s*\{([^}]*)\}", css)[1]
+        assert "position:sticky;left:0;" in re.sub(r"\s", "", rule)
+
+
+def test_zero_net_text(trip2):
+    data = trip2[1]()
+    _all_square(data.snap)
+    text = settle_part(data)
+    assert text.count("Remus已結清付了") == 3 and text.count("還要收／付00") == 3 and "還要收0" not in text
+
+
+def test_paid_parts_add_up(booked, client, settings):
+    snap = report.collect(client.app_state.db, settings, GROUP, trip(booked)).snap
+    d = snap["settlements"][0]
+    assert len(d["people"]) == 4 and d["repayments"] == 1
+    for p in d["people"]:
+        paid, out, got = report.paid_parts(d, p["id"])
+        assert paid + out - got == p["paid"]
+
+
+@pytest.mark.parametrize("num, den, rate, want", [
+    ("0.2089", "1", "0.2089", "× 0.2089"), ("1", "4", "0.25", "× 0.25"), ("1E+2", "8", "12.5", "× 12.5"),
+    ("1", "3", "0.333333", "× 約 0.333333"), ("0.20890001", "1", "0.2089", "× 約 0.2089"),
+])
+def test_rate_times(num, den, rate, want):
+    r = {"num": num, "den": den, "rate": rate}
+    assert report.rate_times(r) == want
+    if shutil.which("node"):
+        js = "console.log(require(process.argv[1]).rateTimes(JSON.parse(process.argv[2])))"
+        assert subprocess.run(["node", "-e", js, str(LEDGER_JS), json.dumps(r)], capture_output=True, text=True,
+                              check=True).stdout.strip() == want
+
+
+@needs_node
+@pytest.mark.parametrize("change", CASES)
+def test_report_and_web_say_the_same(trip2, change):
+    """同一份快照：報告的結算段落＝網頁總覽的結算＋推演表，一字不差（網頁多管理員提示；缺匯率的說明兩邊本來就不同）。"""
+    data = trip2[1]()
+    change(data.snap)
+    overview, matrix = web_text(data.snap)
+    web = overview[overview.index("筆", overview.rindex("總支出")) + 1:].split("結算只是報表")[0]
+    ours = settle_part(data).split("結算只是報表")[0]
+    note = "要固定用這個匯率，請管理員打：X" if change is _rounded_rate else ""
+    assert note in web and "請管理員打" not in ours
+    web = web.replace(note, "")
+    if change is _missing_rate:
+        web, matrix = (t[t.index("先用原幣分開結算。") + len("先用原幣分開結算。"):] for t in (web, matrix))
+        ours = ours.split("用原幣分開結算。", 1)[1]
+    assert ours == web + matrix
+
+
+@needs_node
+def test_admin_hint_only_on_web(trip2):
+    """換匯收據、兆豐牌價的匯率帶「請管理員打…」：網頁有，報告（HTML、Excel）都沒有。"""
+    from decimal import Decimal
+
+    from app import fx_rates
+    bot, collect = trip2
+    with bot.db() as conn:
+        conn.execute("DELETE FROM fx_rates_set")
+        fx_rates.save_quotes(conn, {"JPY": fx_rates.Quote("JPY", Decimal("0.2"), Decimal("0.2089"),
+                                                          "2026-12-08 11:07")}, "2026-12-10T06:05:00.000Z")
+        conn.commit()
+    data = collect()
+    overview, _ = web_text(data.snap)
+    assert "請管理員打：匯率JPY0.2089" in overview and "用的匯率：兆豐現鈔賣出1JPY=0.2089TWD" in overview
+    html_text = report.render_html(data).decode()
+    assert "用的匯率：兆豐現鈔賣出 1 JPY = 0.2089 TWD（2026-12-08 11:07 牌價" in html_text
+    assert "請管理員打" not in html_text and "牌價每天變" not in html_text and "<script" not in html_text.lower()
+    cells = [str(c) for rows in report.xlsx_rows(data) for r in rows for c in r]
+    assert any("用的匯率：" in c for c in cells) and not any("管理員打" in c for c in cells)
+
+
+def test_xlsx_can_be_checked_by_hand(trip2):
+    bot, collect = trip2
+    bot.send("宵夜 JPY 1000 我跟阿明分")
+    with bot.db() as conn:
+        conn.execute("UPDATE expenses SET needs_review=1 WHERE seq_no=5")
+    z = zipfile.ZipFile(io.BytesIO(report.render_xlsx(collect())))
+    detail, settle = ([{re.match("[A-Z]+", ref)[0]: v for ref, _, v in row} for row in sheet_cells(z, i)] for i in (1, 2))
+    head = {v: k for k, v in detail[0].items()}
+    assert list(head) == ["編號", "日期", "狀態", "分類", "說明", "商家", "幣別", "金額", "付款人", "還款給", "分攤說明",
+                          "Remus 份額", "阿明 份額", "小王 份額", "阿傑 份額",
+                          "換算 TWD", "Remus TWD", "阿明 TWD", "小王 TWD", "阿傑 TWD", "修改紀錄"]
+    pick = ["金額", "付款人", "還款給", "Remus 份額", "阿明 份額", "小王 份額", "換算 TWD", "Remus TWD", "阿明 TWD"]
+    assert [[row.get(head[c]) for c in pick] for row in detail[1:]] == [
+        ["3000.00", "Remus", None, "1500.00", "1500.00", None, "3000.00", "1500.00", "1500.00"],
+        ["800.00", "阿明", None, "400.00", "400.00", None, "800.00", "400.00", "400.00"],
+        ["500.00", "阿明", "Remus", None, None, None, "500.00", None, None],
+        ["5200.00", "Remus", None, "2600.00", "2600.00", None, "1086.28", "543.14", "543.14"],
+        ["1000.00", "Remus", None, "500.00", "500.00", None, None, None, None]]                  # 待確認：換算留空
+    styles = {ref: s for row in sheet_cells(z, 1) for ref, s, _ in row}
+    assert [styles[head[c] + "5"] for c in ("金額", "Remus 份額", "換算 TWD", "Remus TWD")] == \
+        [str(s) for s in (report.S_INT, report.S_INT, report.S_DEC, report.S_DEC)]                # 拉麵：原幣 JPY、換算 TWD
+    rows = [list(r.values()) for r in settle]
+    at = rows.index(["B 全部換成台幣，一次付"])
+    assert rows[at + 1:at + 7] == [
+        ["用的匯率：1 JPY = 0.2089 TWD（管理員設定）"],
+        ["成員", "幣別", "付的帳", "還出去", "收到還款", "該負擔", "還要收(+)／付(−)"],
+        ["Remus", "TWD", "4086.28", "0.00", "500.00", "2443.14", "1143.14"],
+        ["阿明", "TWD", "800.00", "500.00", "0.00", "2443.14", "-1143.14"],
+        ["轉帳：付款的人", "幣別", "金額", "收款的人"], ["阿明", "TWD", "1143.14", "Remus"]]
+    assert [report.XLSX_PICK] in rows[:rows.index(["A 各幣別分開付｜TWD"])] and rows.index(["A 各幣別分開付｜JPY"]) < at
+    net = [row[-1] for row in sheet_cells(z, 2)[at + 3:at + 5]]
+    assert [s for _, s, _ in net] == [str(report.S_DEC_SIGNED)] * 2                                # 正數也寫 +
+    # 標題列篩選：autoFilter 緊接在 sheetData 後面，涵蓋整張明細；只有明細有
+    tags = [c.tag.split("}")[1] for c in ET.fromstring(z.read("xl/worksheets/sheet1.xml"))]
+    assert tags[-2:] == ["sheetData", "autoFilter"]
+    assert ET.fromstring(z.read("xl/worksheets/sheet1.xml")).find("m:autoFilter", NS).get("ref") == "A1:U6"
+    assert b"autoFilter" not in z.read("xl/worksheets/sheet2.xml")
+
+
+def test_xlsx_signed_format():
+    assert report._cell("A1", report.Num(114314, "TWD", signed=True)) == '<c r="A1" s="6"><v>1143.14</v></c>'
+    assert report._cell("A1", report.Num(-260000, "JPY", signed=True)) == '<c r="A1" s="5"><v>-2600.00</v></c>'
+    root = ET.fromstring(report._STYLES)
+    fmts = {f.get("numFmtId"): f.get("formatCode") for f in root.iter(f"{{{NS['m']}}}numFmt")}
+    xfs = root.find("m:cellXfs", NS)
+    assert int(xfs.get("count")) == len(xfs) == 7 and int(root.find("m:numFmts", NS).get("count")) == len(fmts)
+    assert [fmts[xfs[i].get("numFmtId")] for i in (report.S_INT_SIGNED, report.S_DEC_SIGNED)] == \
+        ["+#,##0;-#,##0;0", "+#,##0.00;-#,##0.00;0.00"]
+
+
+def test_xlsx_no_conversion_columns_without_merged(booked, client, settings):
+    data = report.collect(client.app_state.db, settings, GROUP, trip(booked))
+    assert data.snap["merged"] is None and not any("換算" in h for h in report.xlsx_rows(data)[0][0])

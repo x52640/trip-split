@@ -100,7 +100,7 @@ def run(data_dir: Path, log=print) -> dict:
         say("嵐山小火車 7200 全部分", "Umark", 22, 10)
         photo("03_jp_drugstore_taxfree.jpg", "9002", "Uming", 22, 15, 10)
         ext.results = [result(receipt_of("03_jp_drugstore_taxfree.jpg", merchant="くすりのミナトヤ",
-                                         category="shopping"))]
+                                         category="shopping"), participants=["m3", "m4"])]
         out["entry_drugstore"] = say("我跟小王分", "Uming", 22, 15, 11, quoted="9002")
         say("章魚燒 2400 全部分", "Uwang", 22, 18)
         say("環球影城門票 39600 全部分", "Umark", 23, 9)
