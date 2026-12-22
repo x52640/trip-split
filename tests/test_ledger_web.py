@@ -410,10 +410,7 @@ def test_js_filters():
         capture_output=True, text=True, check=True).stdout)
     assert out["f"] == [[1, 2, 12], [1], [1, 12], [1], [2], [2, 12], [1], [2], [12], [1]]
     assert out["fmt"] == ["0.00", "0.05", "−1,234.56", "1,000,000.00"]
-    assert out["cells"] == [{"text": "5.00", "payer": True}, {"text": "—", "payer": False},
-                            {"text": "3.00", "payer": True}, {"text": "還 7.00", "payer": True},
-                            {"text": "收 7.00", "payer": False}, {"text": "—", "payer": False},
-                            {"text": "付", "payer": True}]
+    assert out["cells"] == ["5.00", "—", "3.00", "還 7.00", "收 7.00", "—", "—"]      # 付款人沒分到也是「—」
     assert out["opts"]["dates"] == ["2027-01-10", "2027-01-09"]
     assert out["opts"]["categories"][0] == ["food", "吃"] and out["opts"]["members"] == [["1", "R"]]
 
@@ -466,8 +463,8 @@ def test_js_sections_order():
               " L.sectionsInOrder({settle_currency: 'TWD', fx_missing: true}, [], O, '原幣'),"
               " L.sectionsInOrder({settle_currency: 'original'}, T, O, '原幣'),"
               " L.sectionsInOrder({settle_currency: 'original', fx_missing: true}, [], O, '原幣'),"
-              " L.rateLine({rates: [{code: 'MYR', label: 'X', note: 'N'}]}),"
-              " L.rateLine({rates: [{code: 'MYR', label: 'X', note: null}, {code: 'JPY', label: 'Y', note: 'N'}]}),"
+              " [L.rateLine, L.rateNote].map((f) => f({rates: [{label: '匯率 X', note: 'N'}]})),"
+              " [L.rateLine, L.rateNote].map((f) => f({rates: [{label: 'X', note: null}, {label: 'Y', note: 'N'}]})),"
               " L.sectionsInOrder({settle_currency: 'JPY', fx_missing: true, fx_missing_codes: ['KRW']}, [], O, '原幣'),"
               " L.transferEmpty({currency: 'TWD', offset: true}), L.transferEmpty({currency: 'TWD', offset: false}),"
               " [L.fmt(120000, 'JPY'), L.fmt(120050, 'JPY'), L.fmt(120000, 'TWD'), L.fmt(-125000000000, 'IDR')]]))")
@@ -476,7 +473,7 @@ def test_js_sections_order():
     assert out[0] == ["T", "原幣", "O"]
     assert out[1][0].startswith("結算成 TWD 需要匯率") and out[1][1:] == ["O"]
     assert out[2] == ["O", "T"] and out[3] == ["O"]
-    assert out[4] == "X；MYR 逐筆換算。N" and out[5] == "X；Y；MYR、JPY 逐筆換算。N"
+    assert out[4] == ["用的匯率：X", "N"] and out[5] == ["用的匯率：X；Y", "N"]
     assert out[6][0].startswith("結算成 JPY 需要匯率（缺 KRW）：管理員在群組 @我 匯率 KRW 數字") and out[6][1:] == ["O"]
     assert out[7] == "換算成 TWD 後不用轉帳" and out[8] == "已結清 🎉"                    # §5.4（LINE 與網頁同措辭）
     assert out[9] == ["1,200", "1,200.50", "1,200.00", "−1,250,000,000"]                  # 零小數幣別不顯示小數

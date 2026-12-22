@@ -7,7 +7,7 @@
 <title>旅程帳本</title>
 <style>
   :root { --green: #06C755; --text: #111; --grey: #8c8c8c; --line: #e5e5e5; --bg: #f5f6f7; --red: #e5383b;
-          --blue: #2F6FED; --amber: #b26a00; --chip: #f0f2f4; }
+          --amber: #b26a00; --chip: #f0f2f4; }
   * { box-sizing: border-box; }
   body { margin: 0; font: 15px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; color: var(--text); background: var(--bg); }
   header { position: sticky; top: 0; z-index: 5; background: #fff; border-bottom: 1px solid var(--line); }
@@ -26,12 +26,22 @@
   .big { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
   .sub { font-size: 12px; color: var(--grey); }
   .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .pos { color: var(--green); } .neg { color: var(--red); }
+  .pos { color: #059c43; } .neg { color: var(--red); }
   table { border-collapse: collapse; width: 100%; }
   th, td { padding: 6px 4px; border-bottom: 1px solid var(--line); font-size: 14px; }
   th { font-weight: 500; color: var(--grey); font-size: 12px; text-align: left; }
   th.num { text-align: right; }
-  .transfer { padding: 6px 0; font-size: 15px; }
+  .sub.rate { white-space: pre-line; }
+  .pick { background: #eafaf0; border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  .pick .sub { margin-bottom: 6px; }
+  .pick .r { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid #cdebd8; }
+  .pick .r b { text-align: right; }
+  .ab { display: inline-block; background: var(--green); color: #fff; border-radius: 6px; padding: 0 7px; font-size: 13px; font-weight: 700; margin-right: 6px; }
+  .person { padding: 8px 0; border-top: 1px solid #eee; }
+  .person .n { display: flex; justify-content: space-between; gap: 8px; font-weight: 700; }
+  .person .n span:first-child { min-width: 0; overflow-wrap: anywhere; } .person .n span:last-child { white-space: nowrap; }
+  .person .f { font-size: 13px; color: #555; overflow-wrap: anywhere; }
+  .transfer { padding: 8px 10px; background: var(--chip); border-radius: 8px; margin-top: 6px; overflow-wrap: anywhere; }
   .banner { background: #fff4e5; color: var(--amber); border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; font-size: 13px; white-space: pre-line; }
   .banner.err { background: #fdecec; color: var(--red); }
   h2.section { font-size: 14px; color: #666; margin: 18px 4px 8px; }
@@ -47,12 +57,12 @@
   .bar { height: 8px; background: #EDEFF2; border-radius: 4px; overflow: hidden; }
   .bar > div { height: 100%; background: var(--green); }
   .scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }   /* 不往卡片邊緣外延：首欄固定時左邊才不會露出後面的格子 */
-  /* 推演表：表格寬＝內容寬（不硬塞進螢幕），超出就在 .scroll 裡左右滑；首欄固定 8em、可換行、固定在左邊 */
+  /* 推演表：表格寬＝內容寬（不硬塞進螢幕），超出就在 .scroll 裡左右滑；首欄固定 10em、可換行、固定在左邊 */
   table.matrix { width: max-content; min-width: 100%; }
-  table.matrix th, table.matrix td { font-size: 12px; padding: 5px 6px; white-space: nowrap; }
+  table.matrix th, table.matrix td { font-size: 12px; padding: 5px 6px; white-space: nowrap; vertical-align: top; }
   table.matrix th:first-child, table.matrix td:first-child { position: sticky; left: 0; background: #fff; z-index: 1;
-    width: 8em; min-width: 8em; max-width: 8em; white-space: normal; overflow-wrap: anywhere; box-shadow: 1px 0 0 var(--line); }
-  table.matrix td.payer { color: var(--blue); font-weight: 600; }
+    width: 10em; min-width: 10em; max-width: 10em; white-space: normal; overflow-wrap: anywhere; box-shadow: 1px 0 0 var(--line); }
+  table.matrix .g { color: #777; font-size: 11px; }
   table.matrix tr.foot td { font-weight: 600; background: #fafafa; }
   table.matrix tr.foot td:first-child { background: #fafafa; }
   .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 10; display: flex; align-items: flex-end; justify-content: center; }

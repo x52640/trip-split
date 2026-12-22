@@ -23,6 +23,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from urllib.parse import quote
 
@@ -192,15 +193,12 @@ def _one_line(text: str | None) -> str:
 
 
 def _amt(cur: str | None, minor: int) -> str:
-    return currency.format_amount(cur, minor)
+    """同 ledger.js fmt（負號用「−」）。"""
+    return currency.format_amount(cur, minor).replace("-", "−")
 
 
 def _money(cur: str, minor: int) -> str:
     return f"{cur} {_amt(cur, minor)}"
-
-
-def _signed(cur: str, minor: int) -> str:
-    return ("+" if minor > 0 else "") + _amt(cur, minor)
 
 
 def _names(snap: dict) -> dict[int, str]:
@@ -208,11 +206,14 @@ def _names(snap: dict) -> dict[int, str]:
 
 
 def rate_line(merged: dict) -> str:
-    """同 ledger.js rateLine。"""
-    rates = merged.get("rates") or []
-    notes = list(dict.fromkeys(r["note"] for r in rates if r.get("note")))
-    return ("；".join(r["label"] for r in rates) + "；" + "、".join(r["code"] for r in rates) + " 逐筆換算"
-            + ("。" + "。".join(notes) if notes else ""))
+    """同 ledger.js rateLine。要管理員操作的 note 不放進報告（快照已固定）。"""
+    return "用的匯率：" + "；".join(r["label"].removeprefix("匯率 ") for r in merged["rates"])
+
+
+def rate_times(rate: dict) -> str:
+    """同 ledger.js rateTimes：顯示的匯率四捨五入過（≠ num／den）就寫「約」。"""
+    exact = Fraction(rate["rate"]) * Fraction(rate["den"]) == Fraction(rate["num"])
+    return ("× " if exact else "× 約 ") + rate["rate"]
 
 
 def no_fx_text(snap: dict) -> str:
@@ -223,34 +224,105 @@ def no_fx_text(snap: dict) -> str:
     return f"結算成 {snap['settle_currency']} 需要匯率（缺 {'、'.join(codes)}），下面用原幣分開結算。"
 
 
+PICK_TITLE = "兩種付法，選一種就好"
+PICK_SUB = "不要兩種都轉，會重複付錢"
 ORIG_TITLE = "💰 原幣分開結算（參考）"
+ORIG_MATRIX_TITLE = "🧮 原幣分開的推演（參考）"
+MATRIX_SUB = "每人那欄＝這筆他該負擔多少。人多時往右滑看其他人 →"
 
 
-def sections(snap: dict) -> list[tuple[str, dict | None, str | None]]:
-    """結算區塊順序（同 ledger.js sectionsInOrder）：(標題, 推演 JSON, 匯率說明)；推演 None＝提示列。"""
-    merged = [(f"💱 合併成 {d['currency']} 結算（{d['count']} 筆）", d, rate_line(snap["merged"]))
-              for d in (snap["merged"] or {}).get("settlements", [])]
-    orig = [(f"💰 結算 {d['currency']}（{d['count']} 筆" + (f"，含 {d['repayments']} 筆還款" if d["repayments"]
-                                                            else "") + "）", d, None) for d in snap["settlements"]]
-    if snap["settle_currency"] != "original" and merged:
-        return merged + ([(ORIG_TITLE, None, None)] if orig else []) + orig
-    if snap["settle_currency"] != "original":
-        hint = [(no_fx_text(snap), None, None)] if snap.get("fx_missing") or snap.get("fx_unsafe") else []
-        return hint + orig
-    return orig + merged
+def two_ways(snap: dict) -> dict | None:
+    """同 ledger.js twoWays：原幣分開、合併兩邊都要轉帳 → {"a": [金額…], "b": 金額}，否則 None。
+    全部轉帳都是同一對人同方向才給金額（方向不同時加在一起會誤導），其他情況金額是空的。"""
+    orig = [d for d in snap["settlements"] if d["transfers"]]
+    merged = [d for d in (snap["merged"] or {}).get("settlements", []) if d["transfers"]]
+    if not orig or not merged:
+        return None
+    if len({(t["from"], t["to"]) for d in orig + merged for t in d["transfers"]}) > 1:
+        return {"a": [], "b": ""}
+    a, b = ([_money(d["currency"], d["transfers"][0]["amount"]) for d in ds] for ds in (orig, merged))
+    return {"a": a, "b": b[0]}
 
 
-def matrix_cell(row: dict, member: int, cur: str) -> tuple[str, bool]:
+def all_in(cur: str) -> str:
+    """同 ledger.js allIn。"""
+    return f"全部換成{'台幣' if cur == 'TWD' else ' ' + cur}"
+
+
+def settle_title(d: dict, merged: bool, dual: bool) -> tuple[str, str]:
+    """同 ledger.js settleTitle：(A／B 標籤, 標題)；只有一種付法時沒有標籤。"""
+    if merged:
+        return ("B", f"{all_in(d['currency'])}，一次付") if dual else ("", all_in(d["currency"]))
+    return ("A", f"各幣別分開付｜{d['currency']}") if dual else ("", f"結算｜{d['currency']}")
+
+
+def matrix_title(d: dict, merged: bool, dual: bool) -> tuple[str, str]:
+    """同 ledger.js matrixTitle。"""
+    return (("B" if merged else "A") if dual else "",
+            f"🧮 每筆怎麼算（{all_in(d['currency']) if merged else d['currency']}）")
+
+
+def sections(snap: dict, orig_title: str = ORIG_TITLE) -> list[tuple[str, dict | None, bool]]:
+    """結算區塊順序（同 ledger.js sectionsInOrder）：(小標或提示, 推演 JSON, 是不是合併)；推演 None＝小標／提示列。"""
+    merged = [("", d, True) for d in (snap["merged"] or {}).get("settlements", [])]
+    orig = [("", d, False) for d in snap["settlements"]]
+    if two_ways(snap) or snap["settle_currency"] == "original":
+        return orig + merged
+    if merged:
+        return merged + ([(orig_title, None, False)] if orig else []) + orig
+    hint = [(no_fx_text(snap), None, False)] if snap.get("fx_missing") or snap.get("fx_unsafe") else []
+    return hint + orig
+
+
+def paid_parts(d: dict, member: int) -> tuple[int, int, int]:
+    """同 ledger.js paidParts：(付的帳, 還出去, 收到還款)，從推演的列加總；付的帳＋還出去−收到＝people.paid。"""
+    mine = [r for r in d["rows"] if r["payer"] == member]
+    return (sum(r["amount"] for r in mine if r["kind"] != "repayment"),
+            sum(r["amount"] for r in mine if r["kind"] == "repayment"),
+            sum(v for r in d["rows"] if r["kind"] == "repayment" for m, v in r["shares"] if m == member))
+
+
+def person_formula(d: dict, p: dict) -> str:
+    """同 ledger.js personFormula。"""
+    cur = d["currency"]
+    paid, out, got = paid_parts(d, p["id"])
+    return (f"付了 {_amt(cur, paid)}" + (f" ＋ 已還款 {_amt(cur, out)}" if out else "")
+            + (f" − 已收到還款 {_amt(cur, got)}" if got else "") + f" − 該負擔 {_amt(cur, p['owed'])}")
+
+
+def net_text(net: int, cur: str) -> str:
+    """同 ledger.js netText。"""
+    return f"還要{'收' if net > 0 else '付'} {_amt(cur, abs(net))}" if net else "已結清"
+
+
+def net_cell(net: int, cur: str) -> str:
+    """同 ledger.js netCell。"""
+    return f"{'收' if net > 0 else '付'} {_amt(cur, abs(net))}" if net else "0"
+
+
+def transfer_empty(d: dict) -> str:
+    """同 ledger.js transferEmpty。"""
+    return f"換算成 {d['currency']} 後不用轉帳" if d.get("offset") else "已結清 🎉"
+
+
+def row_notes(row: dict, exp: dict, cur: str, merged: dict | None, name) -> list[str]:
+    """同 ledger.js rowNotes：項目下面的小字（誰付的；換算過的帳再加原幣 × 匯率）。exp：快照 expenses 的同一筆。"""
+    who = name(row["payer"])
+    out = [f"{who} 還給 " + "、".join(name(m) for m, _ in row["shares"]) if row["kind"] == "repayment" else f"{who} 付"]
+    if exp["currency"] != cur:
+        rate = next(r for r in merged["rates"] if r["code"] == exp["currency"])
+        out.append(f"{_money(exp['currency'], exp['amount'])} {rate_times(rate)}")
+    return out
+
+
+def matrix_cell(row: dict, member: int, cur: str) -> str:
     """同 ledger.js matrixCell。"""
     share = next((v for m, v in row["shares"] if m == member), None)
-    payer = row["payer"] == member
-    if row["kind"] == "repayment":
-        if payer:
-            return f"還 {_amt(cur, row['amount'])}", True
-        return (f"收 {_amt(cur, share)}", False) if share is not None else ("—", False)
-    if share is not None:
-        return _amt(cur, share), payer
-    return ("付" if payer else "—"), payer
+    if row["kind"] == "repayment" and row["payer"] == member:
+        return f"還 {_amt(cur, row['amount'])}"
+    if share is None:
+        return "—"
+    return ("收 " if row["kind"] == "repayment" else "") + _amt(cur, share)
 
 
 def _md(d: datetime | date) -> str:
@@ -267,7 +339,7 @@ def _trip_text(data: ReportData) -> str:
 # ---- HTML ----
 
 CSS = """
-:root{--green:#06C755;--text:#111;--grey:#8c8c8c;--line:#e5e5e5;--bg:#f5f6f7;--red:#e5383b;--blue:#2F6FED;
+:root{--green:#06C755;--text:#111;--grey:#8c8c8c;--line:#e5e5e5;--bg:#f5f6f7;--red:#e5383b;
 --amber:#b26a00;--chip:#f0f2f4}
 *{box-sizing:border-box}
 body{margin:0;font:15px/1.5 -apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;color:var(--text);
@@ -277,10 +349,11 @@ h1{font-size:20px;margin:4px 0}
 h2{font-size:16px;margin:22px 4px 8px}
 h3{font-size:14px;margin:12px 0 6px}
 .card{background:#fff;border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.card>h3:first-child{margin-top:0;font-size:15px}
 .sub{font-size:12px;color:var(--grey)}
 .big{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.pos{color:var(--green)}.neg{color:var(--red)}
+.pos{color:#059c43}.neg{color:var(--red)}
 table{border-collapse:collapse;width:100%}
 th,td{padding:5px 4px;border-bottom:1px solid var(--line);font-size:14px;vertical-align:top}
 th{font-weight:500;color:var(--grey);font-size:12px;text-align:left}
@@ -288,12 +361,23 @@ th.num{text-align:right}
 .banner{background:#fff4e5;color:var(--amber);border-radius:10px;padding:8px 12px;margin:8px 0;font-size:13px}
 nav.toc{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 nav.toc a{background:var(--chip);color:var(--text);text-decoration:none;border-radius:8px;padding:4px 10px;font-size:13px}
-.transfer{padding:4px 0}
-.scroll{overflow-x:auto}
+.pick{background:#eafaf0;border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.pick .r{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #cdebd8}
+.pick .sub{margin-bottom:6px}.pick .r b{text-align:right}
+.ab{display:inline-block;background:var(--green);color:#fff;border-radius:6px;padding:0 7px;font-size:13px;
+font-weight:700;margin-right:6px}
+.person{padding:8px 0;border-top:1px solid #eee}
+.person .n{display:flex;justify-content:space-between;gap:8px;font-weight:700}
+.person .n span:first-child{min-width:0;overflow-wrap:anywhere}.person .n span:last-child{white-space:nowrap}
+.person .f{font-size:13px;color:#555;overflow-wrap:anywhere}
+.transfer{padding:8px 10px;background:var(--chip);border-radius:8px;margin-top:6px;overflow-wrap:anywhere}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
 table.matrix{width:max-content;min-width:100%}
 table.matrix th,table.matrix td{font-size:12px;white-space:nowrap}
-table.matrix td.payer{color:var(--blue);font-weight:600}
-table.matrix tr.foot td{font-weight:600;background:#fafafa}
+table.matrix th:first-child,table.matrix td:first-child{position:sticky;left:0;background:#fff;z-index:1;width:10em;
+min-width:10em;max-width:10em;white-space:normal;overflow-wrap:anywhere;box-shadow:1px 0 0 var(--line)}
+table.matrix .g{color:#777;font-size:11px}
+table.matrix tr.foot td,table.matrix tr.foot td:first-child{font-weight:600;background:#fafafa}
 details.item{background:#fff;border-radius:10px;padding:8px 12px;margin-bottom:8px}
 details.item summary{cursor:pointer;list-style-position:outside}
 .l1{display:flex;gap:8px}.l1 .d{flex:1;font-weight:600;overflow-wrap:anywhere}
@@ -313,47 +397,61 @@ img.receipt{display:block;max-width:100%;height:auto;border-radius:8px;margin-to
 CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
 
 
-def _people_table(d: dict, name) -> str:
+def _title(tag: str, text: str) -> str:
+    return "<h3>" + (f"<span class=ab>{tag}</span>" if tag else "") + f"{_e(text)}</h3>"
+
+
+def _sign_class(net: int) -> str:
+    return "pos" if net > 0 else "neg" if net < 0 else ""
+
+
+def _pick_box(snap: dict) -> str:
+    """二選一的說明框；只有一種付法 → 空字串。"""
+    ways = two_ways(snap)
+    if ways is None:
+        return ""
+    base = snap["merged"]["base"]
+    rows = (("A", "各幣別分開付", "<br>＋ ".join(ways["a"])), ("B", f"{all_in(base)}，一次付", ways["b"]))
+    return (f"<div class=pick><b>{PICK_TITLE}</b><div class=sub>{PICK_SUB}</div>" + "".join(
+        f"<div class=r><span><span class=ab>{tag}</span>{_e(text)}</span><b>{amounts}</b></div>"
+        for tag, text, amounts in rows) + "</div>")
+
+
+def _people(d: dict, name) -> str:
     cur = d["currency"]
-    rows = "".join(
-        f"<tr><td>{_e(name(p['id']))}</td><td class=num>{_amt(cur, p['paid'])}</td>"
-        f"<td class=num>{_amt(cur, p['owed'])}</td>"
-        f"<td class=\"num {'pos' if p['net'] > 0 else 'neg' if p['net'] < 0 else ''}\">{_signed(cur, p['net'])}</td></tr>"
-        for p in d["people"])
-    return ("<table><tr><th></th><th class=num>實際付出</th><th class=num>應負擔</th><th class=num>淨額</th></tr>"
-            + rows + "</table>")
+    return "".join(
+        f"<div class=person><div class=n><span>{_e(name(p['id']))}</span>"
+        f"<span class=\"{_sign_class(p['net'])}\">{net_text(p['net'], cur)}</span></div>"
+        f"<div class=f>{person_formula(d, p)}</div></div>" for p in d["people"])
 
 
 def _transfers(d: dict, name) -> str:
     if not d["transfers"]:
-        text = f"換算成 {d['currency']} 後不用轉帳" if d.get("offset") else "已結清 🎉"
-        return f"<div class=\"transfer pos\">{_e(text)}</div>"
+        return f"<div class=\"transfer pos\">{_e(transfer_empty(d))}</div>"
     return "".join(f"<div class=transfer>👉 {_e(name(t['from']))} → {_e(name(t['to']))} "
                    f"<b>{_money(d['currency'], t['amount'])}</b></div>" for t in d["transfers"])
 
 
-def _matrix(d: dict, name, desc: dict[int, str]) -> str:
-    cur, people = d["currency"], [p["id"] for p in d["people"]]
+def _matrix(d: dict, name, exps: dict[int, dict], merged: dict | None) -> str:
+    cur, people = d["currency"], d["people"]
     head = "<tr><th>項目</th><th class=num>金額</th>" + "".join(
-        f"<th class=num>{_e(name(m))}</th>" for m in people) + "</tr>"
+        f"<th class=num>{_e(name(p['id']))}</th>" for p in people) + "</tr>"
     body = []
     for r in d["rows"]:
-        label = "💸還款" if r["kind"] == "repayment" else (desc.get(r["seq"]) or "—")
-        cells = "".join(
-            f"<td class=\"num{' payer' if payer else ''}\">{_e(text)}</td>"
-            for text, payer in (matrix_cell(r, m, cur) for m in people))
-        body.append(f"<tr><td>#{r['seq']} {_e(label)}</td><td class=num>{_amt(cur, r['amount'])}</td>{cells}</tr>")
+        exp = exps[r["seq"]]
+        label = "💸還款" if r["kind"] == "repayment" else (exp["description"] or "—")
+        notes = "".join(f"<div class=g>{_e(t)}</div>" for t in row_notes(r, exp, cur, merged, name))
+        cells = "".join(f"<td class=num>{matrix_cell(r, p['id'], cur)}</td>" for p in people)
+        body.append(f"<tr><td>#{r['seq']} {_e(label)}{notes}</td><td class=num>{_amt(cur, r['amount'])}</td>{cells}</tr>")
 
-    def foot(label, vals):
-        return f"<tr class=foot><td>{label}</td><td></td>" + "".join(f"<td class=num>{v}</td>" for v in vals) + "</tr>"
-    by_id = {p["id"]: p for p in d["people"]}
-    feet = (foot("① 應負擔", [_amt(cur, by_id[m]["owed"]) for m in people])
-            + foot("② 實際付出", [_amt(cur, by_id[m]["paid"]) for m in people])
-            + foot("③ 淨額", [_signed(cur, by_id[m]["net"]) for m in people]))
-    check = f"④ 驗算：淨額加總 = {_amt(cur, d['check'])} " + ("✅" if d["check"] == 0 else "❌")
-    return (f"<details><summary>🧮 逐筆推演表</summary><div class=sub>藍字＝付款人；— 沒分攤</div>"
-            f"<div class=scroll><table class=matrix>{head}{''.join(body)}{feet}</table></div>"
-            f"<div class=note>{check}</div></details>")
+    def foot(label, cells):
+        return f"<tr class=foot><td>{label}</td><td></td>" + "".join(cells) + "</tr>"
+    feet = (foot("該負擔", [f"<td class=num>{_amt(cur, p['owed'])}</td>" for p in people])
+            + foot("付了＋還出去−收到還款", [f"<td class=num>{_amt(cur, p['paid'])}</td>" for p in people])
+            + foot("還要收／付", [f"<td class=\"num {_sign_class(p['net'])}\">{net_cell(p['net'], cur)}</td>"
+                             for p in people]))
+    return (f"<div class=sub>{MATRIX_SUB}</div><div class=scroll><table class=matrix>{head}{''.join(body)}{feet}"
+            "</table></div>")
 
 
 def _share_line(e: dict, name) -> str:
@@ -439,18 +537,24 @@ def render_html(data: ReportData, receipts: dict[int, list[str | None]] | None =
 
     # 結算
     out.append("<h2 id=settle>結算</h2>")
-    desc = {e["seq"]: e["description"] for e in snap["expenses"]}
     secs = sections(snap)
     if not secs:
         out.append("<div class=\"card empty\">沒有已確認的帳可以結算。</div>")
-    for title, d, rates in secs:
+    dual, exps = two_ways(snap) is not None, {e["seq"]: e for e in snap["expenses"]}
+    out.append(_pick_box(snap))
+    for text, d, is_merged in secs:
         if d is None:                       # 原幣分開的小標，或缺匯率／金額過大的提示
-            out.append(f"<h3>{_e(title)}</h3>" if title == ORIG_TITLE else f"<div class=banner>{_e(title)}</div>")
+            out.append(f"<h3>{_e(text)}</h3>" if text == ORIG_TITLE else f"<div class=banner>{_e(text)}</div>")
             continue
-        out.append(f"<div class=card><h3>{_e(title)}</h3>" + (f"<div class=sub>{_e(rates)}</div>" if rates else "")
-                   + _people_table(d, name)
-                   + ("<div class=note>實際付出＝付的帳＋還出去的錢−收到的還款</div>" if d["repayments"] else "")
-                   + "<h3>最少轉帳</h3>" + _transfers(d, name) + _matrix(d, name, desc) + "</div>")
+        out.append("<div class=card>" + _title(*settle_title(d, is_merged, dual))
+                   + (f"<div class=sub>{_e(rate_line(snap['merged']))}</div>" if is_merged else "")
+                   + _people(d, name) + _transfers(d, name) + "</div>")
+    for text, d, is_merged in sections(snap, ORIG_MATRIX_TITLE):
+        if d is not None:
+            out.append("<div class=card>" + _title(*matrix_title(d, is_merged, dual))
+                       + _matrix(d, name, exps, snap["merged"]) + "</div>")
+        elif text == ORIG_MATRIX_TITLE:     # 缺匯率的提示上面已經有了
+            out.append(f"<h3>{_e(text)}</h3>")
     if snap["settlements"]:
         out.append("<div class=note>結算只是報表，不代表已付款。</div>")
 
@@ -485,7 +589,7 @@ def render_html(data: ReportData, receipts: dict[int, list[str | None]] | None =
 
 _XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 MAX_CELL = 32767
-S_TEXT, S_INT, S_DEC, S_HEAD, S_WRAP = 0, 1, 2, 3, 4      # styles.xml 的 cellXfs 索引
+S_TEXT, S_INT, S_DEC, S_HEAD, S_WRAP, S_INT_SIGNED, S_DEC_SIGNED = range(7)      # styles.xml 的 cellXfs 索引
 
 
 _ESCAPE_LIKE = re.compile(r"_(?=x[0-9A-Fa-f]{4}_)")
@@ -510,9 +614,10 @@ def _col(i: int) -> str:
 
 @dataclass(frozen=True)
 class Num:
-    """金額：minor（最小單位整數）＋幣別 → 存主單位數值、依幣別小數位套格式。"""
+    """金額：minor（最小單位整數）＋幣別 → 存主單位數值、依幣別小數位套格式；signed＝正數也寫 +。"""
     minor: int
     cur: str | None
+    signed: bool = False
 
 
 @dataclass(frozen=True)
@@ -528,7 +633,8 @@ def _cell(ref: str, value, style: int | None = None) -> str:
         value, style = value.text, S_WRAP
     if isinstance(value, Num):
         v = str(Decimal(value.minor).scaleb(-2))
-        s = S_INT if currency.unit(value.cur) == 100 and value.minor % 100 == 0 else S_DEC
+        whole = currency.unit(value.cur) == 100 and value.minor % 100 == 0
+        s = (S_INT_SIGNED if whole else S_DEC_SIGNED) if value.signed else (S_INT if whole else S_DEC)
         return f"<c r=\"{ref}\" s=\"{s}\"><v>{v}</v></c>"
     if isinstance(value, int) and not isinstance(value, bool):
         return f"<c r=\"{ref}\"><v>{value}</v></c>"
@@ -537,7 +643,7 @@ def _cell(ref: str, value, style: int | None = None) -> str:
 
 
 def _sheet(rows: list[list], widths: list[int] | None = None, head_rows: set[int] = frozenset(),
-           freeze: bool = False) -> str:
+           freeze: bool = False, autofilter: bool = False) -> str:
     out = ["<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
            "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"]
     if freeze:
@@ -551,31 +657,39 @@ def _sheet(rows: list[list], widths: list[int] | None = None, head_rows: set[int
         style = S_HEAD if r in head_rows else None
         cells = "".join(_cell(f"{_col(c)}{r}", v, style) for c, v in enumerate(row))
         out.append(f"<row r=\"{r}\">{cells}</row>")
-    out.append("</sheetData></worksheet>")
+    out.append("</sheetData>")
+    if autofilter:                          # OOXML 規定在 sheetData 之後
+        out.append(f"<autoFilter ref=\"A1:{_col(len(rows[0]) - 1)}{len(rows)}\"/>")
+    out.append("</worksheet>")
     return "".join(out)
 
 
 _STYLES = (
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
     "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
-    "<numFmts count=\"2\"><numFmt numFmtId=\"164\" formatCode=\"#,##0\"/>"
-    "<numFmt numFmtId=\"165\" formatCode=\"#,##0.00\"/></numFmts>"
+    "<numFmts count=\"4\"><numFmt numFmtId=\"164\" formatCode=\"#,##0\"/>"
+    "<numFmt numFmtId=\"165\" formatCode=\"#,##0.00\"/>"
+    "<numFmt numFmtId=\"166\" formatCode=\"+#,##0;-#,##0;0\"/>"
+    "<numFmt numFmtId=\"167\" formatCode=\"+#,##0.00;-#,##0.00;0.00\"/></numFmts>"
     "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font>"
     "<font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>"
     "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill>"
     "<fill><patternFill patternType=\"gray125\"/></fill></fills>"
     "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"
     "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
-    "<cellXfs count=\"5\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
+    "<cellXfs count=\"7\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>"
     "<xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
     "<xf numFmtId=\"165\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
     "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/>"
     "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyAlignment=\"1\">"
-    "<alignment wrapText=\"1\" vertical=\"top\"/></xf></cellXfs>"
+    "<alignment wrapText=\"1\" vertical=\"top\"/></xf>"
+    "<xf numFmtId=\"166\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
+    "<xf numFmtId=\"167\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/></cellXfs>"
     "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>"
     "</styleSheet>")
 
 SHEET_NAMES = ("明細", "結算", "成員")
+XLSX_PICK = "兩種付法選一種就好，不要都轉"
 
 
 def _workbook_files(sheets: list[str]) -> dict[str, str]:
@@ -620,31 +734,47 @@ def xlsx_rows(data: ReportData) -> tuple[list[list], list[list], list[list]]:
         return names.get(mid, f"成員{mid}") if mid is not None else "?"
     members = snap["members"]
 
-    detail = [["編號", "日期", "狀態", "分類", "說明", "商家", "幣別", "金額", "付款人", "分攤說明",
-               *[f"{m['name']} 份額" for m in members], "修改紀錄"]]
+    def by_member(shares: dict, cur: str) -> list:
+        return [Num(shares[m["id"]], cur) if m["id"] in shares else None for m in members]
+    merged = snap["merged"]
+    base = merged["base"] if merged else None
+    converted = {r["seq"]: r for d in (merged or {}).get("settlements", []) for r in d["rows"]}
+
+    detail = [["編號", "日期", "狀態", "分類", "說明", "商家", "幣別", "金額", "付款人", "還款給", "分攤說明",
+               *[f"{m['name']} 份額" for m in members],
+               *([f"換算 {base}", *[f"{m['name']} {base}" for m in members]] if merged else []), "修改紀錄"]]
     for e in snap["expenses"]:
-        share = dict((m, v) for m, v in e["shares"])
-        detail.append([e["seq"], e["date"], "待確認（未計入結算）" if e["pending"] else "已確認",
-                       snap["categories"].get(e["category"], e["category"]), e["description"], e.get("merchant"),
-                       e["currency"], Num(e["amount"], e["currency"]), name(e["payer"]), e.get("split_note"),
-                       *[Num(share[m["id"]], e["currency"]) if m["id"] in share else None for m in members],
-                       Wrap("\n".join(f"{h['at']} {h['text']}" for h in e["history"]))])
+        repay = e["kind"] == "repayment"            # 還款不是份額：收款的人另外一欄，份額欄留空
+        row = [e["seq"], e["date"], "待確認（未計入結算）" if e["pending"] else "已確認",
+               snap["categories"].get(e["category"], e["category"]), e["description"], e.get("merchant"),
+               e["currency"], Num(e["amount"], e["currency"]), name(e["payer"]),
+               "、".join(name(m) for m, _ in e["shares"]) if repay else None, e.get("split_note"),
+               *by_member({} if repay else dict(e["shares"]), e["currency"])]
+        if merged:
+            c = converted.get(e["seq"])             # 待確認的帳不在合併結算裡 → 留空
+            row += [Num(c["amount"], base) if c else None, *by_member(dict(c["shares"]) if c and not repay else {}, base)]
+        detail.append([*row, Wrap("\n".join(f"{h['at']} {h['text']}" for h in e["history"]))])
 
     settle: list[list] = [[f"{_one_line(data.group_name) or '旅程帳本'}｜產生時間 {snap['snapshot_local']}（{snap['timezone']}）"
                            f"｜這是 {_md(datetime.fromisoformat(snap['today']))} 產生的快照"]]
     if snap["pending"]["count"]:
         settle.append([f"另有 {snap['pending']['count']} 筆待確認沒算進結算"])
-    for title, d, rates in sections(snap):
+    dual = two_ways(snap) is not None
+    if dual:
+        settle.append([XLSX_PICK])
+    for text, d, is_merged in sections(snap):
         settle.append([])
-        settle.append([title])
         if d is None:
+            settle.append([text])
             continue
-        if rates:
-            settle.append([rates])
+        settle.append([" ".join(filter(None, settle_title(d, is_merged, dual)))])
+        if is_merged:
+            settle.append([rate_line(merged)])
         cur = d["currency"]
-        settle.append(["成員", "幣別", "實際付出", "應負擔", "淨額"])
+        settle.append(["成員", "幣別", "付的帳", "還出去", "收到還款", "該負擔", "還要收(+)／付(−)"])
         for p in d["people"]:
-            settle.append([name(p["id"]), cur, Num(p["paid"], cur), Num(p["owed"], cur), Num(p["net"], cur)])
+            settle.append([name(p["id"]), cur, *[Num(v, cur) for v in paid_parts(d, p["id"])], Num(p["owed"], cur),
+                           Num(p["net"], cur, signed=True)])
         settle.append(["轉帳：付款的人", "幣別", "金額", "收款的人"])
         if not d["transfers"]:
             settle.append([f"換算成 {cur} 後不用轉帳" if d.get("offset") else "已結清"])
@@ -660,9 +790,9 @@ def xlsx_rows(data: ReportData) -> tuple[list[list], list[list], list[list]]:
 def render_xlsx(data: ReportData) -> bytes:
     detail, settle, roster = xlsx_rows(data)
     settle_heads = {i for i, row in enumerate(settle, 1) if row and row[0] in ("成員", "轉帳：付款的人")}
-    sheets = [_sheet(detail, [6, 11, 10, 10, 24, 18, 6, 12, 10, 24] + [12] * (len(detail[0]) - 11) + [60],
-                     {1}, True),
-              _sheet(settle, [20, 8, 14, 14, 14], settle_heads),
+    sheets = [_sheet(detail, [6, 11, 10, 10, 24, 18, 6, 12, 10, 10, 24] + [12] * (len(detail[0]) - 12) + [60],
+                     {1}, True, True),
+              _sheet(settle, [20, 8, 14, 14, 14, 14, 18], settle_heads),
               _sheet(roster, [20, 10], {1})]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:

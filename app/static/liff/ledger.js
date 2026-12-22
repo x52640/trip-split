@@ -2,7 +2,7 @@
  * - 打開時讀一次快照；之後只有按「重新整理」才再讀。不輪詢、不在背景更新、不寫 localStorage／IndexedDB／快取。
  * - 所有金額與結算都來自後端快照（跟 LINE 的「結算」同一套數字）；前端只做格式化與篩選。
  * - 資料一律用 textContent 放進畫面（不用 innerHTML），避免描述裡的字被當成 HTML。
- * 純函式（fmt、filterExpenses、filterOptions、matrixCell）匯出給 tests/test_ledger_web.py 用 node 測。 */
+ * 純函式匯出給 tests/test_ledger_web.py、tests/test_report.py 用 node 測；註明「同 report.py」的，下載報告用同樣的字。 */
 "use strict";
 
 /* 零小數幣別（快照 zero_decimal 會覆蓋；同 app/currency.py）：不顯示小數。 */
@@ -16,9 +16,7 @@ function fmt(minor, cur) {
   return sign + whole + "." + String(a % 100).padStart(2, "0");
 }
 
-function signed(minor, cur) {
-  return (minor > 0 ? "+" : "") + fmt(minor, cur);
-}
+const money = (cur, v) => cur + " " + fmt(v, cur);
 
 function memberNames(snap) {
   const out = {};
@@ -54,38 +52,121 @@ function filterOptions(snap) {
   };
 }
 
-/* 推演表一格：{text, payer}。份額數字；沒分攤「—」；付款人沒分到「付」；還款：付的人「還 X」、收的人「收 X」。 */
+/* 推演表一格（同 report.py matrix_cell）：份額數字；沒分攤「—」；還款：付的人「還 X」、收的人「收 X」。 */
 function matrixCell(row, memberId, cur) {
   const share = row.shares.find((s) => s[0] === memberId);
-  const payer = row.payer === memberId;
-  if (row.kind === "repayment") {
-    if (payer) return { text: "還 " + fmt(row.amount, cur), payer: true };
-    if (share) return { text: "收 " + fmt(share[1], cur), payer: false };
-    return { text: "—", payer: false };
+  if (row.kind === "repayment" && row.payer === memberId) return "還 " + fmt(row.amount, cur);
+  if (!share) return "—";
+  return (row.kind === "repayment" ? "收 " : "") + fmt(share[1], cur);
+}
+
+/* 推演表項目下面的小字（同 report.py row_notes）：誰付的；換算過的帳再加原幣 × 匯率。exp：snap.expenses 的同一筆。 */
+function rowNotes(row, exp, cur, merged, name) {
+  const out = [row.kind === "repayment" ? name(row.payer) + " 還給 " + row.shares.map((s) => name(s[0])).join("、")
+    : name(row.payer) + " 付"];
+  if (exp.currency !== cur) {
+    const rate = merged.rates.find((r) => r.code === exp.currency);
+    out.push(money(exp.currency, exp.amount) + " " + rateTimes(rate));
   }
-  if (share) return { text: fmt(share[1], cur), payer };
-  return { text: payer ? "付" : "—", payer };
+  return out;
 }
 
-if (typeof module !== "undefined") module.exports = { fmt, signed, filterExpenses, filterOptions, matrixCell, rateLine, sectionsInOrder, transferEmpty, noFxText };
+if (typeof module !== "undefined") {
+  module.exports = { fmt, filterExpenses, filterOptions, matrixCell, rowNotes, rateLine, rateNote, rateTimes, twoWays,
+    settleTitle, matrixTitle, paidParts, personFormula, netText, netCell, sectionsInOrder, transferEmpty, noFxText };
+}
 
-/* 合併結算的匯率說明：每個被換算的幣別一段（來源：管理員設定／換匯收據平均／bot 最近查到的兆豐牌價＋查詢時間）。 */
+/* 合併結算用的匯率（同 report.py rate_line）：來源是管理員設定／換匯收據平均／bot 最近查到的兆豐牌價＋查詢時間。 */
 function rateLine(merged) {
-  const rates = merged.rates || [];
-  const notes = Array.from(new Set(rates.map((r) => r.note).filter(Boolean)));
-  return rates.map((r) => r.label).join("；") + "；" + rates.map((r) => r.code).join("、") + " 逐筆換算" +
-    (notes.length ? "。" + notes.join("。") : "");
+  return "用的匯率：" + merged.rates.map((r) => r.label.replace(/^匯率 /, "")).join("；");
 }
 
-/* 沒有轉帳時的字：合併後剛好不用轉、但原幣分開還有餘額 →「換算成 X 後不用轉帳」（同 LINE；§5.4）。 */
+/* 給管理員的提示（怎麼固定匯率、牌價精度）：只有網頁有，報告不放。 */
+function rateNote(merged) {
+  return Array.from(new Set(merged.rates.map((r) => r.note).filter(Boolean))).join("\n");
+}
+
+/* 「× 0.2089」；顯示的匯率四捨五入過（≠ num／den）就寫「× 約 …」（同 report.py rate_times）。用整數比，不用浮點。 */
+function rateTimes(rate) {
+  const parts = (text) => {                    // 值＝digits × 10^-scale
+    const m = /^(\d+)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(text);
+    return { digits: m[1] + (m[2] || ""), scale: (m[2] || "").length - Number(m[3] || 0) };
+  };
+  const [r, num, den] = [parts(rate.rate), parts(rate.num), parts(rate.den)];
+  const gap = num.scale - r.scale - den.scale;
+  const left = BigInt(r.digits) * BigInt(den.digits + "0".repeat(Math.max(0, gap)));
+  const right = BigInt(num.digits + "0".repeat(Math.max(0, -gap)));
+  return (left === right ? "× " : "× 約 ") + rate.rate;
+}
+
+/* 原幣分開、合併兩邊都要轉帳 → {a: [金額…], b: 金額}，否則 null（同 report.py two_ways）。
+ * 全部轉帳都是同一對人同方向才給金額（方向不同時加在一起會誤導），其他情況金額是空的。 */
+function twoWays(snap) {
+  const need = (list) => (list || []).filter((d) => d.transfers.length);
+  const orig = need(snap.settlements);
+  const merged = need(snap.merged && snap.merged.settlements);
+  if (!orig.length || !merged.length) return null;
+  const pairs = new Set(orig.concat(merged).flatMap((d) => d.transfers.map((t) => t.from + ">" + t.to)));
+  if (pairs.size > 1) return { a: [], b: "" };
+  const [a, b] = [orig, merged].map((ds) => ds.map((d) => money(d.currency, d.transfers[0].amount)));
+  return { a, b: b[0] };
+}
+
+/* 同 report.py all_in。 */
+function allIn(cur) {
+  return "全部換成" + (cur === "TWD" ? "台幣" : " " + cur);
+}
+
+/* [A／B 標籤, 標題]；只有一種付法時沒有標籤（同 report.py settle_title）。 */
+function settleTitle(d, merged, dual) {
+  if (merged) return dual ? ["B", allIn(d.currency) + "，一次付"] : ["", allIn(d.currency)];
+  return dual ? ["A", "各幣別分開付｜" + d.currency] : ["", "結算｜" + d.currency];
+}
+
+/* 同 report.py matrix_title。 */
+function matrixTitle(d, merged, dual) {
+  return [dual ? (merged ? "B" : "A") : "", "🧮 每筆怎麼算（" + (merged ? allIn(d.currency) : d.currency) + "）"];
+}
+
+/* [付的帳, 還出去, 收到還款]，從推演的列加總；付的帳＋還出去−收到＝people.paid（同 report.py paid_parts）。 */
+function paidParts(d, id) {
+  const out = [0, 0, 0];
+  d.rows.forEach((r) => {
+    const repay = r.kind === "repayment";
+    if (r.payer === id) out[repay ? 1 : 0] += r.amount;
+    if (repay) r.shares.forEach((s) => { if (s[0] === id) out[2] += s[1]; });
+  });
+  return out;
+}
+
+/* 同 report.py person_formula。 */
+function personFormula(d, p) {
+  const [paid, out, got] = paidParts(d, p.id);
+  return "付了 " + fmt(paid, d.currency) + (out ? " ＋ 已還款 " + fmt(out, d.currency) : "") +
+    (got ? " − 已收到還款 " + fmt(got, d.currency) : "") + " − 該負擔 " + fmt(p.owed, d.currency);
+}
+
+/* 同 report.py net_text。 */
+function netText(net, cur) {
+  return net ? "還要" + (net > 0 ? "收 " : "付 ") + fmt(Math.abs(net), cur) : "已結清";
+}
+
+/* 同 report.py net_cell。 */
+function netCell(net, cur) {
+  return net ? (net > 0 ? "收 " : "付 ") + fmt(Math.abs(net), cur) : "0";
+}
+
+/* 沒有轉帳時的字：合併後剛好不用轉、但原幣分開還有餘額 →「換算成 X 後不用轉帳」（同 LINE、report.py transfer_empty；§5.4）。 */
 function transferEmpty(d) {
   return d.offset ? "換算成 " + d.currency + " 後不用轉帳" : "已結清 🎉";
 }
 
 /* 結算區塊的順序：結算幣別是幣別碼時合併結算放最前面、原幣分開放後面（加小標）；原幣設定則原幣在前。
+ * 兩種付法選一種（twoWays）時固定 A 原幣、B 合併，不加小標。同 report.py sections。
  * 要合併但缺匯率（或換算後金額過大）→ 最前面一個提示，接原幣。沒有 document（node 測試）時提示、小標是字串。 */
 function sectionsInOrder(snap, merged, orig, origTitle) {
   const hint = snap.fx_missing || snap.fx_unsafe ? [noFxHint(snap)] : [];
+  if (twoWays(snap)) return orig.concat(merged);
   if (snap.settle_currency !== "original" && merged.length) {
     return merged.concat(orig.length ? [subTitle(origTitle)] : [], orig);
   }
@@ -134,8 +215,8 @@ if (typeof document !== "undefined") (function () {
 
   const name = (id) => names[id] || "?";
   const short = (id) => (snap.members.find((m) => m.id === id) || {}).short || name(id);
-  const money = (cur, v) => cur + " " + fmt(v, cur);
-  const netCell = (v, cur) => el("td", { cls: "num " + (v > 0 ? "pos" : v < 0 ? "neg" : ""), text: v ? signed(v, cur) : fmt(0, cur) });
+  const signClass = (v) => (v > 0 ? "pos" : v < 0 ? "neg" : "");
+  const titled = ([tag, text]) => el("h2", {}, tag ? el("span", { cls: "ab", text: tag }) : null, text);
 
   function banner(text, err) {
     $("banner").textContent = text || "";
@@ -157,11 +238,19 @@ if (typeof document !== "undefined") (function () {
   }
 
   // ---- 總覽 ----
-  function peopleTable(d) {
-    return el("table", {},
-      el("tr", {}, el("th", { text: "" }), el("th", { cls: "num", text: "實際付出" }), el("th", { cls: "num", text: "應負擔" }), el("th", { cls: "num", text: "淨額" })),
-      d.people.map((p) => el("tr", {}, el("td", { text: name(p.id) }), el("td", { cls: "num", text: fmt(p.paid, d.currency) }),
-        el("td", { cls: "num", text: fmt(p.owed, d.currency) }), netCell(p.net, d.currency))));
+  function pickBox() {
+    const ways = twoWays(snap);
+    if (!ways) return [];
+    const row = (tag, text, amounts) => el("div", { cls: "r" }, el("span", {}, el("span", { cls: "ab", text: tag }), text), el("b", {}, amounts));
+    return [el("div", { cls: "pick" }, el("b", { text: "兩種付法，選一種就好" }), el("div", { cls: "sub", text: "不要兩種都轉，會重複付錢" }),
+      row("A", "各幣別分開付", ways.a.map((t, i) => (i ? [el("br"), "＋ " + t] : [t])).flat()),
+      row("B", allIn(snap.merged.base) + "，一次付", ways.b))];
+  }
+
+  function people(d) {
+    return d.people.map((p) => el("div", { cls: "person" },
+      el("div", { cls: "n" }, el("span", { text: name(p.id) }), el("span", { cls: signClass(p.net), text: netText(p.net, d.currency) })),
+      el("div", { cls: "f", text: personFormula(d, p) })));
   }
 
   function transfers(d) {
@@ -182,13 +271,13 @@ if (typeof document !== "undefined") (function () {
       kids.push(el("div", { cls: "banner", text: "⚠ 另有 " + snap.pending.count + " 筆待確認（" +
         snap.pending.amounts.map(([c, v]) => money(c, v)).join("、") + "）沒算進總支出與結算。要確認請在群組 @我 確認 #編號" }));
     }
-    const orig = snap.settlements.map((d) =>
-      el("div", { cls: "card" }, el("h2", { text: "💰 結算 " + d.currency + "（" + d.count + " 筆" + (d.repayments ? "，含 " + d.repayments + " 筆還款" : "") + "）" }),
-        peopleTable(d), d.repayments ? el("div", { cls: "note", text: "實際付出＝付的帳＋還出去的錢−收到的還款" }) : null,
-        el("h2", { text: "最少轉帳", style: "margin-top:12px" }), transfers(d)));
-    const merged = snap.merged ? snap.merged.settlements.map((d) =>
-      el("div", { cls: "card" }, el("h2", { text: "💱 合併成 " + d.currency + " 結算（" + d.count + " 筆）" }), el("div", { cls: "sub", text: rateLine(snap.merged) }),
-        peopleTable(d), el("h2", { text: "最少轉帳", style: "margin-top:12px" }), transfers(d))) : [];
+    kids.push(...pickBox());
+    const dual = !!twoWays(snap);
+    const card = (d, merged) => el("div", { cls: "card" }, titled(settleTitle(d, merged, dual)),
+      merged ? el("div", { cls: "sub rate", text: [rateLine(snap.merged), rateNote(snap.merged)].filter(Boolean).join("\n") }) : null,
+      people(d), transfers(d));
+    const orig = snap.settlements.map((d) => card(d, false));
+    const merged = snap.merged ? snap.merged.settlements.map((d) => card(d, true)) : [];
     sectionsInOrder(snap, merged, orig, "💰 原幣分開結算（參考）").forEach((k) => kids.push(k));
     if (snap.settlements.length) kids.push(el("div", { cls: "note", text: "結算只是報表，不代表已付款；還款請在群組 @我 還款 我 給 阿明 700。" }));
     box.replaceChildren(...kids);
@@ -267,33 +356,29 @@ if (typeof document !== "undefined") (function () {
   }
 
   // ---- 推演表 ----
-  function matrixTable(d, desc) {
-    const people = d.people.map((p) => p.id);
-    const head = el("tr", {}, el("th", { text: "項目" }), el("th", { cls: "num", text: "金額" }), people.map((m) => el("th", { cls: "num", text: short(m) })));
+  function matrixTable(d, exps) {
+    const head = el("tr", {}, el("th", { text: "項目" }), el("th", { cls: "num", text: "金額" }), d.people.map((p) => el("th", { cls: "num", text: short(p.id) })));
     const body = d.rows.map((r) => el("tr", {},
-      el("td", { text: "#" + r.seq + " " + (r.kind === "repayment" ? "💸還款" : (desc[r.seq] || "—")) }),
+      el("td", {}, "#" + r.seq + " " + (r.kind === "repayment" ? "💸還款" : (exps[r.seq].description || "—")),
+        rowNotes(r, exps[r.seq], d.currency, snap.merged, name).map((t) => el("div", { cls: "g", text: t }))),
       el("td", { cls: "num", text: fmt(r.amount, d.currency) }),
-      people.map((m) => { const c = matrixCell(r, m, d.currency); return el("td", { cls: "num" + (c.payer ? " payer" : ""), text: c.text }); })));
-    const foot = (label, vals, cell) => el("tr", { cls: "foot" }, el("td", { text: label }), el("td", {}), vals.map(cell));
+      d.people.map((p) => el("td", { cls: "num", text: matrixCell(r, p.id, d.currency) }))));
+    const foot = (label, cell) => el("tr", { cls: "foot" }, el("td", { text: label }), el("td", {}), d.people.map(cell));
     return el("table", { cls: "matrix" }, head, body,
-      foot("① 應負擔", d.people, (p) => el("td", { cls: "num", text: fmt(p.owed, d.currency) })),
-      foot("② 實際付出", d.people, (p) => el("td", { cls: "num", text: fmt(p.paid, d.currency) })),
-      foot("③ 淨額", d.people, (p) => netCell(p.net, d.currency)));
-  }
-
-  function matrixCard(d, title, sub, desc) {
-    return el("div", { cls: "card" }, el("h2", { text: title }), sub ? el("div", { cls: "sub", text: sub }) : null,
-      el("div", { cls: "sub", text: "藍字＝付款人；— 沒分攤；可左右滑" }),
-      el("div", { cls: "scroll" }, matrixTable(d, desc)),
-      el("div", { cls: "note", text: "④ 驗算：淨額加總 = " + fmt(d.check, d.currency) + (d.check === 0 ? " ✅" : " ❌") }),
-      el("h2", { text: "⑤ 轉帳", style: "margin-top:10px" }), transfers(d));
+      foot("該負擔", (p) => el("td", { cls: "num", text: fmt(p.owed, d.currency) })),
+      foot("付了＋還出去−收到還款", (p) => el("td", { cls: "num", text: fmt(p.paid, d.currency) })),
+      foot("還要收／付", (p) => el("td", { cls: "num " + signClass(p.net), text: netCell(p.net, d.currency) })));
   }
 
   function renderMatrix() {
-    const desc = {};
-    snap.expenses.forEach((e) => { desc[e.seq] = e.description; });
-    const orig = snap.settlements.map((d) => matrixCard(d, "🧮 結算推演 " + d.currency + "（" + d.count + " 筆）", null, desc));
-    const merged = snap.merged ? snap.merged.settlements.map((d) => matrixCard(d, "🧮 結算推演 合併成 " + d.currency + "（" + d.count + " 筆）", rateLine(snap.merged), desc)) : [];
+    const exps = {};
+    snap.expenses.forEach((e) => { exps[e.seq] = e; });
+    const dual = !!twoWays(snap);
+    const card = (d, merged) => el("div", { cls: "card" }, titled(matrixTitle(d, merged, dual)),
+      el("div", { cls: "sub", text: "每人那欄＝這筆他該負擔多少。人多時往右滑看其他人 →" }),
+      el("div", { cls: "scroll" }, matrixTable(d, exps)));
+    const orig = snap.settlements.map((d) => card(d, false));
+    const merged = snap.merged ? snap.merged.settlements.map((d) => card(d, true)) : [];
     const kids = sectionsInOrder(snap, merged, orig, "🧮 原幣分開的推演（參考）");
     if (snap.pending.count) kids.push(el("div", { cls: "note", text: "⚠ " + snap.pending.count + " 筆待確認沒算進來。" }));
     $("matrix").replaceChildren(...(kids.length ? kids : [el("div", { cls: "card empty", text: "還沒有已確認的帳可以推演" })]));
