@@ -160,7 +160,7 @@ def main() -> int:
 
         left = bot_messages(msgs["setup_country"], "09:00", 300)
         right = me_text(f"@{BOT} 設定", "11:00") + bot_messages(msgs["setup"], "11:00", 300)
-        shoot(*page([("第一次設定：bot 用按鈕帶路（① 選國家）", left), ("之後隨時：@ bot「設定」看目前設定", right)], 380),
+        shoot(*page([("第一次設定：bot 用按鈕帶路（① 選國家）", left), ("之後隨時：@ bot「設定」（有設定網頁時）", right)], 380),
               CARDS / "setup.jpg", tmp)
     return 0
 

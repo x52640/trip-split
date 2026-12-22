@@ -21,6 +21,7 @@ import hmac
 import json
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -502,6 +503,9 @@ def parse_repay(settings: Settings, group_id: str, text: str) -> RepayEntry:
 
 # ---- 設定網頁（2026-12-16）：「⚙️ 設定：國家 馬來西亞｜出發 2027-01-10｜回程 2027-01-18｜人數 4｜結算 TWD｜群組碼 K7Q2」----
 # 結算＝結算幣別（多幣別 §5.4）：幣別代碼或「原幣分開」；舊網頁不帶這段（不動）。
+# 修改時還可以帶（settings-cleanup §2，排在結算之後、群組碼之前；第一次設定不帶）：
+# 「結算後@ 開｜加共同管理員 小美(3)、阿傑(5)｜移除共同管理員 小安(4)」——只寫這次加誰、移除誰，不帶整份名單；
+# 括號裡是 member_id（認人靠它），名字用 setup_name 的寫法（給群組的人看，也用來發現開頁後改了名）。
 # 日期沒定寫「未定」。第一次設定帶全部欄位；之後修改只帶跟開頁時不同的欄位（國家／日期〔出發＋回程一起〕／人數，
 # 至少一段），沒帶的機器人不動（兩位管理員同時開表單，舊的那份不會蓋掉別人剛改的欄位）。
 # 群組碼＝群組 id 的 HMAC 取 4 碼（group_code）：機器人比對 webhook 的群組，貼錯群組不會套用。
@@ -513,7 +517,10 @@ SETUP_CODE = "群組碼 "
 _SETUP_MESSAGE = re.compile(r"^⚙️ 設定：(?:國家 (?P<country>[^｜\r\n]+)｜)?"
                             r"(?:出發 (?P<start>\d{4}-\d{2}-\d{2}|未定)｜回程 (?P<end>\d{4}-\d{2}-\d{2}|未定)｜)?"
                             r"(?:人數 (?P<members>\d{1,2})｜)?(?:結算 (?P<settle>原幣分開|[A-Z]{3})｜)?"
+                            r"(?:結算後@ (?P<mentions>開|關)｜)?"
+                            r"(?:加共同管理員 (?P<add>[^｜\r\n]+)｜)?(?:移除共同管理員 (?P<remove>[^｜\r\n]+)｜)?"
                             r"群組碼 (?P<code>[A-Z2-7]{4})$")
+_SETUP_PERSON = re.compile(r"([^｜：、()（）\r\n]+)\(([1-9][0-9]{0,8})\)")
 SETUP_SETTLE_ORIGINAL = "原幣分開"      # 設定訊息裡的 original
 
 
@@ -526,14 +533,44 @@ class SetupEntry:
     members: int | None = None      # None＝沒帶（不動）
     dates: bool = False             # 有沒有帶日期段（出發＋回程一起）
     settle: str | None = None       # 結算幣別：幣別代碼或 "original"；None＝沒帶（不動）
+    mentions: bool | None = None    # 結算後 @ 要轉帳的人；None＝沒帶（不動）
+    add_admins: tuple[tuple[int, str], ...] = ()        # 這次加的共同管理員（member_id, setup_name）
+    remove_admins: tuple[tuple[int, str], ...] = ()     # 這次移除的
 
     @property
     def complete(self) -> bool:
         return self.country is not None and self.dates and self.members is not None
 
+    @property
+    def edit_only(self) -> bool:
+        """有帶「之後修改」才有的段（第一次設定不收）。"""
+        return self.mentions is not None or bool(self.add_admins or self.remove_admins)
+
 
 def is_setup_message(text: str) -> bool:
     return isinstance(text, str) and text.startswith(SETUP_PREFIX)
+
+
+def setup_name(name: str) -> str:
+    """名字在設定訊息裡的寫法：會破壞格式的字（分隔符、括號、換行）和看不見的控制字元換成空白、空白收成一格；
+    什麼都不剩 → 「?」。開頁 API 給前端、機器人收到後比對，都用這一個（emoji 的連接字 U+200D 留著）。"""
+    kept = "".join(" " if c in "｜：、()（）" or (c != "\u200d" and unicodedata.category(c) in ("Cc", "Cf", "Cs")) else c
+                   for c in name or "")
+    return " ".join(kept.split()).strip("\u200d ") or "?"
+
+
+def _setup_people(value: str) -> tuple[tuple[int, str], ...]:
+    found = [_SETUP_PERSON.fullmatch(p) for p in value.split("、")]
+    if not all(found):
+        raise FormatError("設定訊息格式不對（請不要手動修改送出的文字）")
+    return tuple((int(m[2]), m[1]) for m in found)
+
+
+def _check_setup_people(e: SetupEntry) -> None:
+    """同一個人只能出現一次（重複、或同時在加入與移除 → 不知道要哪個）。"""
+    ids = [mid for mid, _ in (*e.add_admins, *e.remove_admins)]
+    if len(ids) != len(set(ids)):
+        raise FormatError("共同管理員裡同一個人出現兩次（請不要手動修改送出的文字）")
 
 
 def _iso_or_none(value: str | None) -> str | None:
@@ -565,6 +602,15 @@ def format_setup(e: SetupEntry) -> str:
         if e.settle != "original" and not re.fullmatch(r"[A-Z]{3}", e.settle):
             raise FormatError("結算幣別不對")
         parts.append(f"結算 {SETUP_SETTLE_ORIGINAL if e.settle == 'original' else e.settle}")
+    if e.mentions is not None:
+        parts.append(f"結算後@ {'開' if e.mentions else '關'}")
+    for word, people in (("加", e.add_admins), ("移除", e.remove_admins)):
+        texts = [f"{name}({mid})" for mid, name in people]
+        if not all(_SETUP_PERSON.fullmatch(t) for t in texts):
+            raise FormatError("共同管理員不對")
+        if texts:
+            parts.append(f"{word}共同管理員 {'、'.join(texts)}")
+    _check_setup_people(e)
     if not parts:
         raise FormatError("設定沒有變動")
     if not re.fullmatch(r"[A-Z2-7]{4}", e.code or ""):
@@ -574,15 +620,19 @@ def format_setup(e: SetupEntry) -> str:
 
 def parse_setup(text: str) -> SetupEntry:
     m = _SETUP_MESSAGE.match(text.strip()) if isinstance(text, str) else None
-    if not m or (m["country"] is None and m["start"] is None and m["members"] is None and m["settle"] is None) \
+    if not m or all(v is None for k, v in m.groupdict().items() if k != "code") \
             or (m["country"] is not None and not m["country"].strip()):
         raise FormatError("設定訊息格式不對（請不要手動修改送出的文字）")
     start, end = (None if m[k] in (None, UNDECIDED) else m[k] for k in ("start", "end"))
     if any(d is not None and _iso_or_none(d) != d for d in (start, end)):
         raise FormatError("日期不對（請不要手動修改送出的文字）")
     settle = "original" if m["settle"] == SETUP_SETTLE_ORIGINAL else m["settle"]
-    return SetupEntry(m["code"], m["country"].strip() if m["country"] else None, start, end,
-                      int(m["members"]) if m["members"] else None, m["start"] is not None, settle)
+    e = SetupEntry(m["code"], m["country"].strip() if m["country"] else None, start, end,
+                   int(m["members"]) if m["members"] else None, m["start"] is not None, settle,
+                   None if m["mentions"] is None else m["mentions"] == "開",
+                   *(_setup_people(m[k]) if m[k] else () for k in ("add", "remove")))
+    _check_setup_people(e)
+    return e
 
 
 def group_code(settings: Settings, group_id: str) -> str:

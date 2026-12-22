@@ -9,9 +9,12 @@
   （settings.is_owner_admin）；國家、日期、人數、結算後 @ → 再加上共同管理員；看摘要 → 任何人（唯讀）。
 每張卡片都有純文字備援（按鈕改放 quick reply）。
 
-設定網頁（2026-12-16，有 LIFF 時）：啟用後不出精靈，改一張〔⚙️ 開始設定〕（開 /setup 網頁）；摘要卡的改國家／
-日期／人數換成一顆〔⚙️ 修改設定〕；中途接回也給〔⚙️ 開始設定〕。網頁送出「⚙️ 設定：…」→ commands/liff_setup.py，
+設定網頁（2026-12-16，有 LIFF 時）：啟用後不出精靈，改一張〔⚙️ 開始設定〕（開 /setup 網頁）；摘要卡的設定
+按鈕換成一顆〔⚙️ 修改設定〕；中途接回也給〔⚙️ 開始設定〕。網頁送出「⚙️ 設定：…」→ commands/liff_setup.py，
 驗證與套用跟精靈同一套（下面的 start_error／end_error／dates_values／apply_members）。
+
+〔停用或刪除〕（step=stop，settings-cleanup §4）：延後、停用、現在就刪收在這一張（purge.stop_view），只有管理員本人能開；
+裡面的按鈕照舊各自再驗一次權限。舊卡片上的〔⏸ 停用記帳〕〔🛡 共同管理員〕…等按鈕照常能用。
 """
 
 from __future__ import annotations
@@ -30,8 +33,8 @@ from .group_conf import COMMON_COUNTRIES, COUNTRIES, MAX_MEMBERS, MIN_MEMBERS, S
 
 STEPS = {"enable", "later", "leave", "leave_yes", "country", "country_page", "start", "end", "dates_skip", "end_skip",
          "members", "mentions", "settle_cur", "settle_pick", "settle_other", "show", "edit", "coadmin",
-         "coadmin_toggle", "disable", "disable_yes"}
-OWNER_STEPS = {"enable", "later", "leave", "leave_yes", "coadmin", "coadmin_toggle", "disable", "disable_yes"}
+         "coadmin_toggle", "stop", "disable", "disable_yes"}
+OWNER_STEPS = {"enable", "later", "leave", "leave_yes", "coadmin", "coadmin_toggle", "stop", "disable", "disable_yes"}
 PRE_ENABLE_STEPS = {"enable", "later", "leave", "leave_yes"}     # 未啟用群組誰都能按（啟用＝沒核准就送申請）
 EDIT_STEPS = {"country", "country_page", "start", "end", "dates_skip", "end_skip", "members", "mentions", "settle_cur",
               "settle_pick", "settle_other", "edit"}
@@ -51,6 +54,7 @@ WEB_START_LABEL = "⚙️ 開始設定"                  # 設定網頁（2026-1
 WEB_EDIT_LABEL = "⚙️ 修改設定"
 WEB_INTRO = "管理員請按下面〔⚙️ 開始設定〕設定國家、旅程日期、人數（約 1 分鐘）"
 WEB_NOTE = "設定好我會把結果貼出來，大家再各按一下加入記帳"
+STOP_LABEL = "停用或刪除"
 SETTLE_LABEL = "💱 結算幣別"
 SETTLE_TEXT_WORD = "結算幣別"          # 〔其他幣別…〕之後打字：@我 結算幣別 日圓
 SETTLE_OTHER_LABEL = "其他幣別…"
@@ -131,10 +135,19 @@ def _button(action: dict, primary: bool = False) -> dict:
 
 
 def card(title: str, lines: list[str], actions: list[dict], accent: str = flex.DARK, per_row: int = 2,
-         primary: int = 0, note: str | None = None) -> dict | None:
-    """設定卡片：標題、「標籤：值」兩欄、灰色說明、按鈕（前 primary 顆用主色）。超過限制 → None。"""
-    body = flex._text_lines(lines) or [flex._t("—", "sm", color=flex.GREY)]
-    if note:
+         primary: int = 0, note: str | None = None, warn: str | None = None, note_last: bool = False,
+         sections: list[tuple[str, str, dict]] | None = None) -> dict | None:
+    """設定卡片：標題、「標籤：值」兩欄、灰色說明、按鈕（前 primary 顆用主色）。超過限制 → None。
+    warn：內文最前面一行紅字粗體。note_last：灰色說明放在按鈕下面。
+    sections：[(小標, 說明, 按鈕)…]，每顆按鈕放在自己那段下面（lines 只給 altText，actions 不另外排在底部）。"""
+    if sections:
+        body = [part for head, text, action in sections for part in _section(head, text, action)]
+        actions = []
+    else:
+        body = flex._text_lines(lines) or [flex._t("—", "sm", color=flex.GREY)]
+    if warn:
+        body.insert(0, flex._t(warn, "md", weight="bold", color=flex.RED, wrap=True))
+    if note and not note_last:
         body.append(flex._t(note, "xxs", color=flex.GREY, wrap=True, margin="md"))
     bubble = {"type": "bubble", "size": "mega",
               "header": {"type": "box", "layout": "vertical", "contents": [
@@ -144,12 +157,26 @@ def card(title: str, lines: list[str], actions: list[dict], accent: str = flex.D
         btns = [_button(a, i < primary) for i, a in enumerate(actions)]
         bubble["footer"] = {"type": "box", "layout": "vertical", "spacing": "sm",
                             "contents": flex._button_rows(btns, per_row)}
-    alt = "\n".join([title, *lines])
+        if note and note_last:
+            bubble["footer"]["contents"].append(flex._t(note, "xxs", color=flex.GREY, wrap=True, margin="md"))
+    alt = "\n".join([title, *([warn] if warn else []), *lines])
     return flex.message([bubble], alt if len(alt) <= flex.MAX_ALT else alt[: flex.MAX_ALT - 1] + "…")
 
 
-def _text(title: str, lines: list[str], note: str | None, actions: list[dict]) -> str:
-    out = [title, *lines] + ([note] if note else [])
+def _section(head: str, text: str, action: dict) -> list[dict]:
+    button = {k: v for k, v in _button(action).items() if k != "flex"}
+    return [flex._sep(), {"type": "box", "layout": "vertical", "spacing": "sm", "margin": "md", "contents": [
+        flex._t(head, "md", weight="bold", color=flex.DARK, wrap=True), flex._t(text, "sm", wrap=True), button]}]
+
+
+def view_card(view: tuple) -> dict | None:
+    """(title, lines, actions, opts) → 卡片（opts 的鍵＝card 的參數）。"""
+    title, lines, actions, opts = view
+    return card(title, lines, actions, **opts)
+
+
+def _text(title: str, lines: list[str], note: str | None, actions: list[dict], warn: str | None = None) -> str:
+    out = [title] + ([warn] if warn else []) + list(lines) + ([note] if note else [])
     if actions:
         out.append("（請按下方按鈕）")
     return "\n".join(out)
@@ -263,19 +290,16 @@ def web_start_view(action: dict, title: str = "✅ 已啟用記帳！") -> tuple
 
 def summary_view(view: dict, can_edit: bool, owner: bool, note: str | None = None, web: dict | None = None,
                  purge_actions: list[dict] | None = None, remind: str | None = None) -> tuple:
-    """web：有設定網頁 → 改國家／日期／人數三顆換成一顆〔⚙️ 修改設定〕（開網頁、預填目前值）。
-    purge_actions：〔⏳ 延後 14 天〕〔🗑 現在就刪〕〔🏁 結束這趟〕（purge.purge_buttons；settlement-report §5.4）。
+    """web：有設定網頁 → 只給一顆〔⚙️ 修改設定〕（綠色；國家、日期、人數、結算幣別、結算後 @、共同管理員都在網頁裡）；
+    沒有 → 每一項設定各一顆按鈕（沒有別的入口）。
+    purge_actions：接在後面的〔🏁 結束這趟〕〔停用或刪除〕／〔⏳ 延後 14 天〕（purge.purge_buttons）。
     remind：§5.2 的「📦 帳本將在 M/D 刪除，請先下載報告」（灰字最後一行）。"""
     actions = []
     if can_edit:
-        edit = [web] if web is not None else [pb("🌏 改國家", "edit", v="country"), pb("📅 改日期", "edit", v="dates"),
-                                               pb("👥 改人數", "edit", v="members")]
-        actions = [*edit,
-                   pb("🔔 結算後@ " + ("關掉" if view["mentions"] else "打開"), "mentions",
-                      v="0" if view["mentions"] else "1"),
-                   pb(SETTLE_LABEL, "settle_pick")]
-        if owner:
-            actions += [pb("🛡 共同管理員", "coadmin"), pb("⏸ 停用記帳", "disable")]
+        actions = [web] if web is not None else [
+            pb("🌏 改國家", "edit", v="country"), pb("📅 改日期", "edit", v="dates"), pb("👥 改人數", "edit", v="members"),
+            pb("🔔 結算後@ " + ("關掉" if view["mentions"] else "打開"), "mentions", v="0" if view["mentions"] else "1"),
+            pb(SETTLE_LABEL, "settle_pick"), *([pb("🛡 共同管理員", "coadmin")] if owner else [])]
     actions += purge_actions or []
     if note:
         tail = note
@@ -287,7 +311,8 @@ def summary_view(view: dict, can_edit: bool, owner: bool, note: str | None = Non
         tail = "（改設定不影響已經記的帳）"
     if remind:
         tail = f"{tail}\n{remind}"
-    return ("⚙️ 群組設定", summary_lines(view), actions, {"per_row": 2, "note": tail})
+    return ("⚙️ 群組設定", summary_lines(view), actions,
+            {"per_row": 1 if web is not None else 2, "primary": 1 if web is not None else 0, "note": tail})
 
 
 def coadmin_view(members: list[tuple[int, str, bool]]) -> tuple:
@@ -342,9 +367,8 @@ def disable_view(keep: str = "帳本會保留") -> tuple:
 def build(view: tuple, settings: Settings, result: dict, prefix: str | None = None) -> Reply:
     title, lines, actions, opts = view
     lines = ([prefix] if prefix else []) + list(lines)
-    msg = card(title, lines, actions, opts.get("accent", flex.DARK), opts.get("per_row", 2), opts.get("primary", 0),
-               opts.get("note")) if settings.settle_flex else None
-    text = _text(title, lines, opts.get("note"), actions)
+    msg = view_card((title, lines, actions, opts)) if settings.settle_flex else None
+    text = _text(title, lines, opts.get("note"), actions, opts.get("warn"))
     return Reply([text], {"command": "setup", **result}, messages=[msg] if msg else None,
                  quick=None if msg else (actions[:13] or None))
 
@@ -456,7 +480,7 @@ def summary(conn, settings: Settings, ctx: Ctx, note: str | None = None, prefix:
     view = view_of(conn, conf)
     if purge.deletion_on(settings) and conf.exists:
         view["retention"] = purge.md(group_conf.shown_delete_on(conf, purge.today_of(conf)))
-    actions = purge.purge_buttons(settings, conf, can, owner) if conf.enabled_at else []
+    actions = purge.purge_buttons(settings, conf, can, owner)
     return build(summary_view(view, can, owner, note, web, actions, remind), settings,
                  {"step": "show", "editable": can}, prefix)
 
@@ -558,6 +582,25 @@ def apply_members(conn, settings: Settings, ctx: Ctx, conf: GroupConf, n: int, e
     return done, confirmed
 
 
+def write_coadmins(conn, ctx: Ctx, conf: GroupConf, wanted: dict[int, bool]) -> None:
+    """共同管理員加減＋audit（每人一筆）。wanted：member_id → 要不要當；對現在的名單（conf）加減，沒提到的人不動，
+    已經是那樣的人不寫。權限、是不是可以指派的人由呼叫端先驗（按鈕：handle；設定網頁：liff_setup）。"""
+    co = set(conf.co_admins)
+    done = []
+    for mid, on in wanted.items():
+        uid = conn.execute("SELECT line_user_id FROM members WHERE group_id=? AND member_id=?",
+                           (ctx.group_id, mid)).fetchone()["line_user_id"]
+        if (uid in co) != on:
+            (co.add if on else co.discard)(uid)
+            done.append((mid, on))
+    if not done:
+        return
+    group_conf.update(conn, ctx.group_id, co_admin_user_ids=json.dumps(sorted(co)))
+    for mid, on in done:
+        ledger.audit(conn, ctx.group_id, ctx.event_id, "member", ctx.user_id or "", None,
+                     {"member_id": mid, "co_admin": int(not on)}, {"member_id": mid, "co_admin": int(on)})
+
+
 def _deleting(settings: Settings) -> bool:
     from . import purge
     return purge.deletion_on(settings)
@@ -578,6 +621,8 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
     if not conf.enabled:
         if not uid:
             return Reply([], {"command": "setup", "error": "disabled"})
+        if step == "stop" and settings.is_owner_admin(uid):      # 舊卡：停用中一樣找得到〔🗑 現在就刪〕（同 @我 的卡）
+            return enable_prompt(conn, settings, ctx)
         if step not in PRE_ENABLE_STEPS:
             if hosts.enable_check(conn, settings, conf, uid) not in ("ok", "limit"):
                 return Reply([], {"command": "setup", "error": "disabled"})
@@ -723,17 +768,14 @@ def handle(conn, settings: Settings, ctx: Ctx, step: str, params: dict) -> Reply
         if row is None or not row["line_user_id"]:
             return build(coadmin_view(_coadmin_members(conn, settings, conf)), settings,
                          {"step": "coadmin", "error": "member"}, "⚠ 找不到這位成員")
-        co = set(conf.co_admins)
-        uid_ = row["line_user_id"]
-        on = uid_ not in co
-        (co.add if on else co.discard)(uid_)
-        group_conf.update(conn, ctx.group_id, co_admin_user_ids=json.dumps(sorted(co)))
+        on = row["line_user_id"] not in conf.co_admins
+        write_coadmins(conn, ctx, conf, {row["member_id"]: on})
         conf = group_conf.load(conn, ctx.group_id, settings)
-        ledger.audit(conn, ctx.group_id, ctx.event_id, "member", ctx.user_id or "", None,
-                     {"member_id": row["member_id"], "co_admin": int(not on)},
-                     {"member_id": row["member_id"], "co_admin": int(on)})
         return build(coadmin_view(_coadmin_members(conn, settings, conf)), settings, {"step": "coadmin_toggle"},
                      f"✅ {ledger.label(row)} {'設為' if on else '不再是'}共同管理員")
+    if step == "stop":
+        from . import purge
+        return build(purge.stop_view(settings, conf), settings, {"step": "stop"})
     if step == "disable":
         from . import purge
         return build(disable_view(purge.keep_phrase(settings, conf)), settings, {"step": "disable"})

@@ -140,7 +140,7 @@ def test_permission_matrix(bot, tap):
     assert "1 MYR = 7.05 TWD" in bot.send("匯率 MYR 7.05", user=FRIEND, group=FG)   # 台幣群組沒有外幣帳：要寫幣別（§5.3.3）
     bot.send("設定", user=FRIEND, group=FG)
     data = [a["data"] for a in quick(bot.line)]
-    assert "cmd=setup&step=coadmin" in data and "cmd=setup&step=disable" in data
+    assert "cmd=setup&step=coadmin" in data and "cmd=setup&step=stop" in data and "cmd=setup&step=disable" not in data
     amy = bot.rows("SELECT member_id FROM members WHERE group_id=? AND line_user_id=?", (FG, AMY))[0][0]
     assert "設為共同管理員" in tap(f"cmd=setup&step=coadmin_toggle&m={amy}", user=FRIEND, group=FG)
     assert "學到的說法" in bot.send("學到的", user=FRIEND, group=FG) or "還沒有" in bot.line.texts()[-1]

@@ -303,7 +303,9 @@ def test_api_first_time_admin(bot, tap, client, settings):
     body = r.json()
     assert body["canEdit"] is True and body["firstTime"] is True
     assert body["groupCode"] == liff.group_code(settings, NEW) != liff.group_code(settings, GROUP)
-    assert body["current"] == {"country": None, "start": None, "end": None, "members": 4, "settle": "TWD"}
+    assert body["current"] == {"country": None, "start": None, "end": None, "members": 4, "settle": "TWD",
+                               "mentions": True}
+    assert "coAdmins" not in body                                     # 第一次設定還沒有人可選
     assert [c["code"] for c in body["countries"]] == list(group_conf.COUNTRIES)      # 多幣別 §5.6：完整國家清單
     rules = body["rules"]
     assert rules["startPastDays"] == setup.START_PAST_DAYS and rules["maxTripDays"] == setup.MAX_TRIP_DAYS
@@ -319,7 +321,7 @@ def test_api_prefills_current_values(bot, client, settings):
     body = api(client, settings, group=GROUP).json()
     assert body["firstTime"] is False
     assert body["current"] == {"country": "MY", "start": "2027-01-10", "end": "2027-01-18", "members": 4,
-                               "settle": "TWD"}
+                               "settle": "TWD", "mentions": True}
     assert body["rules"]["registered"] == 4
 
 
@@ -463,11 +465,8 @@ def test_with_mention_not_web_message(bot, tap):
 
 def test_summary_card_uses_web_button(bot):
     bot.send("設定", user=ADMIN)
-    labels = [a["label"] for a in acts(last(bot))]
-    assert setup.WEB_EDIT_LABEL in labels
-    assert not {"🌏 改國家", "📅 改日期", "👥 改人數"} & set(labels)
-    assert any(lbl.startswith("🔔") for lbl in labels) and any(lbl.startswith("💱") for lbl in labels)
-    assert "🛡 共同管理員" in labels and "⏸ 停用記帳" in labels
+    labels = [a["label"] for a in acts(last(bot)[:1])]               # 名單沒確認：第 2 則是加入卡
+    assert labels == [setup.WEB_EDIT_LABEL, "🏁 結束這趟、開新旅程", "停用或刪除"]    # 設定都在網頁裡（ST-02）
     assert any(is_setup_uri(u) for u in uris(last(bot)))
 
 

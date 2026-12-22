@@ -385,7 +385,9 @@ def test_safe_name_and_disposition():
 
 # ---- 入口：結算卡、網頁帳本 ----
 
-def test_settle_card_has_report_button(booked, settings):
+def test_settle_card_has_report_button(booked, settings, monkeypatch):
+    now = liff.time.time()      # 連結帶到期秒數：固定時鐘，免得前後兩次產生剛好跨秒而不同
+    monkeypatch.setattr(liff.time, "time", lambda: now)
     with booked.db() as conn:
         gs = group_conf.apply(dataclasses.replace(settings, settle_flex=True), group_conf.load(conn, GROUP, settings))
         reply = commands.settle(conn, gs, Ctx(group_id=GROUP, event_id="x", user_id="Uuser1", text="結算"))

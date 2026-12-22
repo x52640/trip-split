@@ -223,122 +223,13 @@
             "contents": [
               {
                 "type": "button",
-                "style": "secondary",
+                "style": "primary",
                 "height": "sm",
                 "flex": 1,
                 "action": {
-                  "type": "postback",
-                  "label": "🌏 改國家",
-                  "data": "cmd=setup&step=edit&v=country",
-                  "displayText": "（🌏 改國家）"
-                }
-              },
-              {
-                "type": "button",
-                "style": "secondary",
-                "height": "sm",
-                "flex": 1,
-                "action": {
-                  "type": "postback",
-                  "label": "📅 改日期",
-                  "data": "cmd=setup&step=edit&v=dates",
-                  "displayText": "（📅 改日期）"
-                }
-              }
-            ]
-          },
-          {
-            "type": "box",
-            "layout": "horizontal",
-            "spacing": "sm",
-            "margin": "sm",
-            "contents": [
-              {
-                "type": "button",
-                "style": "secondary",
-                "height": "sm",
-                "flex": 1,
-                "action": {
-                  "type": "postback",
-                  "label": "👥 改人數",
-                  "data": "cmd=setup&step=edit&v=members",
-                  "displayText": "（👥 改人數）"
-                }
-              },
-              {
-                "type": "button",
-                "style": "secondary",
-                "height": "sm",
-                "flex": 1,
-                "action": {
-                  "type": "postback",
-                  "label": "🔔 結算後@ 關掉",
-                  "data": "cmd=setup&step=mentions&v=0",
-                  "displayText": "（🔔 結算後@ 關掉）"
-                }
-              }
-            ]
-          },
-          {
-            "type": "box",
-            "layout": "horizontal",
-            "spacing": "sm",
-            "margin": "sm",
-            "contents": [
-              {
-                "type": "button",
-                "style": "secondary",
-                "height": "sm",
-                "flex": 1,
-                "action": {
-                  "type": "postback",
-                  "label": "💱 結算幣別",
-                  "data": "cmd=setup&step=settle_pick",
-                  "displayText": "（💱 結算幣別）"
-                }
-              },
-              {
-                "type": "button",
-                "style": "secondary",
-                "height": "sm",
-                "flex": 1,
-                "action": {
-                  "type": "postback",
-                  "label": "🛡 共同管理員",
-                  "data": "cmd=setup&step=coadmin",
-                  "displayText": "（🛡 共同管理員）"
-                }
-              }
-            ]
-          },
-          {
-            "type": "box",
-            "layout": "horizontal",
-            "spacing": "sm",
-            "margin": "sm",
-            "contents": [
-              {
-                "type": "button",
-                "style": "secondary",
-                "height": "sm",
-                "flex": 1,
-                "action": {
-                  "type": "postback",
-                  "label": "⏸ 停用記帳",
-                  "data": "cmd=setup&step=disable",
-                  "displayText": "（⏸ 停用記帳）"
-                }
-              },
-              {
-                "type": "button",
-                "style": "secondary",
-                "height": "sm",
-                "flex": 1,
-                "action": {
-                  "type": "postback",
-                  "label": "🗑 現在就刪",
-                  "data": "cmd=purge&step=now&tr=93f5e1",
-                  "displayText": "（🗑 現在就刪）"
+                  "type": "uri",
+                  "label": "⚙️ 修改設定",
+                  "uri": "https://liff.line.me/2001234567-AbCdEfGh/setup?t=Q2dyb3VwLWFsbG93ZWR8MTgwMDUyMDgyNnxh0H2481UG_MKcI9-HOy1cJZ2bsVTAJFgPexEhddSiVA"
                 }
               }
             ]
@@ -357,8 +248,28 @@
                 "action": {
                   "type": "postback",
                   "label": "🏁 結束這趟、開新旅程",
-                  "data": "cmd=purge&step=end&tr=93f5e1",
+                  "data": "cmd=purge&step=end&tr=e2337c",
                   "displayText": "（🏁 結束這趟、開新旅程）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "停用或刪除",
+                  "data": "cmd=setup&step=stop",
+                  "displayText": "（停用或刪除）"
                 }
               }
             ]

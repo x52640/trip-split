@@ -5,6 +5,8 @@
  * 「⚙️ 設定：國家 馬來西亞｜出發 2027-01-10｜回程 2027-01-18｜人數 4｜結算 TWD｜群組碼 K7Q2」→ 關頁。
  * 國家、結算幣別用下拉（多幣別 §5.6）；每個國家有自己的「今天」（countries[].today），日期依選的國家檢查。
  * 修改時只帶有變的欄位（setupEntry）；沒有變動 → 不給送。群組碼由開頁 API 給（機器人比對群組，貼錯群組不套用）。
+ * 修改時多兩項（settings-cleanup §2）：⑤ 結算後 @、⑥ 共同管理員（data.coAdmins 只有管理員本人才有；
+ * 送出只寫這次加誰、移除誰）。第一次設定不出現。
  * buildSetup 必須跟 app/liff.py 的 format_setup 產生完全相同的字串；checkSetup 對應 app/commands/liff_setup.py
  * 的檢查（tests/test_liff_setup.py 用 node 比對）。資料一律 textContent。 */
 "use strict";
@@ -15,6 +17,7 @@ const SETUP_CODE = "群組碼 ";
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 const BAD_TEXT = /[｜：、\r\n]/;
 const SETTLE_ORIGINAL = "原幣分開";
+const PERSON = /^[^｜：、()（）\r\n]+\([1-9][0-9]{0,8}\)$/;
 
 function buildSetup(e) {
   const parts = [];
@@ -35,13 +38,23 @@ function buildSetup(e) {
     if (e.settle !== "original" && !/^[A-Z]{3}$/.test(e.settle)) throw new Error("結算幣別不對");
     parts.push(`結算 ${e.settle === "original" ? SETTLE_ORIGINAL : e.settle}`);
   }
+  if (e.mentions != null) parts.push(`結算後@ ${e.mentions ? "開" : "關"}`);
+  const add = e.addAdmins || [], remove = e.removeAdmins || [];
+  [["加", add], ["移除", remove]].forEach(([word, people]) => {
+    const texts = people.map((p) => `${p.msgName}(${p.id})`);
+    if (!texts.every((t) => PERSON.test(t))) throw new Error("共同管理員不對");
+    if (texts.length) parts.push(`${word}共同管理員 ${texts.join("、")}`);
+  });
+  const ids = add.concat(remove).map((p) => p.id);
+  if (new Set(ids).size !== ids.length) throw new Error("共同管理員裡同一個人出現兩次");
   if (!parts.length) throw new Error("設定沒有變動");
   if (!/^[A-Z2-7]{4}$/.test(e.code || "")) throw new Error("群組碼不對，請回群組重新開啟");
   return SETUP_PREFIX + parts.concat([SETUP_CODE + e.code]).join("｜");
 }
 
 /* 要送的內容：第一次設定帶全部；修改只帶跟開頁時（data.current）不同的欄位（日期出發＋回程一起）。
- * f＝{country（代碼）, start, end, members, settle}。回 buildSetup 的參數（沒有任何變動 → 只有 code）。
+ * f＝{country（代碼）, start, end, members, settle, mentions, coAdmins（勾選的 member_id）}。
+ * 回 buildSetup 的參數（沒有任何變動 → 只有 code）。mentions、coAdmins 第一次設定不帶。
  * settle 是 undefined（舊資料沒有這欄）→ 不帶。 */
 function setupEntry(f, data) {
   const cur = data.current || {};
@@ -54,6 +67,11 @@ function setupEntry(f, data) {
   }
   if (data.firstTime || f.members !== cur.members) e.members = f.members;
   if (f.settle != null && (data.firstTime || f.settle !== cur.settle)) e.settle = f.settle;
+  if (!data.firstTime && f.mentions != null && f.mentions !== cur.mentions) e.mentions = f.mentions;
+  if (!data.firstTime && f.coAdmins && data.coAdmins) {
+    e.addAdmins = data.coAdmins.filter((p) => !p.on && f.coAdmins.includes(p.id));
+    e.removeAdmins = data.coAdmins.filter((p) => p.on && !f.coAdmins.includes(p.id));
+  }
   return e;
 }
 
@@ -99,7 +117,8 @@ if (typeof module !== "undefined") module.exports = { buildSetup, checkSetup, se
 if (typeof document !== "undefined") (function () {
   const $ = (id) => document.getElementById(id);
   let data = null;
-  const form = { country: null, start: null, end: null, members: null, settle: undefined };
+  const form = { country: null, start: null, end: null, members: null, settle: undefined, mentions: undefined,
+                 coAdmins: undefined };
 
   function status(text) {
     $("status").textContent = text;
@@ -131,6 +150,22 @@ if (typeof document !== "undefined") (function () {
     o.textContent = label;
     sel.appendChild(o);
     return o;
+  }
+
+  /* ⑥ 的一列：整列可點的勾選（名字可能很長，一律 textContent） */
+  function person(box, p) {
+    const row = document.createElement("label"), input = document.createElement("input");
+    const name = document.createElement("span");
+    row.className = "person";
+    input.type = "checkbox";
+    input.checked = p.on;
+    name.textContent = p.name;
+    input.addEventListener("change", () => {
+      form.coAdmins = form.coAdmins.filter((id) => id !== p.id).concat(input.checked ? [p.id] : []);
+      refresh();
+    });
+    row.append(input, name);
+    box.appendChild(row);
   }
 
   function press(box, btn) {
@@ -190,6 +225,17 @@ if (typeof document !== "undefined") (function () {
       ssel.addEventListener("change", () => { form.settle = ssel.value; refresh(); });
     } else {
       $("settleCard").hidden = true;
+    }
+    if (!data.firstTime && typeof cur.mentions === "boolean") {
+      form.mentions = $("mentions").checked = cur.mentions;
+      $("mentions").addEventListener("change", () => { form.mentions = $("mentions").checked; refresh(); });
+      $("mentionsCard").hidden = false;
+    }
+    if (!data.firstTime && data.coAdmins) {
+      form.coAdmins = data.coAdmins.filter((p) => p.on).map((p) => p.id);
+      data.coAdmins.forEach((p) => person($("coAdmins"), p));
+      if (!data.coAdmins.length) $("coAdminsHint").textContent = "還沒有其他人加入";
+      $("coAdminsCard").hidden = false;
     }
     $("start").value = cur.start || "";
     $("end").value = cur.end || "";

@@ -93,7 +93,7 @@ def active_groups(conn: sqlite3.Connection, user_id: str) -> int:
 
 
 LIMIT_REACHED = ("你已經有 {n} 個群組在記帳，達到上限（{limit} 個），所以這個群組沒有啟用。\n"
-                 "要再開新群組請聯絡擁有者調高上限，或先在不用的群組 @我 設定 →〔⏸ 停用記帳〕（帳本會保留），再回來按〔✅ 啟用記帳〕。")
+                 "要再開新群組請聯絡擁有者調高上限，或先在不用的群組 @我 設定 →〔停用或刪除〕→〔停用記帳〕（帳本會保留），再回來按〔✅ 啟用記帳〕。")
 # GROUP_DELETION=on：停用不再是永久保管，帳本照原本的刪除日刪（settlement-report §5.9、Q3）
 KEEP_UNTIL_DUE = "（帳本會保留到原本的刪除日）"
 
