@@ -54,6 +54,10 @@ TYPED: dict[str, str] = {
     "修改 #1 金額 350": "command:改",
     "刪 #1": "command:刪",
     "刪除 #1": "command:刪",
+    "收款帳號": "command:收款帳號",
+    "匯款帳號": "command:收款帳號",
+    "匯款資訊": "command:收款帳號",
+    "收款帳號 國泰世華 1234-5678": "command:收款帳號",   # 後面還有字也由規則回同一張卡（不進模型）
 }
 
 # 整組字（router 用 `text in X` 比對）→ LLM 的對應；組裡每個字都當打字範例檢查
@@ -104,6 +108,7 @@ POSTBACKS: dict[str, str | None] = {
     "roster_fix": "command:名單確認",       # 人數改成 N 並確認名單（人數靠按鈕改；打字只有名單確認）
     "welcome": "command:我是",             # 歡迎卡：用 LINE 名稱登記
     "join": "command:加入",                # 加入卡〔🙋 我要加入記帳〕：用 LINE 名稱登記（「加入」叫出這張卡）
+    "remit": "command:收款帳號",            # 快捷選單〔🏦 收款帳號〕：同一張小卡
     "family_add": "command:加成員",        # 〔👪 幫家人或朋友加入〕：回「請打：@我 加成員 名字」
     "vm_alias": "command:別名",            # 〔就是上次那位，帶回別名：…〕：替剛加入的人設別名
     "vm_card": "command:成員",             # 名單卡那一列／〔奶奶的設定〕：成員卡（＝成員 奶奶）

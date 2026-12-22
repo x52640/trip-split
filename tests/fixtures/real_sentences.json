@@ -804,5 +804,38 @@
    "error": "fx_propose"
   },
   "note": "2026-12-22 美金↔當地幣的匯率成員可以提、管理員按〔確認匯率〕才生效（UB-01）；固定指令"
+ },
+ {
+  "id": "remit-fill",
+  "text": "我要填帳號",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "remit"
+  },
+  "note": "2026-12-22 收款帳號（RI-01）：口語要開收款帳號小卡"
+ },
+ {
+  "id": "remit-where",
+  "text": "匯款的資訊要去哪設定",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "remit"
+  },
+  "note": "2026-12-22 收款帳號（RI-01）：口語要開收款帳號小卡"
+ },
+ {
+  "id": "remit-paid-to",
+  "text": "別人要轉錢給我 帳號在哪裡填",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "command",
+   "command": "remit"
+  },
+  "note": "2026-12-22 收款帳號（RI-01）：口語要開收款帳號小卡"
  }
 ]

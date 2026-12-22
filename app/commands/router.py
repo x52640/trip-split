@@ -13,12 +13,12 @@ from ..entries import EntryPlan
 from ..text_parser import normalize
 
 from .common import (
-    EDIT_RE, FX_CMD_RE, FX_IMAGE_RE, FX_SUB_RE, REPAY_RE, SETTLE_RE, _is_admin, _is_global_owner, _sender_ok,
+    EDIT_RE, FX_CMD_RE, FX_IMAGE_RE, FX_SUB_RE, REMIT_RE, REPAY_RE, SETTLE_RE, _is_admin, _is_global_owner, _sender_ok,
     dataclasses_replace, write,
 )
 from .help_menu import (
-    INTRO_WORDS, admin_entry_reply, card_check12_reply, card_check_reply, demo_reply, help_reply,
-    intro_for, is_menu, ledger_reply, liff_open_reply, liff_split_reply, menu_reply,
+    INTRO_WORDS, has_words, admin_entry_reply, card_check12_reply, card_check_reply, demo_reply, help_reply,
+    intro_for, is_menu, ledger_reply, liff_open_reply, liff_split_reply, menu_reply, remit_reply,
 )
 from .members import (ADD_MEMBER_WORDS, add_guide, confirm_roster, fix_roster, list_members, register, set_active,
                       welcome_register)
@@ -64,6 +64,9 @@ class FxImagePlan:
 def run(db: Database, settings: Settings, ctx: Ctx, llm: bool = True) -> Reply | EntryPlan | FxQuotePlan:
     """llm=False：規則備援（LLM 不可用）重跑；固定指令開頭的口語不再交給 LLM，照舊回格式錯誤。"""
     text = normalize(ctx.text)
+    # 收款帳號：排在所有規則前面（回答上一題、學到的說法、引用、記帳都不能拿到貼上來的帳號）；唯讀，沒登記也能看
+    if m := REMIT_RE.match(text):
+        return respond(db, settings, ctx, remit_reply(settings, ctx.group_id, pasted=has_words(m[1])))
     if learn.REJECT_RE.match(text) and (out := reject_learned(db, settings, ctx)) is not None:
         return out                                        # 「不是這個」：停用剛剛依學到的說法回的理解
     # 「一起結算」「分開算」（整句才算；引用收據照片不算，引用別的訊息也收）
@@ -187,6 +190,7 @@ POSTBACK_COMMANDS = {"settle": "結算", "settle_detail": "結算 明細", "toda
                      "settle_orig": "結算 原幣",
                      "members": "成員", "menu": "選單", "text_hint": "（記帳提示）",
                      "roster_fix": "名單確認", "welcome": "我是", "join": "加入",
+                     "remit": "收款帳號",
                      "family_add": "加成員", "vm_alias": "別名",
                      "vm_card": "成員", "vm_take": "（我來負責）", "vm_drop": "（不再負責）",
                      "vm_default": "（全部分切換）", "vm_back": "（算回去）", "vm_void": "（這個人建錯了）",
@@ -226,6 +230,8 @@ def run_postback(db: Database, settings: Settings, ctx: Ctx, cmd: str, seq: int 
         return write(db, settings, ctx, lambda conn: join_press(conn, settings, ctx))
     if cmd == "family_add":                      # 〔👪 幫家人或朋友加入〕：打字說明（唯讀，誰按都可以）
         return respond(db, settings, ctx, family.hint_reply(settings, ctx.group_id))
+    if cmd == "remit":                           # 快捷選單〔🏦 收款帳號〕：同「@我 收款帳號」（唯讀，誰按都可以）
+        return respond(db, settings, ctx, remit_reply(settings, ctx.group_id))
     if cmd == "vm_alias":                        # 〔就是上次那位，帶回別名〕：負責人按才有效（family.reclaim 自己驗）
         def take(conn) -> Reply:
             if not group_conf.trip_matches(conn, ctx.group_id, params.get("tr")):   # 上一趟／整群刪除前的按鈕

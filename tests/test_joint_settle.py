@@ -136,12 +136,12 @@ def test_v22_to_v23_same_as_fresh_and_keeps_rows(tmp_path):
     _run_steps(old, 22, 21)                                  # 正式機現在的樣子
     with connect(old) as c:
         before = [tuple(r) for r in c.execute("SELECT * FROM members ORDER BY member_id")]
-    assert migrate(fresh) == migrate(old) == 23
+    assert migrate(fresh) == migrate(old) == len(MIGRATIONS)
     assert _schema(fresh) == _schema(old)
-    assert [c[1] for c in _schema(old)[0]][-2:] == ["settle_group", "settle_rev"]
+    assert [c[1] for c in _schema(old)[0]][-4:-2] == ["settle_group", "settle_rev"]
     with connect(old) as c:
         assert [tuple(r) for r in c.execute("SELECT * FROM members ORDER BY member_id")] == \
-            [r + (None, 0) for r in before]
+            [r + (None, 0, None, None) for r in before]
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -1076,4 +1076,4 @@ def test_long_unit_names_keep_repay_button_and_names():
     msg = card_samples.joint_cases()["settle_joint"]
     t = "".join(texts(msg))
     assert "Christopher＋Christina Wong＋超級長的暱稱二十個字以內的人" in t and "Alexandra＋Maximilian等 5 人" in t
-    assert "轉完錢了？登記還款" in t
+    assert "匯款帳號・登記還款" in t

@@ -137,7 +137,7 @@ def end_trip(conn: sqlite3.Connection, settings: Settings, group_id: str, now_is
     """〔結束這趟、開新旅程〕的資料部分（§5.7；呼叫端持有寫入交易、已確認沒有其他進行中事件）：
     刪這趟的帳、份額、audit、收據列、換匯、匯率、bot 訊息對照、待選、提問、已結束的事件；學到的說法清空例句；
     成員全部設回未加入（暱稱、別名保留，各自按加入會帶回舊暱稱；Q13=c；代加入的人同樣設回未加入、清掉負責人／
-    一起結算／接手快照，virtual-members §5.12）；設定重設成新旅程、換新的旅程記號。
+    一起結算／接手快照，virtual-members §5.12；已離開或停用的人的收款帳號清掉）；設定重設成新旅程、換新的旅程記號。
     回傳 expenses、images 與 pending（提交後交給 remove_files 刪的檔）。"""
     from . import group_conf, ledger
     expenses = conn.execute("SELECT COUNT(*) FROM expenses WHERE group_id=? AND status='active'",
@@ -154,6 +154,8 @@ def end_trip(conn: sqlite3.Connection, settings: Settings, group_id: str, now_is
     conn.execute("UPDATE learned_phrases SET example_text='' WHERE group_id=? AND example_text<>''", (group_id,))
     # 代加入的人跟真人一樣設回未加入（名字、別名、in_default 留著，新旅程按〔加回上次的 N 位家人朋友〕帶回）；
     # 負責人、一起結算（組也清掉；joint-settlement §5.1）、接手快照清掉（virtual-members §5.2 鐵則 4、§5.12）。作廢列不動。
+    # 收款帳號：還在群組裡的人留著（下一趟不用重填），已離開或停用的人清掉（remittance-info §5.5）。要在下面全部設成 active=0 之前做。
+    conn.execute("UPDATE members SET remit_bank=NULL, remit_account=NULL WHERE group_id=? AND active=0", (group_id,))
     conn.execute("UPDATE members SET registered=0, active=0, caretaker_id=NULL, settle_joint=0, settle_group=NULL, "
                  "settle_rev=settle_rev+1, claim_info=NULL WHERE group_id=? AND kind<>'void'", (group_id,))
     group_conf.update(conn, group_id, trip_start=None, trip_end=None, trip_started_at=now_iso,

@@ -1,8 +1,9 @@
 """FastAPI 入口：POST /webhook；設定 LIFF 時另開 GET /liff/add(.js)、POST /liff/api/form（唯讀），
 以及同一個 LIFF app 子路徑的加入網頁 GET /liff/add/join、/liff/join.js、POST /liff/api/join，
 家人朋友網頁 GET /liff/add/family、/liff/family.js、POST /liff/api/family（VM-06），
-登記還款網頁 GET /liff/add/repay、/liff/repay.js、POST /liff/api/repay（JS-01），
-設定網頁 GET /liff/add/setup、/liff/setup.js、POST /liff/api/setup（都唯讀；2026-12-16）；
+匯款與還款網頁 GET /liff/add/repay、/liff/repay.js、POST /liff/api/repay（JS-01）；
+存自己的收款帳號 POST /liff/api/remit（RI-01；LIFF 裡唯一會寫成員資料的路徑），
+設定網頁 GET /liff/add/setup、/liff/setup.js、POST /liff/api/setup（除了 /liff/api/remit 都唯讀；2026-12-16）；
 設定網頁帳本（LIFF_LEDGER_ID）時另開 GET /liff/ledger(.js)、POST /liff/api/ledger、GET /liff/receipt/<簽章>（唯讀），
 最終報告 POST /liff/api/report-link、GET /liff/report/<簽章>（下載頁）與 /liff/report/<簽章>/html|xlsx（唯讀；report.py），
 以及同一個 LIFF app 子路徑的擁有者後台與群組管理者邀請頁：GET /liff/ledger/admin、/liff/ledger/invite、
@@ -370,6 +371,8 @@ def _help_routes(app: FastAPI, settings: Settings) -> None:
 
 LIFF_STATIC = Path(__file__).resolve().parent / "static" / "liff"
 LIFF_MAX_BODY = 4096
+NOT_MEMBER = "你還不是這個群組已登記的旅伴：先在群組 @我 加入"
+REMIT_EXPIRED = "連結無效或已過期，請回群組 @我 收款帳號 重新開啟"
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
 RECEIPT_HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
                    "Referrer-Policy": "no-referrer"}
@@ -416,7 +419,8 @@ async def _token_body(request: Request) -> tuple[str, str] | tuple[int, str]:
 
 
 def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=None) -> None:
-    """LIFF 記帳表單。沒設定 LIFF 時這些路徑也是 404。表單 API 只讀：寫入一律走群組訊息＋webhook。"""
+    """LIFF 記帳表單。沒設定 LIFF 時這些路徑也是 404。API 只讀：寫入一律走群組訊息＋webhook；
+    只有 /liff/api/remit（自己的收款帳號，不能進聊天室）直接寫。"""
 
     def enabled() -> None:
         if not settings.liff_enabled:
@@ -595,7 +599,7 @@ def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=
         out = await asyncio.to_thread(family_data, db, gs, gid, user_id, focus)
         return JSONResponse(out, headers=NO_STORE)
 
-    # ---- 登記還款網頁（joint-settlement §5.5；JS-01）：https://liff.line.me/{LIFF_ID}/repay?t=… → /liff/add/repay ----
+    # ---- 匯款與還款網頁（joint-settlement §5.5，JS-01；remittance-info，RI-01）：https://liff.line.me/{LIFF_ID}/repay?t=… → /liff/add/repay ----
 
     @app.get("/liff/add/repay")
     async def repay_page() -> Response:
@@ -611,13 +615,15 @@ def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=
 
     @app.post("/liff/api/repay")
     async def liff_repay_api(request: Request) -> Response:
-        """唯讀：現在的結算裡，開頁的人能登記的轉帳＋每筆要送的訊息。登記一律走群組訊息「💸 登記還款：…」＋webhook。"""
+        """唯讀：現在的結算裡，開頁的人能登記的轉帳＋每筆要送的訊息、（要付錢的人）收款帳號、自己的收款帳號。
+        登記一律走群組訊息「💸 登記還款：…」＋webhook。body 可多帶 mine:true＝只要自己的收款帳號那塊。"""
         enabled()
         parsed = await _token_body(request)
         if isinstance(parsed[0], int):
             return err(*parsed)
         token, id_token = parsed
-        expired = "連結無效或已過期，請回群組 @我 結算，再按〔轉完錢了？登記還款〕"
+        mine = json.loads(await request.body()).get("mine") is True
+        expired = REMIT_EXPIRED if mine else "連結無效或已過期，請回群組 @我 結算，再按〔匯款帳號・登記還款〕"
         gid = liff.check_token(settings, token, purpose="repay")
         if gid is None:
             return err(403, expired)
@@ -627,12 +633,45 @@ def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=
             log.info("登記還款網頁 ID token 驗證失敗")
             return err(401, "LINE 登入驗證失敗，請關掉網頁重新開啟")
         from .commands.liff_repay import page_data
-        out = await asyncio.to_thread(page_data, db, settings, gid, user_id)
+        out = await asyncio.to_thread(page_data, db, settings, gid, user_id, mine)
         if out == "disabled":
             return err(403, expired)
         if out is None:
-            return err(403, "你還不是這個群組已登記的旅伴：先在群組 @我 加入")
+            return err(403, NOT_MEMBER)
         return JSONResponse(out, headers=NO_STORE)
+
+    @app.post("/liff/api/remit")
+    async def liff_remit_api(request: Request) -> Response:
+        """存（兩欄都空＝清除）開頁的人自己的收款帳號：成員只由 ID token 決定，body 其他欄位一律不看。
+        log 不記內容與 userId。"""
+        enabled()
+        parsed = await _token_body(request)
+        if isinstance(parsed[0], int):
+            return err(*parsed)
+        token, id_token = parsed
+        data = json.loads(await request.body())
+        gid = liff.check_token(settings, token, purpose="repay")
+        if gid is None:
+            return err(403, REMIT_EXPIRED)
+        try:
+            user_id, _ = await liff.identity(verifier, id_token)
+        except Exception:
+            log.info("收款帳號 ID token 驗證失敗")
+            return err(401, "LINE 登入驗證失敗，請關掉網頁重新開啟")
+        from . import remit
+        try:
+            out = await asyncio.to_thread(remit.save, db, gid, user_id, data.get("bank"), data.get("account"))
+        except remit.RemitError as e:
+            return err(400, str(e))
+        if out == "disabled":
+            return err(403, REMIT_EXPIRED)
+        if out is None:
+            return err(403, NOT_MEMBER)
+        from .commands.liff_repay import page_data
+        now = await asyncio.to_thread(page_data, db, settings, gid, user_id, True)
+        # 停用的人清掉之後就沒有這塊了（page_data 回 None）
+        mine = now["mine"] if isinstance(now, dict) else {"bank": "", "account": "", "edit": False}
+        return JSONResponse({"ok": True, "mine": mine}, headers=NO_STORE)
 
     # ---- 設定網頁（2026-12-16）：https://liff.line.me/{LIFF_ID}/setup?t=… → /liff/add/setup（add.js 轉過來）----
 
@@ -708,7 +747,7 @@ def _ledger_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev
             gs = group_conf.apply(settings, conf)
             if not conf.enabled:                        # 停用／暫停／撤銷：只給〔⬇️ 下載報告〕（Q15），不回帳
                 return ledger_web.report_only(conn, gs, gid)
-            # repay_url 不放進快照（build 也給報告用）：網頁帳本〔轉完錢了？登記還款〕開的另一個 LIFF app（joint-settlement §5.5）
+            # repay_url 不放進快照（build 也給報告用）：網頁帳本〔匯款帳號・登記還款〕開的另一個 LIFF app（joint-settlement §5.5）
             return {**ledger_web.build(conn, gs, gid, me["member_id"]), "repay_url": liff.repay_url(gs, gid)}
 
     @app.post("/liff/api/ledger")

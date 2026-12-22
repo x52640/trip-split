@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<title>登記還款</title>
+<title>匯款與還款</title>
 <style>
   :root { --green: #06C755; --green-ink: #04793a; --tint: #eafaf0; --text: #111; --grey: #6b6b6b; --line: #e5e5e5; --bg: #f5f6f7; --amber: #8a5200; }
   * { box-sizing: border-box; }
@@ -15,9 +15,35 @@
   .top p { margin-top: 2px; font-size: 14px; color: var(--grey); }
   main { max-width: 480px; margin: 0 auto; padding: 16px 16px calc(130px + env(safe-area-inset-bottom)); }
   /* 一筆轉帳＝一張轉帳單：上半是誰給誰多少，撕線下面是要親手勾的那句話 */
-  .slip { display: block; position: relative; background: #fff; border-radius: 14px; margin-bottom: 14px; cursor: pointer; box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .15s; }
+  .slip { display: block; position: relative; background: #fff; border-radius: 14px; margin-bottom: 14px; box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .15s; }
   .slip input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-  .info { padding: 16px 18px 14px; }
+  /* 上半和下半是同一個勾選框的兩個 label；中間的收款帳號不在 label 裡，按〔複製帳號〕才不會勾到「我已經轉了」 */
+  .info { display: block; padding: 16px 18px 14px; cursor: pointer; }
+  .pay { padding: 0 18px 14px; margin-top: -2px; }
+  .acct { padding: 12px 14px; background: #f5f6f7; border-radius: 10px; }
+  .acct + .acct { margin-top: 8px; }
+  .acct .who { font-size: 13px; color: var(--grey); overflow-wrap: anywhere; }
+  .acct .no { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+  .acct.none { font-size: 14px; color: #444; }
+  .pay .why { margin: 0 0 6px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .row > div { min-width: 0; overflow-wrap: anywhere; }
+  .mini { flex: none; font: inherit; font-size: 15px; font-weight: 600; min-height: 44px; padding: 0 14px; border-radius: 10px; border: 0; background: #fff; color: var(--text); box-shadow: inset 0 0 0 1px #c9ced3; cursor: pointer; }
+  .mini:disabled, .save:disabled { background: #e9ecef; color: #6b6b6b; cursor: default; }
+  .mini.del { color: #b42318; }
+  .mini.wide { width: 100%; margin-top: 14px; }
+  .mine { background: #fff; border-radius: 14px; padding: 16px 18px; margin-bottom: 14px; box-shadow: inset 0 0 0 1px var(--line); }
+  .mine h2 { font-size: 16px; margin: 0; }
+  .mine .hint { font-size: 13px; color: var(--grey); margin: 4px 0 0; }
+  .mine label { display: block; font-size: 14px; font-weight: 600; margin-top: 14px; }
+  .mine input { display: block; width: 100%; font: inherit; font-size: 16px; font-weight: 400; min-height: 48px; margin-top: 4px; padding: 10px 12px; border: 1px solid #b9bec4; border-radius: 10px; background: #fff; color: var(--text); }
+  .mine input::placeholder { color: #767676; }
+  .mine .bank { font-size: 14px; color: var(--grey); overflow-wrap: anywhere; }
+  .mine .big { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .save { display: block; width: 100%; font: inherit; font-size: 17px; font-weight: 600; border: 0; border-radius: 10px; min-height: 50px; margin-top: 16px; background: var(--green); color: #fff; cursor: pointer; }
+  .two { display: flex; gap: 10px; margin-top: 10px; } .two .mini { flex: 1; }
+  .err { color: #b42318; font-size: 14px; margin: 12px 0 -4px; }
+  .ok { background: #eafaf0; color: var(--green-ink); font-weight: 600; border-radius: 10px; padding: 12px 16px; margin-bottom: 14px; }
   .way { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 600; }
   .way span { min-width: 0; overflow-wrap: anywhere; }
   .way i { flex: 1; min-width: 28px; height: 1px; background: #b9bec4; position: relative; }
@@ -26,7 +52,7 @@
   .amt small { font-size: 15px; font-weight: 600; color: var(--grey); }
   .amt b { font-size: 36px; line-height: 1.15; letter-spacing: -.5px; }
   .why { margin-top: 4px; font-size: 13px; color: var(--grey); overflow-wrap: anywhere; }
-  .say { position: relative; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 12px 18px; border-top: 1.5px dashed #cfd4d9; }
+  .say { position: relative; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 12px 18px; cursor: pointer; border-top: 1.5px dashed #cfd4d9; }
   .say:before, .say:after { content: ""; position: absolute; top: -8px; width: 15px; height: 15px; border-radius: 50%; background: var(--bg); }
   .say:before { left: -8px; } .say:after { right: -8px; }
   .say b { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
@@ -54,11 +80,13 @@
 </style>
 </head>
 <body data-liff-id="{{LIFF_ID}}">
-<div class="top"><h1>登記還款</h1><p id="hint" hidden></p></div>
+<div class="top"><h1 id="title">匯款與還款</h1><p id="hint" hidden></p></div>
 <main>
   <div id="status">載入中…</div>
+  <div id="mineTop" hidden></div>
   <form id="slips" hidden></form>
   <div id="msg" class="msg" hidden><h2 id="msgTitle"></h2><p id="msgText"></p></div>
+  <div id="mineEnd" hidden></div>
   <div id="fallback" class="msg" hidden>
     <h2>還差一步，才會登記</h2>
     <p id="fallbackReason"></p>

@@ -670,10 +670,18 @@ ALTER TABLE members ADD COLUMN settle_group INTEGER;
 ALTER TABLE members ADD COLUMN settle_rev INTEGER NOT NULL DEFAULT 0
 """
 
+# v24（2026-12-22 收款帳號，remittance-info 規格 §5.1）：members 加兩欄（ADD COLUMN；NULL＝沒填）。本人在網頁填
+# （app/remit.py），敏感資料：只給還款網頁裡要付錢的人與本人看。
+SCHEMA_V24 = """
+ALTER TABLE members ADD COLUMN remit_bank TEXT;
+ALTER TABLE members ADD COLUMN remit_account TEXT
+"""
+
 # 第 N 個元素把 user_version 從 N 升到 N+1；只能往後加，不改舊的。字串＝SQL（以 ; 分句），函式＝收 conn 的轉換。
 MIGRATIONS: list = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
                     SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, schema_v14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17,
-                    SCHEMA_V18, schema_v19, SCHEMA_V20, SCHEMA_V21, SCHEMA_V22, SCHEMA_V23]
+                    SCHEMA_V18, schema_v19, SCHEMA_V20, SCHEMA_V21, SCHEMA_V22, SCHEMA_V23,
+                    SCHEMA_V24]
 
 
 class MigrationError(RuntimeError):

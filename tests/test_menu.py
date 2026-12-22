@@ -81,7 +81,8 @@ def test_menu_card_liff_on(ready, fake_line):
     first = buttons(card(fake_line))[0]["action"]
     assert first["type"] == "uri" and first["label"] == "📝 填表記帳"
     assert first["uri"].startswith(f"https://liff.line.me/{LIFF_ID}?t=")
-    assert [b["action"].get("data") for b in buttons(card(fake_line))][1:] == MENU_DATA[1:]
+    assert [b["action"].get("data") for b in buttons(card(fake_line))][1:] == \
+        [*MENU_DATA[1:-1], "cmd=remit", MENU_DATA[-1]]
 
 
 def test_menu_plain_fallback(ready, fake_line):

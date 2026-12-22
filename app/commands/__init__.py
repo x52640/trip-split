@@ -11,13 +11,13 @@ from __future__ import annotations
 
 from .common import (  # noqa: F401
     EDIT_RE, FX_CMD_RE, FX_IMAGE_RE, FX_SUB_RE, MAX_ALT_TEXT,
-    REPAY_RE, SETTLE_RE, _is_admin, _sender_ok, dataclasses_replace,
+    REMIT_RE, REPAY_RE, SETTLE_RE, _is_admin, _sender_ok, dataclasses_replace,
     combine, entry_card, flex_nav, help_text, write,
 )
 from .help_menu import (  # noqa: F401
     INTRO_WORDS, MENU_TEXT, MENU_WORDS, _TRAIL_PUNCT, card_check_reply, demo_reply,
     help_reply, intro_for, intro_reply, is_menu, ledger_reply, liff_open_reply, liff_split_reply, menu_reply,
-    start_reply,
+    remit_reply, start_reply,
 )
 from .liff_form import (  # noqa: F401
     _liff_error, liff_edit, liff_entry,

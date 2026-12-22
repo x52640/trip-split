@@ -127,6 +127,7 @@ def main() -> int:
     ap.add_argument("--web", action="store_true", help="搭配 --help-card／--menu／--intro：模擬有說明網頁（PUBLIC_BASE_URL）")
     ap.add_argument("--menu", action="store_true")
     ap.add_argument("--intro", action="store_true")
+    ap.add_argument("--remit", action="store_true", help="「@我 收款帳號」的小卡")
     ap.add_argument("--unregistered", action="store_true", help="搭配 --intro：發話者還沒登記（多一行怎麼登記）")
     ap.add_argument("--demo", action="store_true")
     ap.add_argument("--entry", choices=["normal", "review", "multi", "delete", "custom"])
@@ -195,6 +196,8 @@ def main() -> int:
                                  help_url=HELP_URL if a.web else None)
     elif a.menu:
         msg = flex.menu_message(LIFF_URL if a.liff_on else None, HELP_URL if a.web else None)
+    elif a.remit:
+        msg = flex.remit_message(REPAY_URL + "&mine=1")  # noqa: F405
     elif a.help_card and a.web:
         msg = flex.help_card_message("MYR", HELP_URL, LIFF_URL if a.liff_on else None)
     elif a.help_card:

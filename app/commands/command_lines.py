@@ -25,7 +25,7 @@ from .help_menu import INTRO_WORDS, intro_for, ledger_reply, liff_open_reply, li
 from .learned import forget_learned
 from .onboarding import JOIN_WORDS, join_card
 
-READ_ONLY = {"成員", "明細", "結算", "說明", "選單", "設定", "學到的", "介紹", "帳本", "加人", "加入", "後台"}
+READ_ONLY = {"成員", "明細", "結算", "說明", "選單", "設定", "學到的", "介紹", "帳本", "加人", "加入", "後台", "收款帳號"}
 COMMAND_FORMATS = {
     "我是": "我是 阿明", "別名": "別名 R Re", "成員停用": "成員停用 阿明", "成員啟用": "成員啟用 阿明",
     "確認": "確認 #12", "改": "改 #12 金額 350", "刪": "刪 #12", "還款": "還款 我 給 阿明 700", "匯率": "匯率 JPY 0.21",
@@ -227,6 +227,9 @@ def llm_commands(db: Database, settings: Settings, ctx: Ctx, cmds: list[tuple[st
         return _form_reply(db, settings, ctx, cmds[0][0])
     if len(cmds) == 1 and cmds[0][0] == "帳本":            # 網頁帳本卡（唯讀）
         return write(db, settings, ctx, lambda conn: ledger_reply(settings, ctx.group_id, conn))
+    if len(cmds) == 1 and cmds[0][0] == "收款帳號":        # 收款帳號小卡（唯讀，沒登記也能看）
+        from .help_menu import remit_reply
+        return respond(db, settings, ctx, remit_reply(settings, ctx.group_id))
     if len(cmds) == 1 and cmds[0][0] == "後台":            # 擁有者後台入口卡（不是擁有者 → 一句話）
         from .help_menu import admin_entry_reply
         return respond(db, settings, ctx, admin_entry_reply(settings, ctx))
@@ -249,7 +252,7 @@ def llm_commands(db: Database, settings: Settings, ctx: Ctx, cmds: list[tuple[st
             if num is None and len(cmds) == 1:     # 沒說哪一個：先列出來（每列有「忘記」按鈕）
                 return dataclasses_replace(ctx, text="學到的", quoted_id=None)
             args = num[0] if num else ""
-        if name in ("名單確認", "學到的", "介紹", "帳本", "加人", "加入", "後台"):
+        if name in ("名單確認", "學到的", "介紹", "帳本", "加人", "加入", "後台", "收款帳號"):
             args = ""
         elif not args and name not in READ_ONLY and name != "匯率":
             missing.append(name)

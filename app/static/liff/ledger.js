@@ -208,7 +208,7 @@ function sectionsInOrder(snap, merged, orig, origTitle) {
   return orig.concat(merged);                 // 原幣分開設定：原幣在前，有匯率才加合併台幣
 }
 
-/* 〔轉完錢了？登記還款〕放在哪一張結算上（joint-settlement §5.5）：登記頁照群組設定的付法列轉帳，所以放在那種付法裡
+/* 〔匯款帳號・登記還款〕放在哪一張結算上（joint-settlement §5.5）：登記頁照群組設定的付法列轉帳，所以放在那種付法裡
  * 第一張有轉帳的；沒有網址（沒設定 LIFF）、沒有轉帳 → null。 */
 function repayCard(snap) {
   if (!snap.repay_url) return null;
@@ -323,7 +323,7 @@ if (typeof document !== "undefined") (function () {
     const [dual, fold] = [!!twoWays(snap), folded(snap)];
     const card = (d, merged) => el("div", { cls: "card" }, titled(settleTitle(d, merged, dual, fold)),
       merged ? el("div", { cls: "sub rate", text: [rateLine(snap.merged), rateNote(snap.merged)].filter(Boolean).join("\n") }) : null,
-      people(d), together(d), transfers(d), d === repay ? el("a", { cls: "repay", href: snap.repay_url, text: "轉完錢了？登記還款 ›" }) : null);
+      people(d), together(d), transfers(d), d === repay ? el("a", { cls: "repay", href: snap.repay_url, text: "匯款帳號・登記還款 ›" }) : null);
     const orig = snap.settlements.map((d) => card(d, false));
     const merged = snap.merged ? snap.merged.settlements.map((d) => card(d, true)) : [];
     const shown = fold && orig.length ? [el("details", { cls: "fold" }, el("summary", {}, el("span", { text: FOLD_TITLE })),

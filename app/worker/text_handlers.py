@@ -11,6 +11,7 @@ from ..entries import receipt_ask, recent_receipt
 from ..context import BudgetExceeded, Ctx, JobClosed, Reply
 from ..entries import EntryPlan, IntentPlan, QuotedEntry
 from ..extractor import ExtractorError
+from ..text_parser import normalize
 from .events import STALE_BUTTON, postback_command, replace_mentions, stale_postback, strip_self_mentions
 
 # work_left、MIN_EXTRACT_SEC 執行時才從套件（app.worker）取：測試 monkeypatch 套件上的名稱，這裡才看得到
@@ -143,6 +144,12 @@ class TextHandlersMixin:
                 raw = msg.get("text", "")
                 await self._handle_quick(job, payload, lambda: commands.write(
                     self.db, self.settings, ctx, lambda conn: commands.liff_setup(conn, self.settings, ctx, raw)))
+                return
+            # 「收款帳號 …」：後面可能貼了帳號。@ 機器人、或回覆機器人的提問／記帳卡（不用 @ 也會進模型的那些）→ 先攔下來
+            # 由規則回小卡，不讓下面引用的路徑拿去問模型（remittance-info §5.2）
+            if commands.REMIT_RE.match(normalize(command_text)) and (
+                    mentioned or (quoted and await asyncio.to_thread(self._quoted_ours, gid, quoted, user_id))):
+                await self._handle_quick(job, payload, lambda: commands.run(self.db, self.settings, ctx))
                 return
             # 引用機器人的記帳結果訊息＋固定格式（金額 350、確認、刪…）：不用 #N、也不用 @
             seqs = await asyncio.to_thread(self._quoted_seqs, gid, quoted) if quoted else []
@@ -282,6 +289,11 @@ class TextHandlersMixin:
     def _quoted_clarify(self, group_id: str, message_id: str, user_id: str | None) -> dict | None:
         with self.db.read() as conn:
             return clarify.quoted(conn, group_id, message_id, user_id)
+
+    def _quoted_ours(self, group_id: str, message_id: str, user_id: str | None) -> bool:
+        """被引用的是機器人的記帳卡，或正在問這個人的提問。"""
+        return bool(self._quoted_seqs(group_id, message_id)) \
+            or self._quoted_clarify(group_id, message_id, user_id) is not None
 
     def _quoted_learned(self, group_id: str, message_id: str) -> bool:
         with self.db.read() as conn:

@@ -15,7 +15,7 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 
 from .. import currency as cur
-from .. import entries, fx_rates, joint, ledger, liff, virtual
+from .. import entries, fx_rates, joint, ledger, liff, remit, virtual
 from ..config import Settings
 from ..group_conf import SETTLE_CURRENCIES, SETTLE_DEFAULT
 from ..context import Ctx, Reply
@@ -428,10 +428,13 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
         result["fx_unsafe"] = True
     explicit = target if isinstance(target, str) else None
     url = liff.ledger_url(settings, ctx.group_id)
-    # 〔轉完錢了？登記還款〕：網頁一律照群組設定算，這次指定了別種算法（例「原幣結算」）金額會對不上 → 不給
+    # 〔匯款帳號・登記還款〕：網頁一律照群組設定算，這次指定了別種算法（例「原幣結算」）金額會對不上 → 不給
     # （群組設定在交易裡重讀：背景查牌價期間管理員可能剛改掉）
     same = target_code(settings, target) == target_code(current_settings(conn, settings, ctx.group_id))
     repay_url = liff.repay_url(settings, ctx.group_id) if same else None
+    # 有收款方連一個可顯示的收款帳號都沒有 → 按鈕上方加一行小字（remittance-info §5.2；跟還款網頁同一個判斷）
+    remit_hint = repay_url is not None and remit.any_missing(
+        conn, ctx.group_id, {joint.unit_ids(units, b) for d in derivs for _, b, _ in d.transfers})
     report_url = liff.report_url(settings, ctx.group_id)                  # 〔⬇️ 下載報告〕（settlement-report §5.6）
     size = compact_size(conn, settings, ctx, base, rates, exps)          # ≥ flex.COMPACT_FROM＋有網頁帳本 → 精簡卡
     fx_buttons = fix_buttons(rates, base, base_currency(settings))       # 〔固定 X 匯率〕（FX-02）
@@ -449,7 +452,7 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
         has_balance = any(any(d.balances.values()) for d in derivs)
         msg = flex.settle_message(derivs, pending, names, rates, ledger_url=url, note=short, target=explicit,
                                   group_size=size, report_url=report_url, who=who, fx_buttons=fx_buttons,
-                                  repay_url=repay_url) \
+                                  repay_url=repay_url, remit_hint=remit_hint) \
             if settings.settle_flex and has_balance else None
     if note:
         blocks.insert(0, "⚠ " + note)
