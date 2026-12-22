@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -38,12 +40,71 @@ DUP_SHOW = 2        # 可能重複的帳最多列幾筆
 DUP_DESC = 8        # 提示裡的帳目說明最多幾個字
 
 
+def _dup_ref(roster: Roster, r) -> str:
+    desc = r["description"] or r["merchant"] or ""
+    desc = desc if len(desc) <= DUP_DESC else desc[:DUP_DESC] + "…"
+    return f"#{r['seq_no']}（{desc + '，' if desc else ''}{roster.label(r['payer_member_id'])} 付）"
+
+
+def _sha256(path: str) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 16), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _size(path: str) -> int | None:
+    try:
+        return os.stat(path).st_size
+    except (OSError, ValueError):
+        return None
+
+
+def _photo_dup_note(conn, roster: Roster, ctx: Ctx, item: NewExpense) -> str | None:
+    """同一張照片又記一次（DP-01）：同群組、沒清掉、已記在有效帳上的別張圖，檔案內容完全相同。
+    先比大小、大小一樣才算 sha256（即時算、不存）；檔案不在或讀不到就跳過。同一事件的也算（同一批傳了兩次）。"""
+    if item.image_message_id is None:
+        return None
+    me = conn.execute("SELECT path FROM images WHERE message_id=? AND group_id=?",
+                      (item.image_message_id, ctx.group_id)).fetchone()
+    if me is None or (size := _size(me["path"])) is None:
+        return None
+    rows = conn.execute(
+        "SELECT i.path, e.seq_no, e.description, e.merchant, e.payer_member_id FROM images i "
+        "JOIN expenses e ON e.expense_id=i.expense_id "
+        "WHERE i.group_id=? AND e.group_id=? AND i.message_id<>? AND i.purged_at IS NULL AND e.status='active' "
+        "ORDER BY e.seq_no DESC",
+        (ctx.group_id, ctx.group_id, item.image_message_id)).fetchall()
+    mine: str | None = None
+    hits = []
+    for r in rows:
+        if _size(r["path"]) != size:
+            continue
+        mine = mine or _sha256(me["path"])
+        if mine is None:
+            return None
+        if _sha256(r["path"]) == mine and all(h["seq_no"] != r["seq_no"] for h in hits):
+            hits.append(r)
+            if len(hits) >= DUP_SHOW:
+                break
+    if not hits:
+        return None
+    return f"⚠ 這張照片跟 {'、'.join(_dup_ref(roster, r) for r in hits)}是同一張，是不是記了兩次？"
+
+
 def _dup_note(conn, roster: Roster, ctx: Ctx, item: NewExpense) -> str | None:
     """可能重複記帳的提醒（只提醒、不擋、不影響結算；§8.6）。
 
-    只比可驗證的事實：同群組、有效、都是一般記帳（不比還款）、同幣別、同金額、同交易日期，
+    先看照片（_photo_dup_note）：這筆的收據照片跟已記帳的照片完全同一張 → 只回照片的提醒。
+    否則看同日同金額，只比可驗證的事實：同群組、有效、都是一般記帳（不比還款）、同幣別、同金額、同交易日期，
     而且不是同一個事件寫的帳（一句多筆、一次多張圖彼此不提醒；新寫的這筆也因此被排除）。
     不要求付款人相同（各自記同一餐時，沒寫付款人就會各記成自己付）；付款人相同的排前面。"""
+    if (photo := _photo_dup_note(conn, roster, ctx, item)) is not None:
+        return photo
     if item.kind != "expense":
         return None
     rows = conn.execute(
@@ -55,13 +116,20 @@ def _dup_note(conn, roster: Roster, ctx: Ctx, item: NewExpense) -> str | None:
          item.payer_member_id, DUP_SHOW)).fetchall()
     if not rows:
         return None
-    refs = []
-    for r in rows:
-        desc = r["description"] or r["merchant"] or ""
-        desc = desc if len(desc) <= DUP_DESC else desc[:DUP_DESC] + "…"
-        payer = roster.label(r["payer_member_id"]) + " 付"
-        refs.append(f"#{r['seq_no']}（{desc + '，' if desc else ''}{payer}）")
-    return f"⚠ 跟 {'、'.join(refs)}同一天同金額，是不是記了兩次？"
+    return f"⚠ 跟 {'、'.join(_dup_ref(roster, r) for r in rows)}同一天同金額，是不是記了兩次？"
+
+
+def _no_rate_note(conn, settings: Settings, ctx: Ctx, item: NewExpense) -> str | None:
+    """沒有兆豐牌價的幣別（印度盧比等）在這個群組的第一筆有效帳、而且還沒有匯率 → 教怎麼設（只提醒這一次）。
+    剛寫入的這筆也算在內，所以同一則訊息記好幾筆只有第一筆出。"""
+    if item.kind != "expense":
+        return None
+    from ..commands.settle_fx import no_usd_note
+    if (note := no_usd_note(conn, settings, ctx.group_id, item.currency)) is None:
+        return None
+    n = conn.execute("SELECT COUNT(*) FROM expenses WHERE group_id=? AND currency=? AND status='active' "
+                     "AND kind='expense'", (ctx.group_id, item.currency)).fetchone()[0]
+    return "⚠ " + note if n == 1 else None
 
 
 def _split_note(roster: Roster, item: NewExpense) -> str | None:
@@ -113,9 +181,10 @@ def commit_text(db: Database, settings: Settings, ctx: Ctx, roster: Roster, item
                                         group_conf.max_split(conn, settings, ctx.group_id),
                                         max_amount_minor=settings.max_amount_minor)
             dup = _dup_note(conn, roster, ctx, item)
-            reply = Reply([_created_text(roster, seq, item, [], dup)], {"seq_nos": [seq]})
+            notes = [n] if (n := _no_rate_note(conn, settings, ctx, item)) else []
+            reply = Reply([_created_text(roster, seq, item, notes, dup)], {"seq_nos": [seq]})
             active = ledger.active_ids(conn, ctx.group_id)          # 交易內讀（roster 是交易前載入的）
-            _with_cards(settings, reply, [_card(roster, seq, item, [], dup, _edit_url(settings, ctx, seq, item),
+            _with_cards(settings, reply, [_card(roster, seq, item, notes, dup, _edit_url(settings, ctx, seq, item),
                                                 active, trip_ref_of(settings),
                                                 ledger.default_ids(conn, ctx.group_id))], [])
             close_job(conn, ctx, reply)
@@ -397,6 +466,8 @@ def commit_items(conn, settings: Settings, ctx: Ctx, planned: list[tuple[NewExpe
             raise _Abort(str(exc)) from None
         seq_nos.append(seq)
         dup = _dup_note(conn, roster, ctx, item)
+        if hint := _no_rate_note(conn, settings, ctx, item):
+            notes = [*notes, hint]
         created.append(_created_text(roster, seq, item, notes, dup))
         cards.append(_card(roster, seq, item, notes, dup, _edit_url(settings, ctx, seq, item),
                          tr=trip_ref_of(settings)))

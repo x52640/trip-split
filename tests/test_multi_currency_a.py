@@ -21,15 +21,20 @@ from .conftest import ADMIN
 # ---- 幣別表 ----
 
 
+NO_MEGA = {"INR", "ZAR", "SEK", "NOK", "DKK", "AED", "TRY", "RUB"}       # 兆豐沒有牌價、結算經美金（UB-01）
+
+
 def test_table_lists_twd_plus_18_mega_cash_currencies():
-    assert set(currency.CODES) == {"TWD", "USD", "HKD", "GBP", "JPY", "AUD", "CAD", "SGD", "CHF", "THB", "NZD",
+    assert set(currency.CODES) - NO_MEGA == {"TWD", "USD", "HKD", "GBP", "JPY", "AUD", "CAD", "SGD", "CHF", "THB", "NZD",
                                    "EUR", "KRW", "MYR", "IDR", "PHP", "MOP", "VND", "CNY"}
     assert currency.CODES[:2] == ("MYR", "TWD")
     assert {c for c in currency.CODES if currency.TABLE[c].decimals == 0} == {"JPY", "KRW", "IDR", "VND"}
     assert currency.TABLE["TWD"].decimals == 2 and currency.TABLE["TWD"].mega_code is None
     for c in currency.TABLE.values():
-        assert c.code in c.aliases and c.name
-        if c.code != "TWD":
+        assert (c.code in c.aliases or c.code == "TRY") and c.name
+        if c.code in NO_MEGA:
+            assert c.mega_code is None and c.mega_range is None and c.decimals == 2
+        elif c.code != "TWD":
             lo, hi = c.mega_range
             assert c.mega_code == c.code and 0 < lo < hi
     assert ledger.CURRENCIES == currency.CODES
@@ -61,8 +66,9 @@ def test_aliases_unique_and_cover_existing_spellings():
         assert currency.from_alias(word) in ("MYR", "TWD"), word
     assert currency.from_alias("鎂") == "USD" and currency.from_alias("rm") == "MYR"
     assert currency.from_alias("$") is None and currency.from_alias("¥") is None and currency.from_alias("元") is None
-    assert currency.unsupported_alias("ZAR") == "ZAR" and currency.unsupported_alias("瑞典克朗") == "SEK"
-    assert currency.from_alias("ZAR") is None
+    assert currency.UNSUPPORTED == {}                       # UB-01：原本「已知不支援」的 8 種都支援了，寫法照舊
+    assert currency.from_alias("ZAR") == "ZAR" and currency.from_alias("瑞典克朗") == "SEK"
+    assert currency.from_alias("TRY") is None and currency.from_alias("MXN") is None
 
 
 def test_dollar_currencies():
@@ -218,8 +224,8 @@ def test_create_jpy_records_unit_shares(conn):
 
 
 def test_create_rejects_unsupported_and_fraction(conn):
-    with pytest.raises(LedgerError, match="不支援的幣別 ZAR"):
-        ledger.create_expense(conn, "G", "E1", "U1", _item(10000, "ZAR"))
+    with pytest.raises(LedgerError, match="不支援的幣別 MXN"):
+        ledger.create_expense(conn, "G", "E1", "U1", _item(10000, "MXN"))
     with pytest.raises(LedgerError, match="日圓沒有小數"):             # 按鈕選 JPY 時金額有小數
         ledger.create_expense(conn, "G", "E1", "U1", _item(10050, "JPY"))
 
@@ -531,7 +537,7 @@ def test_config_default_currency_limited_to_input_codes_until_settle_batch():
     """C 批起 DEFAULT_CURRENCY 收整張幣別表（B 批已能換算任何幣別）；不支援或格式不對照樣擋。"""
     from app.config import _currency
     assert _currency("twd") == "TWD" and _currency("JPY") == "JPY"
-    for bad in ("ZAR", "XXX", ""):
+    for bad in ("MXN", "XXX", ""):
         with pytest.raises(ValueError, match="支援的幣別"):
             _currency(bad)
 

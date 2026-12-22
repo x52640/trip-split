@@ -67,9 +67,9 @@ MIN_SPLIT_LIMIT = 4                 # 每筆分攤上限＝人數，但不低於
 RETENTION_AFTER_TRIP_DAYS = 21      # 保存期限＝回程日＋21 天
 RETENTION_NO_DATES_DAYS = 60        # 沒填回程日＝這趟起算日（trip_started_at，沒有就啟用日）＋60 天
 DELETE_NOTICE_DAYS = 7              # 預告推播後至少 7 天才刪；還沒預告時顯示的刪除日也至少是今天＋7
-# 結算幣別（group_settings.settle_currency）：original（原幣分開）或任何支援幣別（合併成那個幣別；多幣別規格 §5.4）
+# 結算幣別（group_settings.settle_currency）：original（原幣分開）或能當結算幣別的幣別（合併成它；多幣別規格 §5.4；沒有兆豐牌價的不行）
 SETTLE_ORIGINAL = "original"
-SETTLE_CURRENCIES = (SETTLE_ORIGINAL, *currency.CODES)
+SETTLE_CURRENCIES = (SETTLE_ORIGINAL, *currency.SETTLE_CODES)
 SETTLE_DEFAULT = "TWD"
 
 
@@ -83,7 +83,7 @@ def settle_label(value: str | None) -> str:
     """結算幣別的顯示：「原幣分開」／「台幣合併（TWD）」。"""
     if value == SETTLE_ORIGINAL:
         return "原幣分開"
-    code = value if value in currency.TABLE else SETTLE_DEFAULT
+    code = value if currency.can_settle(value) else SETTLE_DEFAULT
     return f"{currency.name(code)}合併（{code}）"
 
 

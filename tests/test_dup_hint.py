@@ -140,6 +140,7 @@ def test_image_entry_hints(ready, fake_line, fake_extractor):
 
 def test_images_in_one_batch_do_not_hint_each_other(ready, fake_line, fake_extractor):
     for i, mid in enumerate(("601", "602")):
+        fake_line.image_body = b"\xff\xd8\xff\xe0" + bytes([i]) * 100     # 不同照片（同一張照片同批兩次會提醒，DP-01）
         post_events(ready.client, [image_at("I" + mid, mid, ts=1_699_999_990_000 + i * 1000)])
         ready.drain()
     fake_extractor.results = [result(receipt(total="10.00"), receipt(total="10.00", idx=1))]

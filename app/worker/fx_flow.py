@@ -6,7 +6,7 @@ import asyncio
 import logging
 from pathlib import Path
 
-from .. import commands, entries, fx_rates
+from .. import commands, entries, fx_rates, group_conf
 from ..db import utc_iso
 from ..context import BudgetExceeded, Ctx, JobClosed, Reply, close_job, ensure_open, respond
 from ..extractor import ExtractorError
@@ -82,24 +82,26 @@ class FxFlowMixin:
                     reply = Reply([calc], {"command": "fx_image", "error": "not_usable"})
                 else:
                     live = await self._live_quotes(ctx)       # 合理性參考（網路在寫入交易外；查不到用已存的）
-                    base = commands.base_currency(self.settings)
 
                     def save() -> Reply:
                         with self.db.write() as conn:
                             ensure_open(conn, ctx, self.settings, check_budget=False)
                             ref = fr.reference(live, fx_rates.stored_board(conn), calc.cur1, calc.cur2)
                             judged = fr.judge(calc, ref)
+                            # 讀圖要好幾秒，期間可能剛被拿掉（或加上）共同管理員 → 用現在的名單判斷
+                            now_gs = group_conf.apply(self.settings, group_conf.load(conn, ctx.group_id, self.settings))
+                            if (judged.cur1_minor is not None and not judged.excluded
+                                    and not now_gs.is_admin(ctx.user_id)
+                                    and fr.stored_calc(conn, ctx.group_id, plan.message_id) is None):
+                                r = commands.pending_receipt(self.settings, ctx, judged, plan.message_id)
+                                close_job(conn, ctx, r)       # 成員傳的：管理員按〔確認這張〕才存（FX-03）
+                                return r
                             new = fr.save(conn, ctx.group_id, plan.message_id, judged, ctx.user_id or "", ctx.event_id)
                             if not new:                       # 同一張已存過：回覆照存的那筆（金額、是否列入）
                                 judged = fr.stored_calc(conn, ctx.group_id, plan.message_id) or judged
-                            one, other, _ = fr.oriented(judged.cur1, judged.cur2, judged.rate, base)
-                            avg = fr.average(conn, ctx.group_id, one, other)
-                            result = {"command": "fx_image", "rate": fr.num_text(judged.rate, 8),
-                                      "pair": [judged.cur1, judged.cur2], "excluded": judged.excluded,
-                                      "stored": new and judged.cur1_minor is not None}
-                            if button := fr.button_of(judged, base):
-                                result["fx_button"] = button
-                            r = Reply([fr.format_calc(judged, avg, duplicate=not new, base=base)], result)
+                            r = commands.receipt_reply(conn, self.settings, ctx.group_id, judged,
+                                                       stored=new and judged.cur1_minor is not None,
+                                                       duplicate=not new, live=live)
                             close_job(conn, ctx, r)
                             return r
                     reply = await asyncio.to_thread(save)

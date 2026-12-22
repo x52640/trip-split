@@ -80,16 +80,17 @@ def run_lines(conn, settings: Settings, ctx: Ctx, lines: list[str], model: bool 
     後面接那張卡（原樣）；不標成 ✅（virtual-members §5.13）。"""
     out = ["🛠 執行結果"]
     failed = 0
-    conflict_cards: list[Reply] = []     # 改金額撞到指定金額：保留〔✏️ 修改〕（image-custom-split §5.1）
+    conflict_cards: list[Reply] = []     # 改金額撞到指定金額：保留〔✏️ 修改〕（image-custom-split §5.1）；成員提匯率：保留〔確認匯率〕
     for i, line in enumerate(lines):
         conn.execute(f"SAVEPOINT cmd{i}")
         try:
             r = inline(conn, settings, dataclasses_replace(ctx, text=line), line, model=model)
         except (ledger.LedgerError, entries.EntryError) as exc:
             r = Reply([str(exc)], {"error": "ledger"})
+        proposed = r.result.get("error") == "fx_propose"      # 成員提的匯率：等管理員按卡片，不算失敗（UB-01）
         if "error" in r.result:
             conn.execute(f"ROLLBACK TO cmd{i}")
-            failed += 1
+            failed += not proposed
         conn.execute(f"RELEASE cmd{i}")
         if r.result.get("choice") == family.ASK_KIND:   # 新增卡：停在這裡，卡原樣回出去
             out.append(f"⏸ {re.sub(r'⟦\\d+⟧', '@某人', line)}")
@@ -103,9 +104,11 @@ def run_lines(conn, settings: Settings, ctx: Ctx, lines: list[str], model: bool 
                                                "choice_id": r.result["choice_id"]})
             return combine(settings, summary, r, *conflict_cards)     # 加成員卡緊接總結（「請在下一張卡選」），前面撞到指定金額的〔✏️ 修改〕排後面
         first = (r.texts[0] if r.texts else "").split("\n")[0]
-        mark = "❌" if "error" in r.result else "✅"
+        mark = "⏸" if proposed else "❌" if "error" in r.result else "✅"
         out.append(f"{mark} {re.sub(r'⟦\\d+⟧', '@某人', line)}")
         out.append(f"・{first}")
+        if proposed and r.messages:
+            conflict_cards.append(Reply([], {}, messages=r.messages))
         if r.result.get("split_conflict") and r.result.get("edit_url"):
             if r.messages:                # 錯誤原因已在總結卡裡：這張只給按鈕
                 from .. import flex

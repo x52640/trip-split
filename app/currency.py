@@ -8,6 +8,8 @@
 - 別名：規則辨識與按鈕／打字回答用（大小寫不分；比對前呼叫端自己做 NFKC）。單獨的「$」「¥」「元」「塊」
   不是別名（有歧義，見規格 §5.5），所以不在表裡。
 - 兆豐合理範圍：1 外幣 = ? TWD 的大約值 ×0.5～×2，只用來發現兆豐回應格式變動，不是匯率檢查。
+- 沒有兆豐牌價的幣別（印度盧比等，no_mega）：能記帳，結算經美金換算（當地幣 → 美金 → 結算幣別），不能當結算幣別。
+  「1 USD = ? 當地幣」的寬鬆範圍（usd_range，2026-12 匯率約 ×0.5～×2）用來核對換匯收據與打字設定的匯率。
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 
 DEFAULT_MAX_MINOR = 100_000_000      # 2 位小數幣別每筆上限（主單位 1,000,000.00；可由 MAX_AMOUNT_MINOR 改）
 
@@ -29,6 +32,8 @@ class Currency:
     mega_code: str | None             # 兆豐牌價的代碼；None＝不在兆豐清單（TWD）
     mega_range: tuple[Decimal, Decimal] | None   # 兆豐現鈔牌價合理範圍（1 外幣 = ? TWD）
     dollar: bool = False              # 這個幣別本身用「$」（單獨 $ 時可當預設幣別，§5.5）
+    usd_range: tuple[Decimal, Decimal] | None = None   # 1 USD = ? 的合理範圍；有值＝沒有兆豐牌價（TWD 沒有 mega_code 但不算）
+    usd_example: str = ""             # 提示裡「匯率 1 USD = 83 INR」的範例數字
 
     @property
     def unit(self) -> int:
@@ -70,22 +75,30 @@ _TABLE = (
              dollar=True),
     Currency("VND", "越南盾", ("VND", "₫", "越南盾", "越南幣"), 0, 1_000_000_000, "VND", _r("0.0005", "0.0025")),
     Currency("CNY", "人民幣", ("CNY", "RMB", "人民幣", "人民币"), 2, None, "CNY", _r("2.2", "9")),
+    # 以下兆豐沒有牌價
+    Currency("INR", "印度盧比", ("INR", "₹", "印度盧比", "印度卢比", "盧比"), 2, None, None, None,
+             usd_range=_r("45", "185"), usd_example="83"),
+    Currency("ZAR", "南非幣", ("ZAR", "南非幣", "南非币", "蘭特", "兰特", "南非蘭特"), 2, None, None, None,
+             usd_range=_r("9", "36"), usd_example="18"),
+    Currency("SEK", "瑞典克朗", ("SEK", "瑞典克朗", "瑞典幣"), 2, None, None, None,
+             usd_range=_r("5", "21"), usd_example="10"),
+    Currency("NOK", "挪威克朗", ("NOK", "挪威克朗"), 2, None, None, None, usd_range=_r("5", "20"), usd_example="10"),
+    Currency("DKK", "丹麥克朗", ("DKK", "丹麥克朗", "丹麦克朗"), 2, None, None, None,
+             usd_range=_r("3.5", "14"), usd_example="7"),
+    Currency("AED", "迪拉姆", ("AED", "迪拉姆"), 2, None, None, None, usd_range=_r("1.8", "7.4"), usd_example="3.67"),
+    Currency("TRY", "土耳其里拉", ("土耳其里拉",), 2, None, None, None,   # 不收代碼 TRY（英文 try）
+             usd_range=_r("25", "105"), usd_example="50"),
+    Currency("RUB", "盧布", ("RUB", "₽", "盧布", "卢布"), 2, None, None, None,
+             usd_range=_r("40", "170"), usd_example="80"),
 )
 
 TABLE: dict[str, Currency] = {c.code: c for c in _TABLE}
 CODES: tuple[str, ...] = tuple(c.code for c in _TABLE)
+SETTLE_CODES: tuple[str, ...] = tuple(c.code for c in _TABLE if c.usd_range is None)   # 能當結算幣別的
+NO_SETTLE = "{code} 沒有兆豐牌價，不能當結算幣別"
 
-# 已知「不支援」的寫法（兆豐沒有現鈔價）：規則路徑碰到 → OTHER 流程（§5.5）；不是幣別表的一部分。
-UNSUPPORTED: dict[str, tuple[str, ...]] = {
-    "ZAR": ("ZAR", "南非幣", "南非币", "蘭特", "兰特", "南非蘭特"),
-    "SEK": ("SEK", "瑞典克朗", "瑞典幣"),
-    "NOK": ("NOK", "挪威克朗"),
-    "DKK": ("DKK", "丹麥克朗", "丹麦克朗"),
-    "INR": ("INR", "₹", "印度盧比", "印度卢比", "盧比"),
-    "AED": ("AED", "迪拉姆"),
-    "TRY": ("土耳其里拉",),   # 不收代碼 TRY（英文 try）
-    "RUB": ("RUB", "₽", "盧布", "卢布"),
-}
+# 已知「不支援」的寫法：規則路徑碰到 → OTHER 流程（§5.5）；不是幣別表的一部分。目前沒有（2026-12-22 起全部支援）。
+UNSUPPORTED: dict[str, tuple[str, ...]] = {}
 
 
 def get(code: str | None) -> Currency | None:
@@ -94,6 +107,38 @@ def get(code: str | None) -> Currency | None:
 
 def is_supported(code: str | None) -> bool:
     return bool(code) and code in TABLE
+
+
+def no_mega(code: str | None) -> bool:
+    """支援、但沒有兆豐牌價的幣別（印度盧比等）：結算要經美金換算。"""
+    c = get(code)
+    return c is not None and c.usd_range is not None
+
+
+def can_settle(code: str | None) -> bool:
+    """能當結算幣別的幣別碼。"""
+    return code in SETTLE_CODES
+
+
+def usd_pair(code: str, base: str) -> bool:
+    """(沒有兆豐牌價的幣別, USD) 這一對：用 usd_range 核對；不是管理員也能提、管理員確認後生效。"""
+    return base == "USD" and no_mega(code)
+
+
+def usd_ok(code: str, per_usd: Fraction) -> bool:
+    """1 USD = per_usd code 在合理範圍內（code 是沒有兆豐牌價的幣別）。"""
+    lo, hi = TABLE[code].usd_range
+    return Fraction(lo) <= per_usd <= Fraction(hi)
+
+
+def usd_range_text(code: str) -> str:
+    lo, hi = TABLE[code].usd_range
+    return f"1 USD = {lo}～{hi} {code}"
+
+
+def typed(code: str) -> str:
+    """叫人照著打的指令裡用的寫法：代碼本身認得就用代碼；土耳其里拉不收 TRY → 中文名。"""
+    return code if from_alias(code) else name(code)
 
 
 def name(code: str) -> str:
@@ -127,7 +172,7 @@ def from_alias(word: str | None) -> str | None:
 
 
 def unsupported_alias(word: str | None) -> str | None:
-    """寫法 → 已知不支援的幣別代碼（ZAR、SEK…）；不是 → None。"""
+    """寫法 → 已知不支援的幣別代碼；不是 → None。"""
     return _UNSUPPORTED_ALIASES.get(word.strip().upper()) if word else None
 
 

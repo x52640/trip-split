@@ -141,7 +141,8 @@ def test_twelve_person_cards_within_limits():
     cases = card_samples.twelve_cases()
     assert {"settle_12", "settle_detail_12", "settle_detail_12_big", "entry_12_equal", "entry_12_uneven",
             "entry_12_subset", "entry_12_all_differ", "spending_12", "personal_12", "pending_12", "members_12", "choice_repay_payer_12",
-            "choice_repay_payee_12", "member_welcome_many_12", "member_join_more_12", "member_join_ready_12"} == set(cases)
+            "choice_repay_payee_12", "member_welcome_many_12", "member_join_more_12", "member_join_ready_12",
+            "settle_12_fx", "settle_detail_12_fx"} == set(cases)
     for name, msg in cases.items():
         assert msg is not None, name
         bs = msg["contents"]["contents"] if msg["contents"]["type"] == "carousel" else [msg["contents"]]

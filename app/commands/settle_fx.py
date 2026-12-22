@@ -1,13 +1,15 @@
 """結算、匯率（M4；多幣別規格 §5.3、§5.4）。
 
 結算目標（target）：None＝照群組設定；"original"＝原幣分開；幣別碼＝一次性合併成這個幣別（取代舊的 twd: bool|None）。
-選匯率（§5.3.4）：每個需要換算的幣別各自查 (code, T)：管理員 → 換匯收據平均（excluded=0）→ 兆豐（這次查到的 →
-最近一次存的；交叉兩端同一批）。任何一個選不到 → 整份退回原幣分開＋提示缺哪些（不給部分合併的假總額）。
+選匯率（§5.3.4）：每個需要換算的幣別各自查 (code, T)：管理員 → 換匯收據平均（excluded=0）→ 經美金換算（換匯收據
+(code, USD) × (USD, T)，FX-01；沒有兆豐牌價的幣別
+先看管理員設定的「1 USD = 83 INR」）→ 兆豐（這次查到的 → 最近一次存的；交叉兩端同一批）。任何一個選不到 → 整份退回原幣分開＋提示缺哪些（不給部分合併的假總額）。
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
@@ -33,6 +35,9 @@ NO_FX_CARD = "⚠ {name}結算缺 {codes} 匯率（管理員 @我 匯率 {code} 
 NO_FX_NOTE_OTHER = ("{name}結算需要匯率（缺 {codes}）：要固定匯率請先把群組結算幣別改成 {base} 再請管理員設定，"
                     "或引用換匯收據照片 @我 匯率；下面先用原幣分開結算")
 NO_FX_CARD_OTHER = "⚠ {name}結算缺 {codes} 匯率（先把結算幣別改成 {base} 再設），先用原幣分開"
+# 沒有兆豐牌價的幣別（印度盧比等）缺「美金↔當地幣」那一段：任何成員都能提，管理員確認後生效
+NO_USD_NOTE = ("{code} 還沒有匯率，結算會換不成 {base}。請引用美金換{name}的換匯收據 @我 匯率，"
+               "或打：@我 匯率 1 USD = {example} {typed}（管理員確認後生效）")
 FIX_OTHER = "要固定請先把群組結算幣別改成 {base}，再請管理員設定匯率"
 
 
@@ -62,23 +67,23 @@ def settle_prefix(text: str) -> str:
 
 
 def base_currency(settings: Settings) -> str:
-    """B：設定匯率時存成哪一對（§5.3.2）。結算幣別是幣別碼 → 它；原幣分開（或不支援的值）→ TWD。"""
+    """B：設定匯率時存成哪一對（§5.3.2）。結算幣別是幣別碼 → 它；原幣分開（或不能當結算幣別的值）→ TWD。"""
     v = settings.settle_currency
-    return v if cur.is_supported(v) else "TWD"
+    return v if cur.can_settle(v) else "TWD"
 
 
 def target_code(settings: Settings, target=None) -> str | None:
-    """這次結算的目標 T：幣別碼＝合併成它；None＝原幣分開。target=None → 照群組設定。
+    """這次結算的目標 T：幣別碼＝合併成它；None＝原幣分開。target=None、或指定了不能當結算幣別的（「結算 盧比」）→ 照群組設定。
     相容：True＝台幣、False＝原幣（舊的 twd 參數）。"""
     if target is True:
         return "TWD"
     if target is False or target == "original":
         return None
-    if target is None:
+    if target is None or cur.no_mega(target):
         v = settings.settle_currency
         if v == "original":
             return None
-        return v if cur.is_supported(v) else "TWD"
+        return v if cur.can_settle(v) else "TWD"
     return target if cur.is_supported(target) else None
 
 
@@ -109,6 +114,13 @@ def _dec(d: Decimal) -> str:
     return format(d.normalize(), "f")
 
 
+def _rate_text(code: str, base: str, value: Fraction, text) -> str:
+    """「1 code = ? base」；沒有兆豐牌價的幣別對美金習慣寫成「1 USD = 83 INR」。"""
+    if cur.usd_pair(code, base):
+        return f"1 {base} = {text(1 / value)} {code}"
+    return f"1 {code} = {text(value)} {base}"
+
+
 def admin_source(code: str, base: str, pair: tuple[str, str]):
     """管理員設定（照他輸入的方向顯示）。"""
     from ..settle import RateSource, num_text
@@ -118,7 +130,7 @@ def admin_source(code: str, base: str, pair: tuple[str, str]):
     elif num == 1:
         shown = f"1 {base} = {pair[1]} {code}"
     else:
-        shown = f"1 {code} = {num_text(Fraction(num) / Fraction(den))} {base}"
+        shown = _rate_text(code, base, Fraction(num) / Fraction(den), num_text)
     return RateSource(num, den, f"匯率 {shown}（管理員設定）", kind="admin", code=code, base=base)
 
 
@@ -164,9 +176,42 @@ def live_rate_source(quote, fetched_at: str | None = None):
     return live_source(board, quote.code, "TWD")
 
 
+def local_leg(conn, group_id: str, code: str):
+    """經美金換算的第一段 (code, USD) → RateSource 或 None：沒有兆豐牌價的幣別先看管理員設定的 (code, USD)，再看換匯收據平均；
+    有牌價的幣別只看收據（D4）。label 是寫進 usd_source 括號裡的那段。"""
+    from .. import fx_receipt as fr
+    from ..settle import RateSource, num_text
+    if cur.no_mega(code) and (pair := ledger.get_rate_pair(conn, group_id, code, "USD")) is not None:
+        src = admin_source(code, "USD", pair)
+        return dataclasses.replace(src, label=src.label.removeprefix("匯率 "))
+    if (avg := fr.average(conn, group_id, code, "USD")) is None:
+        return None
+    return RateSource(Decimal(avg.base_minor), Decimal(avg.code_minor),
+                      f"換匯收據 {avg.n} 張 1 {code} = {num_text(avg.rate)} USD", kind="receipts", code=code, base="USD")
+
+
+def usd_source(leg1, leg2, fixable: bool = True):
+    """經美金換算（FX-01）：leg1＝(code, USD) 的 RateSource（local_leg）；leg2＝(USD, base) 照現有選法選到的 RateSource。
+    兩段用分數精確相乘，num／den 存乘積的分子分母（Decimal(int) 不捨入），換算時才一次捨入。"""
+    from ..settle import RateSource, num_text, rate_cmd
+    code, base = leg1.code, leg2.base
+    value = leg1.fraction * leg2.fraction
+    # 美金段一律寫成「1 USD = ? base」（乘號後面的方向要跟實際相乘的一致）；管理員可能是反向輸入的，改寫方向、留來源
+    usd = (f"1 USD = {num_text(leg2.fraction)} {base}（管理員設定）" if leg2.kind == "admin" else leg2.label)
+    label = (f"經美金換算 1 {code} = {num_text(value)} {base}"
+             f"（{leg1.label} × {usd}）")
+    note = f"要固定用這個匯率，請管理員打：{rate_cmd(code, value)}" if fixable else FIX_OTHER.format(base=base)
+    if leg2.kind == "live" and base in LOW_PRECISION:
+        note += f"\n⚠ {base} 牌價精度低，建議管理員設定匯率或用換匯收據"
+    return RateSource(Decimal(value.numerator), Decimal(value.denominator), label, note,
+                      kind="usd", code=code, base=base)
+
+
 def choose_rate(conn, group_id: str, code: str = "MYR", base: str = "TWD", live: fx_rates.Board | None = None,
                 stored: fx_rates.Board | None = None, group_base: str | None = None):
-    """(code, base) 的匯率：管理員 → 換匯收據平均（excluded=0）→ 兆豐（這次查到的 live → 最近一次存的）。
+    """(code, base) 的匯率：管理員 → 換匯收據平均（excluded=0）→ 經美金換算 → 兆豐（這次查到的 live → 最近一次存的）。
+    經美金換算（FX-01）：code、base 都不是 USD，有第一段 (code, USD)（local_leg），而且 (USD, base) 照這裡的順序選得到
+    （管理員 → 收據 → 兆豐，不再經美金）→ 兩段相乘；選不到美金那段 → 往下走兆豐 (code, base)。
     都沒有回 None。不寫入任何東西。group_base＝群組的 B；≠ base 時提示不給「匯率 X 數字」（會存成 (X, B)）。"""
     from .. import fx_receipt as fr
     fixable = group_base is None or group_base == base
@@ -174,6 +219,11 @@ def choose_rate(conn, group_id: str, code: str = "MYR", base: str = "TWD", live:
         return admin_source(code, base, pair)
     if (avg := fr.average(conn, group_id, code, base)) is not None:
         return receipts_source(avg, fixable)
+    if code != "USD" and base != "USD" and (leg1 := local_leg(conn, group_id, code)) is not None:
+        if stored is None:
+            stored = fx_rates.stored_board(conn)
+        if (leg2 := choose_rate(conn, group_id, "USD", base, live, stored, group_base)) is not None:
+            return usd_source(leg1, leg2, fixable)
     if live and (src := live_source(live, code, base, fixable)) is not None:
         return src
     return live_source(fx_rates.stored_board(conn) if stored is None else stored, code, base, fixable)
@@ -205,8 +255,37 @@ def needs_live(conn, settings: Settings, group_id: str, target=None) -> bool:
     return False
 
 
-def no_fx_note(base: str, missing: list[str], short: bool = False, group_base: str | None = None) -> str:
-    """base＝這次要合併成的 T；group_base＝群組的 B（設匯率存的對）。T ≠ B → 不給「匯率 X 數字」。"""
+def no_usd_text(code: str, base: str) -> str:
+    c = cur.get(code)
+    return NO_USD_NOTE.format(code=code, base=base, name=c.name, example=c.usd_example, typed=cur.typed(code))
+
+
+def no_usd_note(conn, settings: Settings, group_id: str, code: str) -> str | None:
+    """記帳卡的提醒：code 沒有兆豐牌價，而且還沒有「美金↔當地幣」、也沒有管理員直接設的 (code, T) → 教怎麼設；
+    群組設定原幣分開 → None。只缺美金的牌價不算（結算時會現查）。"""
+    base = target_code(settings)
+    if base is None or not cur.no_mega(code) or ledger.get_rate_pair(conn, group_id, code, base) is not None \
+            or local_leg(conn, group_id, code) is not None:
+        return None
+    return no_usd_text(code, base)
+
+
+def split_missing(conn, group_id: str, missing: list[str]) -> tuple[list[str], list[str]]:
+    """選不到匯率的幣別 → (其他缺的, 缺「美金↔當地幣」的)。沒有兆豐牌價的幣別已經有第一段 → 實際缺的是 USD。"""
+    no_usd = [c for c in missing if cur.no_mega(c) and local_leg(conn, group_id, c) is None]
+    rest = ["USD" if cur.no_mega(c) else c for c in missing if c not in no_usd]
+    return list(dict.fromkeys(rest)), no_usd
+
+
+def no_fx_note(base: str, missing: list[str], short: bool = False, group_base: str | None = None,
+               no_usd: list[str] | tuple = ()) -> str:
+    """base＝這次要合併成的 T；group_base＝群組的 B（設匯率存的對）。T ≠ B → 不給「匯率 X 數字」。
+    no_usd＝缺「美金↔當地幣」的幣別（split_missing），各自一句。"""
+    if no_usd:
+        lines = [("⚠ " if short else "") + no_usd_text(c, base) for c in no_usd]
+        if missing:
+            return "\n".join([*lines, no_fx_note(base, missing, short, group_base)])
+        return "\n".join(lines) + ("；先用原幣分開" if short else "；下面先用原幣分開結算")
     if group_base is not None and group_base != base:
         tpl = NO_FX_CARD_OTHER if short else NO_FX_NOTE_OTHER
     else:
@@ -229,7 +308,10 @@ def settle_rate(conn, settings: Settings, group_id: str, exps, target=None, live
     """個人收付用（§5.4：target＝群組設定）→ (rates, base, note)。"""
     rates, base, missing = settle_rates(conn, settings, group_id, exps, target, live)
     want = target_code(settings, target)
-    return rates, base, (no_fx_note(want, missing, group_base=base_currency(settings)) if missing else None)
+    if not missing:
+        return rates, base, None
+    rest, no_usd = split_missing(conn, group_id, missing)
+    return rates, base, no_fx_note(want, rest, group_base=base_currency(settings), no_usd=no_usd)
 
 
 def compute(conn, settings: Settings, group_id: str, exps, target=None, live=None):
@@ -250,8 +332,9 @@ def compute(conn, settings: Settings, group_id: str, exps, target=None, live=Non
     derivs, pending = st.derive(exps, lead=lead)
     if missing:
         gb = base_currency(settings)
-        return (derivs, pending, None, None, no_fx_note(want, missing, group_base=gb),
-                no_fx_note(want, missing, True, gb), missing)
+        rest, no_usd = split_missing(conn, group_id, missing)
+        return (derivs, pending, None, None, no_fx_note(want, rest, group_base=gb, no_usd=no_usd),
+                no_fx_note(want, rest, True, gb, no_usd), missing)
     return derivs, pending, None, None, None, None, []
 
 
@@ -289,17 +372,39 @@ def compact_size(conn, settings: Settings, ctx: Ctx, base: str | None, rates=Non
     return ledger.active_count(conn, ctx.group_id)
 
 
+def fix_buttons(rates, base: str | None, group_base: str) -> list[dict]:
+    """結算卡的〔固定 X 匯率 …〕（FX-02）：合併結算、這次的 T＝群組的 B（「匯率 X 數字」存的就是 (X, B)），
+    每個不是管理員設的匯率一顆，值＝這次結算實際用的 fraction（精確，不捨入）；最多 flex.FX_FIX_MAX 顆，照 rates 順序。
+    按下去走 set_fx_button → store_rate（權限、合理性核對都照舊）。"""
+    from .. import flex
+    from ..settle import num_text
+    if not rates or base is None or base != group_base:
+        return []
+    return [flex.fx_fix_button(r.code, r.base, num_text(r.fraction), _data(r.code, r.base, r.fraction))
+            for r in rates.values() if r.kind != "admin" and _postable(r.fraction)][:flex.FX_FIX_MAX]
+
+
+def _postable(value: Fraction) -> bool:
+    """按鈕收得回來：worker.events.parse_postback 的 fx_set 只收 n、d 各 1～30 位數（經美金換算的分數可能很長）。"""
+    return len(str(value.numerator)) <= 30 and len(str(value.denominator)) <= 30
+
+
 def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False, live=None, twd=None) -> Reply:
     """target：None＝照群組設定、"original"＝原幣分開、幣別碼＝合併成它（twd 是舊參數）。
     要合併但有幣別選不到匯率 → 原幣分開結算＋提示怎麼設匯率（不給假總額，SPEC §10.2）。"""
     if target is None and twd is not None:
         target = twd
+    refused = None
+    if cur.no_mega(target):
+        refused, target = cur.NO_SETTLE.format(code=target) + "，這次照群組設定結算", None
     if not _sender_ok(conn, settings, ctx):
         return Reply([entries.NOT_REGISTERED], {"error": "not_registered"})
     from .. import flex
     from .. import settle as st
     exps = ledger.settle_expenses(conn, ctx.group_id)
     derivs, pending, rates, base, note, short, missing = compute(conn, settings, ctx.group_id, exps, target, live)
+    if refused:
+        short = "⚠ " + refused + (f"\n{short}" if short else "")
     names = ledger.all_names(conn, ctx.group_id)
     who = virtual.labels(conn, ctx.group_id)          # 轉帳行：「奶奶（阿明負責）→ 阿傑 300」（virtual-members §5.7）
     result = {"command": "settle_detail" if detail else "settle",
@@ -317,20 +422,24 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
     url = liff.ledger_url(settings, ctx.group_id)
     report_url = liff.report_url(settings, ctx.group_id)                  # 〔⬇️ 下載報告〕（settlement-report §5.6）
     size = compact_size(conn, settings, ctx, base, rates, exps)          # ≥ flex.COMPACT_FROM＋有網頁帳本 → 精簡卡
+    fx_buttons = fix_buttons(rates, base, base_currency(settings))       # 〔固定 X 匯率〕（FX-02）
     if detail:
         blocks = st.format_derivation(derivs, pending, names, rates)
         msg = flex.detail_message(derivs, pending, names, ledger.descriptions(conn, ctx.group_id), rates,
-                                  note=short, ledger_url=url, group_size=size, report_url=report_url) \
+                                  note=short, ledger_url=url, group_size=size, report_url=report_url,
+                                  fx_buttons=fx_buttons) \
             if settings.settle_flex else None
     else:
         reports = st.reports_of(derivs)
         blocks = st.report_blocks(reports, pending, names, rates, st.pending_amounts(exps), who=who)
         has_balance = any(any(d.balances.values()) for d in derivs)
         msg = flex.settle_message(derivs, pending, names, rates, ledger_url=url, note=short, target=explicit,
-                                  group_size=size, report_url=report_url, who=who) \
+                                  group_size=size, report_url=report_url, who=who, fx_buttons=fx_buttons) \
             if settings.settle_flex and has_balance else None
     if note:
         blocks.insert(0, "⚠ " + note)
+    if refused:
+        blocks.insert(0, "⚠ " + refused)
     result["flex"] = msg is not None          # None＝超過限制或關閉 → 純文字
     messages = [msg] if msg else None
     if msg and not detail and settings.settle_mentions:
@@ -395,13 +504,22 @@ def transfer_mentions(conn, group_id: str, derivs, names: dict[int, str]) -> dic
 # ---- 匯率查詢 ----
 
 def fx_items(conn, settings: Settings, group_id: str, live: fx_rates.Board | None = None):
-    """「匯率」要列的幣別（§5.3.4）：帳裡用到、≠ B 的；沒有 → 預設幣別 ≠ B 時列它。→ ([(code, RateSource|None)], B)。"""
+    """「匯率」要列的幣別（§5.3.4）：帳裡用到、≠ B 的；沒有 → 預設幣別 ≠ B 時列它。
+    → ([(code, RateSource｜None｜說明文字)], B)；沒有兆豐牌價的幣別選不到匯率時，照實際缺的那一段給說明文字。"""
     base = base_currency(settings)
     codes = sorted({e.currency for e in ledger.settle_expenses(conn, group_id) if e.currency != base})
     if not codes and settings.default_currency != base:
         codes = [settings.default_currency]
     stored = fx_rates.stored_board(conn)
-    return [(c, choose_rate(conn, group_id, c, base, live, stored)) for c in codes], base
+
+    def item(code: str):
+        src = choose_rate(conn, group_id, code, base, live, stored)
+        if src is not None or not cur.no_mega(code):
+            return src
+        if local_leg(conn, group_id, code) is None:
+            return no_usd_text(code, base)
+        return f"{code} 未設定（管理員：匯率 USD 數字，1 USD = ? {base}）"
+    return [(c, item(c)) for c in codes], base
 
 
 def fx_quotes_cmd(conn, settings: Settings, ctx: Ctx, sub: str, num: str) -> Reply:
@@ -413,7 +531,8 @@ def fx_quotes_cmd(conn, settings: Settings, ctx: Ctx, sub: str, num: str) -> Rep
         result = {"command": "fx_average"}
         if len(mine) == 1:
             result["fx_button"] = fr.rate_button(mine[0].code, base, mine[0].rate)
-        return Reply([fr.average_text(conn, ctx.group_id, base)], result)
+        usd_leg = base != "USD" and choose_rate(conn, ctx.group_id, "USD", base) is not None
+        return Reply([fr.average_text(conn, ctx.group_id, base, usd_leg)], result)
     if sub == "清單" and not num:
         return Reply([fr.list_text(conn, ctx.group_id, base)], {"command": "fx_list"})
     if sub == "刪" and num:
@@ -424,6 +543,7 @@ def fx_quotes_cmd(conn, settings: Settings, ctx: Ctx, sub: str, num: str) -> Rep
         if row["created_by"] != ctx.user_id and not _is_admin(settings, ctx):
             return Reply(["只有送出這張收據的人或管理員可以刪"], {"error": "forbidden"})
         conn.execute("DELETE FROM fx_quotes WHERE quote_id=?", (row["quote_id"],))
+        fr.drop_pending(conn, ctx.group_id, row["source_message_id"])
         return Reply([f"🗑 已刪除換匯收據 {num}\n" + fr.list_text(conn, ctx.group_id, base)], {"command": "fx_delete"})
     return Reply(["格式：匯率 平均／匯率 清單／匯率 刪 2"], {"error": "format"})
 
@@ -435,6 +555,67 @@ _BARE = re.compile(rf"({_NUM})")
 _EQ = re.compile(rf"1\s*([^\s=＝\d][^\s=＝]*?)\s*[=＝]\s*({_NUM})\s*([^\s\d]\S*)")
 _CODE_NUM = re.compile(rf"([^\s\d][^\s\d]*?)\s*({_NUM})")
 MAX_SIG = 8
+
+
+def receipt_reply(conn, settings: Settings, group_id: str, calc, stored: bool, duplicate: bool = False,
+                  live: fx_rates.Board | None = None, lead: str = "") -> Reply:
+    """一張換匯收據的回覆（平均、經美金換算、〔設為結算匯率〕）：剛讀完圖（worker.fx_flow）與管理員確認（confirm_receipt）共用。"""
+    from .. import fx_receipt as fr
+    base = base_currency(settings)
+    one, other, _ = fr.oriented(calc.cur1, calc.cur2, calc.rate, base)
+    result = {"command": "fx_image", "rate": fr.num_text(calc.rate, 8), "pair": [calc.cur1, calc.cur2],
+              "excluded": calc.excluded, "stored": stored}
+    if button := fr.button_of(calc, base):
+        result["fx_button"] = button
+    usd_leg = base != "USD" and choose_rate(conn, group_id, "USD", base, live) is not None
+    return Reply([lead + fr.format_calc(calc, fr.average(conn, group_id, one, other), duplicate=duplicate, base=base,
+                                        usd_leg=usd_leg)], result)
+
+
+def pending_card(text: str, event_id: str) -> dict | None:
+    from .. import flex
+    return flex.text_card(text, [flex.pb_button("確認這張", f"cmd=fx_ok&e={event_id}", "（確認這張換匯收據）", "primary")])
+
+
+def pending_receipt(settings: Settings, ctx: Ctx, calc, message_id: str) -> Reply:
+    """成員傳的換匯收據（FX-03）：不寫 fx_quotes（結算、平均、網頁都看不到），內容留在這個事件的結果，
+    等管理員按〔確認這張〕（confirm_receipt）。卡片直接附上：按鈕是唯一的路，純文字模式也要有。"""
+    from .. import fx_receipt as fr
+    text = fr.format_calc(calc, None, base=base_currency(settings), pending=True)
+    card = pending_card(text, ctx.event_id)
+    return Reply([text], {"command": "fx_image", "rate": fr.num_text(calc.rate, 8), "pair": [calc.cur1, calc.cur2],
+                          "excluded": False, "stored": False,
+                          "fx_pending": fr.to_pending(calc, message_id, ctx.user_id or "")},
+                 messages=[card] if card else None)
+
+
+def confirm_receipt(conn, settings: Settings, ctx: Ctx, event_id: str) -> Reply:
+    """〔確認這張〕（cmd=fx_ok&e=原事件編號）：只有管理員；從原事件的 fx_pending 寫進 fx_quotes，記原本傳的人。
+    重複按、兩人同時按、管理員已自己引用過同一張：靠 fx_quotes 的 UNIQUE (群組, 圖片) 只算一次。"""
+    from .. import fx_receipt as fr
+    if not _is_admin(settings, ctx):
+        return Reply(["只有管理員可以確認換匯收據"], {"error": "forbidden"})
+    row = conn.execute("SELECT result_json FROM event_jobs WHERE webhook_event_id=? AND group_id=?",
+                       (event_id, ctx.group_id)).fetchone()
+    try:
+        data = (json.loads(row["result_json"]) or {}).get("fx_pending") if row and row["result_json"] else None
+    except (ValueError, AttributeError):
+        data = None
+    if (found := fr.from_pending(data)) is None:
+        return Reply(["找不到這張換匯收據，請重新引用照片 @我 匯率"], {"error": "not_found"})
+    calc, message_id, by_user = found
+    if not fr.save(conn, ctx.group_id, message_id, calc, by_user, event_id):
+        old = fr.stored_calc(conn, ctx.group_id, message_id)
+        if old is not None and old.excluded:         # 同一張後來又傳、那次沒通過核對：不能說「已經確認過」
+            return Reply(["這張後來重傳時沒通過合理性檢查，不會用來結算。要用的話：@我 匯率 清單 找到編號、"
+                          "@我 匯率 刪 編號，再重新引用照片 @我 匯率"], {"error": "excluded"})
+        return Reply(["這張已經確認過了"], {"error": "already"})
+    ledger.audit(conn, ctx.group_id, ctx.event_id, "fx_receipt", ctx.user_id or "", None, None,
+                 {**data, "event_id": event_id})
+    ledger.bump_version(conn, ctx.group_id)
+    return receipt_reply(conn, settings, ctx.group_id, calc, stored=True, lead="✅ 已確認｜")
+
+
 def rate_format(base: str) -> str:
     """匯率指令格式說明；範例幣別一定 ≠ base。"""
     if base == "TWD":
@@ -489,8 +670,9 @@ def _code_like(word: str) -> bool:
     return bool(cur.from_alias(word) or re.fullmatch(r"[A-Za-z]{3}", word))
 
 
-def parse_rate(arg: str, base: str) -> tuple[str, Fraction, str] | tuple[None, Fraction, None]:
-    """→ (code, 1 code = ? base, 顯示文字)；舊寫法「匯率 <數字>」→ (None, 數字, None)，由呼叫端推斷幣別。"""
+def parse_rate(arg: str, base: str) -> tuple[tuple[str, str], Fraction, str] | tuple[None, Fraction, None]:
+    """→ (存的對 (code, base2), 1 code = ? base2, 顯示文字)。base2＝群組的 base；只有「1 A = x C」一邊是 USD、
+    另一邊沒有兆豐牌價時一律存成 (當地幣, USD)，不管 base 是什麼。舊寫法「匯率 <數字>」→ (None, 數字, None)，由呼叫端推斷幣別。"""
     arg = (arg or "").strip()
     if m := _BARE.fullmatch(arg):
         return None, _number(m[1]), None
@@ -499,17 +681,19 @@ def parse_rate(arg: str, base: str) -> tuple[str, Fraction, str] | tuple[None, F
         a, c = _code(a, base), _code(c, base)
         if a == c:
             raise _FxInput(f"兩邊都是 {a}，不用設匯率")
+        if cur.usd_pair(a, c) or cur.usd_pair(c, a):
+            base = "USD"
         if c == base:
-            return a, x, f"1 {a} = {m[2]} {base}"
+            return (a, base), x, f"1 {a} = {m[2]} {base}"
         if a == base:
-            return c, 1 / x, f"1 {base} = {m[2]} {c}"
+            return (c, base), 1 / x, f"1 {base} = {m[2]} {c}"
         raise _FxInput(f"目前結算幣別是 {base}，請寫成 1 {a} = ? {base}")
     if m := _CODE_NUM.fullmatch(arg):
         x = _number(m[2])
         code = _code(m[1], base)
         if code == base:
             raise _FxInput("結算幣別本身不用設匯率")
-        return code, x, f"1 {code} = {m[2]} {base}"
+        return (code, base), x, f"1 {code} = {m[2]} {base}"
     raise _FxInput(rate_format(base))
 
 
@@ -519,7 +703,7 @@ def _pick_reply(base: str, codes: list[str], value: Fraction, text: str) -> Repl
     buttons = [flex.pb_button(f"1 {c} = {text} {base}", _data(c, base, value),
                               f"（匯率 {c} {text}）") for c in codes[:6]]
     card = flex.text_card(f"💱 要設哪個幣別？\n{msg}", buttons)
-    return Reply([msg + f"\n例：匯率 {codes[0]} {text}"], {"command": "fx", "error": "fx_pick"},
+    return Reply([msg + f"\n例：匯率 {cur.typed(codes[0])} {text}"], {"command": "fx", "error": "fx_pick"},
                  messages=[card] if card else None)
 
 
@@ -527,16 +711,33 @@ def _data(code: str, base: str, value: Fraction, force: bool = False) -> str:
     return f"cmd=fx_set&c={code}&b={base}&n={value.numerator}&d={value.denominator}" + ("&f=1" if force else "")
 
 
-def set_fx(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
-    """打字「匯率 …」：照 §5.3.3 解析（幣別＋數字／1 A = x C／舊的只有數字）→ 合理性 → 存 (code, B)。"""
-    if not _is_admin(settings, ctx):
+def _propose(conn, settings: Settings, ctx: Ctx, pair: tuple[str, str] | None, value, shown) -> Reply:
+    """不是管理員打「匯率 …」：美金↔沒有兆豐牌價的幣別 → 不存，出〔確認匯率〕給管理員按（set_fx_button 只收管理員）；其他照舊拒絕。"""
+    if pair is None or not cur.usd_pair(*pair):
         return Reply(["只有管理員可以設定匯率"], {"error": "forbidden"})
+    if not _sender_ok(conn, settings, ctx):
+        return Reply([entries.NOT_REGISTERED], {"error": "not_registered"})
+    from .. import flex
+    msg = f"{shown} 還沒生效，要管理員按〔確認匯率〕才會用來結算"
+    card = flex.text_card(f"💱 等管理員確認匯率\n{msg}",
+                          [flex.pb_button("確認匯率", _data(*pair, value), f"（確認匯率 {shown}）", "primary")])
+    return Reply([msg], {"command": "fx", "error": "fx_propose"}, messages=[card] if card else None)
+
+
+def set_fx(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
+    """打字「匯率 …」：照 §5.3.3 解析（幣別＋數字／1 A = x C／舊的只有數字）→ 權限（_propose）→ 合理性 → 存 parse_rate 給的那一對。"""
     base = base_currency(settings)
     try:
-        code, value, shown = parse_rate(arg, base)
+        pair, value, shown = parse_rate(arg, base)
     except _FxInput as exc:
+        if not _is_admin(settings, ctx):
+            return Reply(["只有管理員可以設定匯率"], {"error": "forbidden"})
         return Reply([str(exc)], {"error": "fx_format"})
-    if code is None:
+    if not _is_admin(settings, ctx):
+        return _propose(conn, settings, ctx, pair, value, shown)
+    if pair is not None:
+        code, base = pair
+    else:
         text = _text_of(value)
         codes = foreign_codes(ledger.settle_expenses(conn, ctx.group_id), base)
         if len(codes) > 1:
@@ -552,7 +753,7 @@ def set_fx(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
 
 
 def set_fx_button(conn, settings: Settings, ctx: Ctx, params: dict) -> Reply:
-    """按鈕 cmd=fx_set：新格式帶 c／b／n／d（〔仍要設定〕再加 f=1）；舊格式 rate=… 一律當 (MYR, TWD)。"""
+    """按鈕 cmd=fx_set：新格式帶 c／b／n／d（〔仍要設定〕再加 f=1）；舊格式 rate=… 一律當 (MYR, TWD)。只有管理員能按。"""
     if not _is_admin(settings, ctx):
         return Reply(["只有管理員可以設定匯率"], {"error": "forbidden"})
     try:
@@ -560,7 +761,7 @@ def set_fx_button(conn, settings: Settings, ctx: Ctx, params: dict) -> Reply:
             code, base, value = "MYR", "TWD", _number(params["rate"])
         else:
             code, base = params["c"], params["b"]
-            if code == base or not (cur.is_supported(code) and cur.is_supported(base)):
+            if code == base or not (cur.is_supported(code) and cur.can_settle(base)):
                 raise _FxInput("匯率按鈕的幣別不正確")
             value = Fraction(int(params["n"]), int(params["d"]))
             if value <= 0:
@@ -585,23 +786,33 @@ def _num_den(value: Fraction, shown: str | None, code: str, base: str) -> tuple[
 
 def store_rate(conn, settings: Settings, ctx: Ctx, code: str, base: str, value: Fraction,
                shown: str | None = None, force: bool = False) -> Reply:
-    """合理性（在存的方向 (code, base)，只用已存的兆豐牌價，交易內不連網）→ 寫 fx_rates_set＋audit＋版本。"""
+    """合理性（在存的方向 (code, base)，只用已存的兆豐牌價，交易內不連網；沒有兆豐牌價的幣別對美金用 usd_range）
+    → 寫 fx_rates_set＋audit＋版本。"""
     from .. import flex
     text = _text_of(value)
-    shown = shown or f"1 {code} = {text} {base}"
+    shown = shown or _rate_text(code, base, value, _text_of)
     board = fx_rates.stored_board(conn)
-    if not force and (band := fx_rates.band(board, code, base)) is not None:
+    odd = None
+    if cur.usd_pair(code, base):
+        if not cur.usd_ok(code, 1 / value):
+            odd = f"看起來不對（通常約 {cur.usd_range_text(code)}）"
+    elif cur.no_mega(code):                       # 對 TWD 等：用美金匯率換算回「1 USD = ? 當地幣」核對（方向打反會差幾百倍）
+        usd = choose_rate(conn, ctx.group_id, "USD", base, stored=board)
+        if usd is not None and not cur.usd_ok(code, per_usd := usd.fraction / value):
+            odd = f"換算是 1 USD = {_text_of(per_usd)} {code}，看起來不對（通常約 {cur.usd_range_text(code)}）"
+    elif (band := fx_rates.band(board, code, base)) is not None:
         lo, hi = Fraction(band[0]), Fraction(band[1])
         if not lo <= value <= hi:
             (_, sell_a), (_, sell_b) = fx_rates.sides(board, code, base)
             ref = Fraction(sell_a) / Fraction(sell_b)
             pct = abs(value - ref) / ref * 100
-            msg = (f"⚠ {shown} 跟兆豐牌價（約 1 {code} = {_text_of(ref)} {base}）差 {round(float(pct))}%，"
-                   f"可能打錯了，還沒設定。確定要用請按〔仍要設定〕")
-            card = flex.text_card(f"💱 匯率差很多\n{msg}",
-                                  [flex.pb_button("仍要設定", _data(code, base, value, force=True),
-                                                  f"（仍要設定匯率 {shown}）", "primary")])
-            return Reply([msg], {"command": "fx", "error": "fx_confirm"}, messages=[card] if card else None)
+            odd = f"跟兆豐牌價（約 1 {code} = {_text_of(ref)} {base}）差 {round(float(pct))}%"
+    if odd and not force:
+        msg = f"⚠ {shown} {odd}，可能打錯了，還沒設定。確定要用請按〔仍要設定〕"
+        card = flex.text_card(f"💱 匯率差很多\n{msg}",
+                              [flex.pb_button("仍要設定", _data(code, base, value, force=True),
+                                              f"（仍要設定匯率 {shown}）", "primary")])
+        return Reply([msg], {"command": "fx", "error": "fx_confirm"}, messages=[card] if card else None)
     num, den = _num_den(value, shown, code, base)
     before = ledger.set_rate_pair(conn, ctx.group_id, code, base, num, den, ctx.user_id or "")
     ledger.audit(conn, ctx.group_id, ctx.event_id, "fx", ctx.user_id or "", None,
@@ -610,6 +821,9 @@ def store_rate(conn, settings: Settings, ctx: Ctx, code: str, base: str, value: 
     ledger.bump_version(conn, ctx.group_id)
     current = base_currency(settings)
     tail = (f"（結算成 {base} 時會用這個匯率換算全部 {code} 帳）" if current == base else
+            f"（目前 {code} 仍用管理員直接設的 {code} 對 {current} 匯率結算，這個不會用到）"
+            if cur.usd_pair(code, base) and ledger.get_rate_pair(conn, ctx.group_id, code, current) is not None else
+            f"（{code} 的帳結算成 {current} 時，會先換成美金再換成 {current}）" if cur.usd_pair(code, base) else
             f"（目前結算幣別是 {current}，要改回 {base} 才會用這個匯率）")
     return Reply([f"✅ 匯率設為 {shown}{tail}"],
                  {"command": "fx", "fx_rate": text, "code": code, "base": base})

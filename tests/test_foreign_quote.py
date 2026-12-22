@@ -34,56 +34,52 @@ def command(*cmds) -> dict:
     return {**intent("command"), "commands": [{"name": n, "args": a} for n, a in cmds]}
 
 
-# ---- Bug A：不支援的幣別（多幣別 C 批起：USD／JPY／THB／SGD… 直接記；不支援的改用 ZAR、SEK、OTHER 測）----
-
-@pytest.mark.parametrize("text,code,amount", [("晚餐 300 南非幣 全部分", "ZAR", "300"), ("晚餐 ZAR 300 全部分", "ZAR", "300"),
-                                              ("咖啡 50 瑞典克朗 全部分", "SEK", "50")])
-def test_foreign_currency_rule_path_asks(ready, fake_line, text, code, amount):
-    out = ready.send(text)          # 沒預設 LLM 結果 → 規則備援
-    assert f"這筆 {code} {amount} 的幣別不在支援清單，要怎麼記？" in out
-    assert expenses(ready) == []
-    assert list(choice_buttons(fake_line)) == [f"記成 TWD {amount}", "取消"]   # 預設是 TWD → 兩顆
-
+# ---- Bug A：不支援的幣別（多幣別 C 批起：USD／JPY／THB／SGD… 直接記；不支援的用 MXN、OTHER 測；
+# UB-01 起 ZAR、SEK 等也支援，規則已經沒有「已知不支援」的寫法 → 不支援一律由模型回報）----
 
 @pytest.mark.parametrize("text,code,minor", [("早餐美金18 全部分", "USD", 1800), ("早餐 US$18 全部分", "USD", 1800),
                                              ("拉麵 1200日圓 全部分", "JPY", 120000), ("咖啡 5 新幣 全部分", "SGD", 500),
-                                             ("按摩 300泰銖 全部分", "THB", 30000)])
+                                             ("按摩 300泰銖 全部分", "THB", 30000),
+                                             ("晚餐 300 南非幣 全部分", "ZAR", 30000), ("晚餐 ZAR 300 全部分", "ZAR", 30000),
+                                             ("咖啡 50 瑞典克朗 全部分", "SEK", 5000)])
 def test_supported_foreign_currency_recorded_directly(ready, fake_line, text, code, minor):
     """以前「只支援 MYR、TWD」會問；現在是支援幣別 → 照寫的幣別直接記（規則備援路徑）。"""
     assert ready.send(text).startswith(f"記帳：#1 {code} ")
     assert [(e["amount_minor"], e["currency"]) for e in expenses(ready)] == [(minor, code)]
 
 
-def test_foreign_rule_path_myr_group_has_three_buttons(ready, fake_line):
+def test_foreign_myr_group_has_three_buttons(ready, fake_line, fake_extractor):
     from .test_multi_currency_b import set_group
     set_group(ready, currency="MYR")
-    ready.send("晚餐 300 南非幣 全部分")
+    fake_extractor.text_results = [{**intent("expense", amount="300", description="晚餐"), "currency": "MXN"}]
+    ready.send("晚餐 300 墨幣 全部分")
     assert list(choice_buttons(fake_line)) == ["記成 MYR 300", "記成 TWD 300", "取消"]
 
 
 def test_foreign_llm_path_then_choose_twd(ready, fake_line, fake_extractor):
-    fake_extractor.text_results = [{**intent("expense", amount="18", description="早餐"), "currency": "ZAR"}]
-    out = ready.send("早餐 南非幣18 全部分")
-    assert "這筆 ZAR 18 的幣別不在支援清單，要怎麼記？" in out
+    fake_extractor.text_results = [{**intent("expense", amount="18", description="早餐"), "currency": "MXN"}]
+    out = ready.send("早餐 墨幣18 全部分")
+    assert "這筆 MXN 18 的幣別不在支援清單，要怎麼記？" in out
     assert expenses(ready) == []
     bs = choice_buttons(fake_line)
     assert list(bs) == ["記成 TWD 18", "取消"]
     assert tap(ready, bs["記成 TWD 18"]).startswith("記帳：#1 TWD 18.00")
-    assert "原本寫的是 ZAR 18" in " ".join(texts(fake_line.replies[-1]))
+    assert "原本寫的是 MXN 18" in " ".join(texts(fake_line.replies[-1]))
     assert [(e["amount_minor"], e["currency"]) for e in expenses(ready)] == [(1800, "TWD")]
 
 
 def test_foreign_reported_only_by_llm(ready, fake_line, fake_extractor):
-    """原文沒有規則認得的字（例「18 rand」），LLM 回報不支援的 ZAR 也要問。"""
-    fake_extractor.text_results = [{**intent("expense", amount="18", description="早餐"), "currency": "ZAR"}]
-    assert "這筆 ZAR 18" in ready.send("早餐 18 rand 全部分")
+    """原文沒有規則認得的字（例「18 pesos」），LLM 回報不支援的 MXN 也要問。"""
+    fake_extractor.text_results = [{**intent("expense", amount="18", description="早餐"), "currency": "MXN"}]
+    assert "這筆 MXN 18" in ready.send("早餐 18 pesos 全部分")
     assert expenses(ready) == []
     assert "#1" in ready.send("TWD")                     # 打字回答也行
     assert [(e["amount_minor"], e["currency"]) for e in expenses(ready)] == [(1800, "TWD")]
 
 
-def test_foreign_cancel_records_nothing(ready, fake_line):
-    ready.send("早餐 南非幣18 全部分")
+def test_foreign_cancel_records_nothing(ready, fake_line, fake_extractor):
+    fake_extractor.text_results = [{**intent("expense", amount="18", description="早餐"), "currency": "MXN"}]
+    ready.send("早餐 墨幣18 全部分")
     assert tap(ready, choice_buttons(fake_line)["取消"]).startswith("好，已取消")
     assert expenses(ready) == []
 
@@ -97,9 +93,9 @@ def test_supported_currencies_unchanged(ready, fake_extractor, text, llm_cur, wa
 
 
 def test_foreign_multi_items_asks_currency_first(ready, fake_line, fake_extractor):
-    fake_extractor.text_results = [{**multi(item("午餐", "48"), item("咖啡", "12")), "currency": "ZAR"}]
-    out = ready.send("午餐48 咖啡12 南非幣 全部分")
-    assert "這 2 筆是 ZAR" in out and "1. 午餐：ZAR 48.00" in out
+    fake_extractor.text_results = [{**multi(item("午餐", "48"), item("咖啡", "12")), "currency": "MXN"}]
+    out = ready.send("午餐48 咖啡12 墨幣 全部分")
+    assert "這 2 筆是 MXN" in out and "1. 午餐：MXN 48.00" in out
     bs = choice_buttons(fake_line)
     assert list(bs) == ["全部記成 TWD", "取消"]
     out = tap(ready, bs["全部記成 TWD"])
@@ -116,10 +112,11 @@ def test_foreign_receipt_marked_for_review(ready, fake_line, fake_extractor):
     assert tuple(e) == ("TWD", 8640, 1)
 
 
-def test_foreign_text_on_quoted_receipt(ready, fake_line, fake_extractor):
-    out = send_image(ready, fake_extractor, result(receipt(currency="MYR"), total_override={"amount": "20", "amount_text": None}),
+def test_former_unsupported_text_on_quoted_receipt(ready, fake_line, fake_extractor):
+    """引用收據補「金額 南非幣 20」：UB-01 起支援 → 手動覆蓋金額與幣別，直接記（同美金）。"""
+    send_image(ready, fake_extractor, result(receipt(currency="MYR"), total_override={"amount": "20", "amount_text": None}),
                      text="金額 南非幣 20 全部分")
-    assert "這筆 ZAR 20" in out and expenses(ready) == []
+    assert [(e["amount_minor"], e["currency"]) for e in expenses(ready)] == [(2000, "ZAR")]
 
 
 def test_supported_text_on_quoted_receipt_overrides(ready, fake_line, fake_extractor):
@@ -130,7 +127,7 @@ def test_supported_text_on_quoted_receipt_overrides(ready, fake_line, fake_extra
 
 
 def test_foreign_currency_words():
-    assert foreign_currency("晚餐 南非幣18") == "ZAR" and foreign_currency("咖啡 50 瑞典克朗") == "SEK"
+    assert foreign_currency("晚餐 南非幣18") is None and foreign_currency("咖啡 50 瑞典克朗") is None   # UB-01 起支援
     assert foreign_currency("早餐美金18") is None and foreign_currency("HK$ 50") is None   # 支援幣別不是 foreign
     assert foreign_currency("晚餐 120 RM") is None
     assert foreign_currency("NT$ 300") is None and foreign_currency("SUSHI 300") is None

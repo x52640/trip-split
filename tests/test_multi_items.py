@@ -148,3 +148,60 @@ def test_confirm_is_atomic(ready, fake_line, fake_extractor):
 def test_rule_fallback_when_llm_down(ready, fake_extractor):
     out = ready.send(SENTENCE, user="Uming")                                 # 沒有預設 LLM 結果 → 規則備援
     assert "金額寫了不只一個" in out and expenses(ready) == []
+
+
+# ---- MP-01 多人一起付：寫出來的總額＝各筆加總 → 放行 ----
+
+def test_multi_payers_written_total_equals_sum(ready, fake_line, fake_extractor):
+    out = preview(ready, fake_extractor, item("住宿", "8000", payer="m2"), item("住宿", "4000", payer="m3"),
+                  text="住宿 12000 阿明付 8000 小王付 4000", user="Uuser1")
+    assert out.startswith("🧾 一次記 2 筆")
+    tap(ready, choice_buttons(fake_line)["全部記下（2 筆）"], user="Uuser1")
+    rows = ready.rows("SELECT amount_minor, payer_member_id FROM expenses ORDER BY seq_no")
+    assert [(r["amount_minor"], r["payer_member_id"]) for r in rows] == [(800000, 2), (400000, 3)]
+
+
+def test_multi_payers_total_mismatch_rejected(ready, fake_extractor):
+    out = preview(ready, fake_extractor, item("住宿", "8000", payer="m2"), item("住宿", "3000", payer="m3"),
+                  text="住宿 12000 阿明付 8000 小王付 3000", user="Uuser1")
+    assert "金額跟你寫的數字對不上" in out and expenses(ready) == []
+
+
+def test_multi_extra_number_not_total_still_rejected(ready, fake_extractor):
+    """剩下兩個沒用到的數字（就算其中一個等於加總）→ 照舊擋。"""
+    out = preview(ready, fake_extractor, item("午餐", "480"), item("酒", "1200"),
+                  text="午餐 480 酒 1200 共 1680 飲料 30", user="Uuser1")
+    assert "金額跟你寫的數字對不上" in out and expenses(ready) == []
+
+
+def test_same_payer_coincident_sum_rejected(ready, fake_extractor):
+    """Codex r1：「午餐 480 酒 1200 住宿 1680」漏了住宿，480＋1200 剛好＝1680 → 付款人相同，不當成總額，照舊擋。"""
+    out = preview(ready, fake_extractor, item("午餐", "480"), item("酒", "1200"),
+                  text="午餐 480 酒 1200 住宿 1680", user="Uuser1")
+    assert "金額跟你寫的數字對不上" in out and expenses(ready) == []
+
+
+def test_different_payers_separate_purchases_rejected(ready, fake_extractor):
+    """Codex r2：付款人不同但是獨立的幾筆（描述不同），加總巧合 → 不當成總額。"""
+    out = preview(ready, fake_extractor, item("午餐", "480", payer="m2"), item("酒", "1200", payer="m3"),
+                  text="午餐 480 阿明付，酒 1200 小王付，住宿 1680", user="Uuser1")
+    assert "金額跟你寫的數字對不上" in out and expenses(ready) == []
+
+
+def test_sender_payer_written_two_ways_is_same_payer(ready, fake_extractor):
+    """Codex r2：傳訊的人 m1，一筆寫 m1、一筆沒寫（＝傳訊的人）→ 同一個付款人，不放行。"""
+    out = preview(ready, fake_extractor, item("住宿", "8000", payer="m1"), item("住宿", "4000"),
+                  text="住宿 12000 我付 8000 4000", user="Uuser1")
+    assert "金額跟你寫的數字對不上" in out and expenses(ready) == []
+
+
+def test_multi_payers_different_split_rejected(ready, fake_extractor):
+    """Codex r3：同一筆消費拆成兩個付款人，分攤的人卻不一樣（一筆讀成付款人自己負擔）→ 不放行。"""
+    out = preview(ready, fake_extractor, item("計程車", "400", ["m2"], payer="m2"),
+                  item("計程車", "200", ["m1", "m2", "m3"], payer="m1"),
+                  text="計程車600 阿明付400 我付200 我跟阿明小王分", user="Uuser1")
+    assert "金額跟你寫的數字對不上" in out and expenses(ready) == []
+    out = preview(ready, fake_extractor, item("計程車", "400", ["m1", "m2", "m3"], payer="m2"),
+                  item("計程車", "200", ["m3", "m2", "m1"], payer="m1"),
+                  text="計程車600 阿明付400 我付200 我跟阿明小王分", user="Uuser1")
+    assert out.startswith("🧾 一次記 2 筆")                                # 順序不同仍是同一組人

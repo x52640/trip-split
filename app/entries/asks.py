@@ -99,7 +99,7 @@ def ask_reply(conn, settings: Settings, ctx: Ctx, ask: Ask) -> Reply:
         question = pl.get("question") or "這是哪個幣別？"
         options = [(c, cur_tbl.label(c)) for c in pl["choices"]] + [("cancel", "取消")]
         hint = ("也可以打幣別回答，例：@我 日圓／@我 取消" if pl.get("any")
-                else f"也可以打：{'／'.join(f'@我 {c}' for c in pl['choices'])}／@我 取消")
+                else f"也可以打：{'／'.join(f'@我 {cur_tbl.typed(c)}' for c in pl['choices'])}／@我 取消")
     elif ask.kind == "member":
         # 名單上沒有這個人（規則路徑；virtual-members §5.4-F）：跟模型路徑同一張新增卡（加入／是名單上的某某），
         # 零候選也出卡；N 人分對不上又沒有候選、或不能加又沒有候選 → 不出題目，回文字（inline_add.rule_card）

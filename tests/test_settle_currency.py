@@ -249,7 +249,7 @@ def test_parse_accepts_original_and_supported_codes():
     base = intent("settle", settle_currency="original")
     assert parse_text_intent(base).settle_currency == "original"
     assert parse_text_intent(intent("settle", settle_currency="USD")).settle_currency == "USD"
-    for bad in ("ZAR", "usd", "台幣"):
+    for bad in ("MXN", "usd", "台幣"):
         with pytest.raises(Exception):
             parse_text_intent(intent("settle", settle_currency=bad))
 

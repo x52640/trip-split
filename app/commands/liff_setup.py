@@ -33,7 +33,7 @@ def _today_in(tz_name: str) -> date:
 
 def settle_options() -> list[dict]:
     """設定網頁的結算幣別下拉：台幣、原幣分開，其餘幣別照幣別表順序（value 同設定訊息：代碼或 original）。"""
-    codes = ["TWD", SETTLE_ORIGINAL, *(c for c in currency.CODES if c != "TWD")]
+    codes = ["TWD", SETTLE_ORIGINAL, *(c for c in currency.SETTLE_CODES if c != "TWD")]
     return [{"value": v, "label": group_conf.settle_label(v)} for v in codes]
 
 

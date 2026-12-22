@@ -74,7 +74,7 @@ def help_message(currency: str, lookback: int, note: str | None = None, form_url
         _help_bubble("⑦ 匯率", "換完錢回覆換匯單據照片 @我 匯率 → 算實際匯率。",
                      ["匯率（查兆豐現鈔牌價）", "回覆換匯單據照片：@我 匯率", "匯率 平均／匯率 清單",
                       "匯率 JPY 0.21（管理員設結算匯率）"],
-                     "合併結算的匯率順序：管理員設定 → 換匯單據平均 → 兆豐現鈔賣出。"),
+                     "成員傳的單據要管理員按〔確認這張〕才用來結算。合併結算的匯率順序：管理員設定 → 換匯單據平均 → 兆豐現鈔賣出。"),
     ]
     return message(bubbles, HELP_ALT)
 

@@ -6,7 +6,8 @@ from typing import Any
 
 from ..currency import CODES as _CURRENCY_CODES
 
-# 結算目標（多幣別 §5.5）：original＝原幣分開、任何支援幣別碼＝合併成它、null＝照群組設定
+# 結算目標（多幣別 §5.5）：original＝原幣分開、任何支援幣別碼＝合併成它、null＝照群組設定；
+# 沒有兆豐牌價的幣別（INR…）也讓模型照實回報，settle 才能說明不能當結算幣別（UB-01）
 SETTLE_CURRENCY_ENUM = ["original", *_CURRENCY_CODES, None]
 # 收據幣別（多幣別 §5.5）：支援清單＋OTHER（真的不在清單裡的幣別）＋null（看不出來）；line_items 每列同一個 enum
 RECEIPT_CURRENCY_ENUM = [*_CURRENCY_CODES, "OTHER", None]

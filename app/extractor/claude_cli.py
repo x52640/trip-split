@@ -19,8 +19,10 @@ import time
 from pathlib import Path
 
 from .. import notify, usage
+from ..currency import no_mega
 from ..db import Database, utc_iso
 from ..notify import Notifier
+from ..text_parser import currency_marks
 from ..usage import UsageCall, UsageRecorder
 
 from .base import (
@@ -295,6 +297,9 @@ def build_text_message(user_text: str, members: list[MemberRef], sender_key: str
                        followup: list[dict] | None = None) -> bytes:
     context = {"today": today, "members": [_member(m) for m in members],
                "sender": sender_key, "message": user_text}
+    # 沒有兆豐牌價的幣別（UB-01）：把程式認出的幣別告訴模型，不然「盧比」有三成會反問印度還是印尼；其他幣別內容不變
+    if known := sorted(c for c in currency_marks(user_text).supported if no_mega(c)):
+        context["currency_recognized_by_program"] = known
     if followup:   # 機器人問過、發話者回答了（見 prompt_text.md「clarifications」）：原句＋每一輪問答分開放
         context["clarifications"] = [{"bot_question": h["q"], "sender_answer": h["a"]} for h in followup]
     if quoted_entry:   # 沒 @、回覆機器人某筆記帳卡：只判斷是不是要改這筆（見 prompt_text.md「quoted_entry」）

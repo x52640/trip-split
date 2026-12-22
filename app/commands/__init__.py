@@ -50,8 +50,8 @@ from .expenses import (  # noqa: F401
 )
 from .settle_fx import (  # noqa: F401
     MAX_MENTION_LINES, NO_FX_NOTE, SETTLE_DETAIL, SETTLE_ORIG, SETTLE_TWD, _USER_ID, base_currency, choose_rate,
-    choose_rates, fx_items, fx_quotes_cmd, live_rate_source, live_source, needs_live, set_fx, set_fx_button, settle,
-    settle_prefix, settle_words, target_code, transfer_mentions,
+    choose_rates, confirm_receipt, fx_items, fx_quotes_cmd, live_rate_source, live_source, needs_live, pending_receipt,
+    receipt_reply, set_fx, set_fx_button, settle, settle_prefix, settle_words, target_code, transfer_mentions,
 )
 from .repayment import (  # noqa: F401
     REPAY_ARGS, REPAY_FORMAT, _CUR, record_repay, repay,

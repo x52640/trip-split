@@ -7,7 +7,7 @@ import dataclasses
 from ..settle import Derivation, amount, offset_text, rate_lines, rate_note
 from .measure import PHONE_GIGA_PX, cell_name, text_px
 from .parts import (GREEN, GREY, LEDGER_HINT, LEDGER_OPEN_LABEL, MAX_ALT, POSTBACKS, _bubble, _header, _net, _num,
-                    _row, _fit, _sep, _short, _t, _wide, compact, message, pb_button, uri_button)
+                    _row, _fit, _sep, _short, _t, _wide, _button_rows, compact, message, pb_button, uri_button)
 
 ROWS_PER_BUBBLE = 15
 MAX_PEOPLE_COLUMNS = 4
@@ -223,6 +223,13 @@ def _with_ledger(bubbles: list[dict], ledger_url: str | None, report_url: str | 
     return _with_report(bubbles, report_url)
 
 
+def _with_fx(bubbles: list[dict], fx_buttons: list[dict] | None) -> list[dict]:
+    """第一張卡的 footer 加〔固定 X 匯率 …〕（FX-02；匯率說明在第一張的灰字裡），一顆一列（按鈕字長）。"""
+    if fx_buttons and bubbles:
+        bubbles[0]["footer"]["contents"] += _button_rows(fx_buttons, 1)
+    return bubbles
+
+
 def _with_report(bubbles: list[dict], report_url: str | None) -> list[dict]:
     if report_url and bubbles:
         bubbles[-1]["footer"]["contents"].append({**uri_button(REPORT_LABEL, report_url, "secondary"),
@@ -267,38 +274,41 @@ def compact_detail_bubble(derivs: list[Derivation], names: dict[int, str], rate,
 def settle_message(derivs: list[Derivation], pending: int, names: dict[int, str],
                    rate=None, ledger_url: str | None = None, note: str | None = None,
                    target: str | None = None, group_size: int | None = None,
-                   report_url: str | None = None, who: dict[int, str] | None = None) -> dict | None:
+                   report_url: str | None = None, who: dict[int, str] | None = None,
+                   fx_buttons: list[dict] | None = None) -> dict | None:
     """note：例「台幣結算需要匯率…」（要台幣但沒有任何匯率，退回原幣分開時），放在每張卡的灰字說明最前面。
     group_size ≥ COMPACT_FROM 且有網頁帳本 → 精簡卡（只留轉帳＋開網頁）；沒有網頁帳本 → 照舊完整卡。
-    who：轉帳行專用的名字（代加入的人寫「奶奶（阿明負責）」）；每人一列的表照舊用 names。"""
+    who：轉帳行專用的名字（代加入的人寫「奶奶（阿明負責）」）；每人一列的表照舊用 names。
+    fx_buttons：〔固定 X 匯率〕按鈕（FX-02，settle_fx.fix_buttons），放第一張卡的 footer。"""
     if not derivs:
         return None
     alt = (note + "｜" if note else "") + alt_text(derivs, names, rate, who)
     alt = alt if len(alt) <= MAX_ALT else alt[: MAX_ALT - 1] + "…"
     if compact(group_size) and ledger_url:
-        return message(_with_report([compact_summary_bubble(d, names, rate, pending, ledger_url, note, who)
-                                     for d in derivs], report_url), alt)
-    return message(_with_ledger([summary_bubble(d, names, rate, pending, note=note, target=target, who=who)
-                                 for d in derivs], ledger_url, report_url), alt)
+        return message(_with_report(_with_fx([compact_summary_bubble(d, names, rate, pending, ledger_url, note, who)
+                                              for d in derivs], fx_buttons), report_url), alt)
+    return message(_with_ledger(_with_fx([summary_bubble(d, names, rate, pending, note=note, target=target, who=who)
+                                          for d in derivs], fx_buttons), ledger_url, report_url), alt)
 
 
 def detail_message(derivs: list[Derivation], pending: int, names: dict[int, str], desc: dict[int, str],
                    rate=None, note: str | None = None, ledger_url: str | None = None,
-                   group_size: int | None = None, report_url: str | None = None) -> dict | None:
+                   group_size: int | None = None, report_url: str | None = None,
+                   fx_buttons: list[dict] | None = None) -> dict | None:
     if not derivs:
         return None
     alt = (note or "") + "結算明細｜" + alt_text(derivs, names, rate)
     if compact(group_size) and ledger_url:        # 人多：一張小卡＋開網頁（同 settle_message 的規則）
-        return message(_with_report([compact_detail_bubble(derivs, names, rate, pending, ledger_url, note)],
-                                    report_url), alt)
+        return message(_with_report(_with_fx([compact_detail_bubble(derivs, names, rate, pending, ledger_url, note)],
+                                             fx_buttons), report_url), alt)
     # 4 人以內：矩陣（每人一欄）；5–12 人欄位太窄 → 清單版（每筆兩行＋每人一列的 ①②③ 表）
     bubbles = [b for d in derivs for b in (matrix_bubbles(d, names, desc, rate, pending, note)
                                            if len(d.people) <= MAX_PEOPLE_COLUMNS
                                            else list_bubbles(d, names, desc, rate, pending, note))]
-    msg = message(_with_ledger(bubbles, ledger_url, report_url), alt)
+    msg = message(_with_ledger(_with_fx(bubbles, fx_buttons), ledger_url, report_url), alt)
     if msg is not None:
         return msg
     # 太多帳目／人：只給摘要表（含驗算）＋提示
     extra = "｜".join(x for x in (note, WEB_NOTE) if x)
-    return message(_with_ledger([summary_bubble(d, names, rate, pending, check=True, extra_note=extra)
-                                 for d in derivs], ledger_url, report_url), alt)
+    return message(_with_ledger(_with_fx([summary_bubble(d, names, rate, pending, check=True, extra_note=extra)
+                                          for d in derivs], fx_buttons), ledger_url, report_url), alt)

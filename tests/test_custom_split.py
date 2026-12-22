@@ -433,9 +433,9 @@ def test_quote_plan_shows_custom_shares_to_llm(ready, fake_extractor):
 
 def test_foreign_currency_keeps_split(ready, fake_extractor, fake_line):
     r = custom("280", [("100", ["m1"])], ["m2"], payer="m2")
-    r["currency"] = "ZAR"                       # 不支援的幣別（多幣別 C 批起 USD 直接記）
+    r["currency"] = "MXN"                       # 不支援的幣別（多幣別 C 批起 USD 直接記）
     fake_extractor.text_results = [r]
-    ready.send("臭豆腐 南非幣 280 阿明付 Remus 只要出 100", user="Uming")
+    ready.send("臭豆腐 280 墨幣 阿明付 Remus 只要出 100", user="Uming")
     btns = choice_buttons(fake_line)
     assert "分攤：阿明 180.00、Remus 100.00" in texts_of(fake_line)
     tap(ready, next(v for k, v in btns.items() if "TWD" in k), user="Uming")

@@ -88,7 +88,7 @@ def parse(event: dict) -> tuple[str, dict] | None:
         return None
     if step == "mentions" and v not in ("0", "1"):
         return None
-    if step == "settle_cur" and v not in group_conf.SETTLE_CURRENCIES:     # original 或任何支援幣別（舊卡 TWD／original）
+    if step == "settle_cur" and v not in group_conf.SETTLE_CURRENCIES:     # original 或能當結算幣別的（舊卡 TWD／original）
         return None
     if step == "edit" and v not in EDIT_FIELDS:
         return None
@@ -303,7 +303,7 @@ def coadmin_view(members: list[tuple[int, str, bool]]) -> tuple:
 
 def settle_view(current: str, default_currency: str) -> tuple:
     """〔💱 結算幣別〕：台幣／群組預設幣別（不同時）／原幣分開／其他幣別…（打字回答）。✅＝目前的設定。"""
-    opts = ["TWD"] + ([default_currency] if default_currency != "TWD" and currency.is_supported(default_currency)
+    opts = ["TWD"] + ([default_currency] if default_currency != "TWD" and currency.can_settle(default_currency)
                       else []) + [SETTLE_ORIGINAL]
     if current not in opts:                    # 目前是其他幣別（例 USD）：也列出來，看得到現在是哪個
         opts.insert(-1, current)
@@ -320,9 +320,13 @@ def settle_view(current: str, default_currency: str) -> tuple:
             {"per_row": 2, "note": "只改「結算」的預設；隨時可以打「結算 台幣」「原幣結算」看另一種"})
 
 
+def _settle_names() -> str:
+    return "、".join(f"{currency.name(c)} {c}" for c in currency.SETTLE_CODES)
+
+
 def settle_other_view() -> tuple:
     """〔其他幣別…〕：打字回答（不用懂代碼，中文名也可以）。"""
-    names = "、".join(f"{c.name} {c.code}" for c in currency.TABLE.values())
+    names = _settle_names()
     return ("💱 要合併成哪個幣別？", [f"請打：@我 {SETTLE_TEXT_WORD} 日圓（中文名或代碼都可以）", f"可以選：{names}"],
             [pb("↩ 回上一步", "settle_pick", "（結算幣別）")], {"per_row": 1})
 
@@ -498,11 +502,12 @@ def country_values(conf: GroupConf, code: str, now: datetime | None = None) -> d
 
 
 def settle_value(word: str) -> str | None:
-    """打字的結算幣別（「日圓」「JPY」「原幣」）→ settle_currency 的值；不認得 → None。"""
+    """打字的結算幣別（「日圓」「JPY」「原幣」）→ settle_currency 的值；不認得、或不能當結算幣別 → None。"""
     word = word.strip()
     if word in ("原幣", "原幣分開", "原币", "分開", "original"):
         return SETTLE_ORIGINAL
-    return currency.from_alias(word)
+    code = currency.from_alias(word)
+    return code if currency.can_settle(code) else None
 
 
 def apply_settle(conn, settings: Settings, ctx: Ctx, value: str) -> Reply:
@@ -521,10 +526,9 @@ def settle_text(conn, settings: Settings, ctx: Ctx, arg: str) -> Reply:
         return build(settle_view(conf.settle_currency, conf.currency), settings, {"step": "settle_pick"})
     value = settle_value(arg)
     if value is None:
-        other = currency.unsupported_alias(arg)
-        head = (f"⚠ {other} 沒有兆豐現鈔牌價，不能當結算幣別" if other
-                else f"⚠ 不認得「{arg.strip()}」這個幣別")
-        return Reply([f"{head}\n可以選：" + "、".join(f"{c.name} {c.code}" for c in currency.TABLE.values())],
+        other = currency.from_alias(arg)
+        head = "⚠ " + (currency.NO_SETTLE.format(code=other) if other else f"不認得「{arg.strip()}」這個幣別")
+        return Reply([f"{head}\n可以選：{_settle_names()}"],
                      {"command": "setup", "step": "settle_text", "error": "currency"})
     return apply_settle(conn, settings, ctx, value)
 

@@ -65,7 +65,7 @@ def exact_text(value: Fraction) -> str | None:
 def rate_cmd(code: str, value: Fraction) -> str:
     """建議管理員打的「匯率 X 數字」：數字一定能被「匯率」指令接受（≤ 6 位有效數字）；四捨五入過就註明。"""
     text = num_text(value)
-    return f"匯率 {code} {text}" + ("（已四捨五入）" if Fraction(Decimal(text)) != value else "")
+    return f"匯率 {cur.typed(code)} {text}" + ("（已四捨五入）" if Fraction(Decimal(text)) != value else "")
 
 
 @dataclass(frozen=True)

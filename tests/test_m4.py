@@ -147,7 +147,7 @@ def test_edit_fields(ready):
     assert shares(ready, 1) == {"阿明": 6000, "小王": 6000}
     out = ready.send("改 #1 分 我 小李")
     assert "找不到" in out and shares(ready, 1) == {"阿明": 6000, "小王": 6000}
-    for bad in ("改 #1 日期 明天", "改 #1 幣別 ZAR", "改 #1 分 阿明 阿明", "改 #1 付款人 阿明 小王", "改 #1 顏色 紅"):
+    for bad in ("改 #1 日期 明天", "改 #1 幣別 MXN", "改 #1 分 阿明 阿明", "改 #1 付款人 阿明 小王", "改 #1 顏色 紅"):
         assert "✏️" not in ready.send(bad)
     assert "修改格式" in ready.send("改 一下")
 

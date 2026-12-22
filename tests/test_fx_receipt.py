@@ -58,7 +58,7 @@ def test_fee_cross_check_warns_over_2pct():
 
 
 @pytest.mark.parametrize("kw,msg", [
-    ({"is_ex": False}, "不是換匯收據"), ({"to": "ZAR"}, "不支援 ZAR"),               # USD 等支援幣別改成可用（§5.7）
+    ({"is_ex": False}, "不是換匯收據"), ({"to": "MXN"}, "不支援 MXN"),               # USD 等支援幣別改成可用（§5.7）
     ({"fa": None, "ta": None}, "讀不到"), ({"fa": None, "ta": None, "rate": "8.4", "direction": "other"}, "讀不到"),
     ({"frm": "USD", "fa": "0.014", "to": "TWD", "ta": "0.44"}, "不是合法的金額"),      # 不捨入
     ({"frm": "TWD", "fa": "1000", "to": "JPY", "ta": "4800.5"}, "不是合法的金額"),     # 日圓沒有小數
@@ -92,13 +92,22 @@ def send_receipt(bot, fake_extractor, mid, result, user="Uuser1", text="匯率")
     return bot.send(text, user=user, quoted=mid)
 
 
+def confirm_last(bot) -> str:
+    """管理員按最後一張「等確認」收據的〔確認這張〕（FX-03），回傳確認後的回覆。"""
+    from .test_flex import buttons
+    (b,) = buttons(bot.line.replies[-1]["messages"][0])
+    assert b["action"]["data"].startswith("cmd=fx_ok&")
+    return bot.press(b["action"]["data"], user=ADMIN)
+
+
 def test_receipt_flow_average_duplicate_and_never_sets_rate(ready, fake_extractor, fake_fx):
     fake_fx.body = board()                                               # 合理性參考（§5.7）
-    out = send_receipt(ready, fake_extractor, "700", fxr())
+    out = send_receipt(ready, fake_extractor, "700", fxr(), user=ADMIN)   # 管理員傳的直接生效（FX-03）
     assert out.startswith("💱 換匯收據：付 TWD 10,000.00 → 收 MYR 1,180.00｜Max Money")
     assert "實際匯率 1 MYR = 8.47458 TWD" in out and "管理員請按下面的按鈕或打：匯率 MYR 8.47458" in out
     assert "加權平均" in out
-    out = send_receipt(ready, fake_extractor, "701", fxr(fa="5000", ta="600"), user="Uming", text="用這張的換匯")
+    send_receipt(ready, fake_extractor, "701", fxr(fa="5000", ta="600"), user="Uming", text="用這張的換匯")
+    out = confirm_last(ready)                                            # 成員傳的：管理員確認後才算
     assert "目前 2 張收據加權平均：1 MYR = 8.42697 TWD" in out             # 15000 ÷ 1780（不捨入，顯示 6 位）
     fake_extractor.fx_results = [fxr()]
     out = ready.send("匯率", quoted="700")                                # 同一張再送：不重複列入
@@ -141,7 +150,7 @@ def test_rate_tier_admin_then_receipts_then_mega(ready, fake_extractor, fake_fx)
     assert ready.rows("SELECT MAX(num) FROM fx_rates_set WHERE code='MYR' AND base='TWD'")[0][0] is None         # 不設成結算匯率
     assert tuple(ready.rows("SELECT cash_sell, quoted_at FROM fx_live_quotes WHERE code='MYR'")[0]) == \
         ("8.5150", "2026-12-08 11:07")                                   # 只存進牌價快取（網頁帳本用）
-    send_receipt(ready, fake_extractor, "730", fxr())
+    send_receipt(ready, fake_extractor, "730", fxr(), user=ADMIN)
     out = ready.send("結算 台幣 明細")
     assert "換匯收據加權平均（1 張）1 MYR = 8.47458 TWD" in out and "兆豐" not in out
     requests = len(fake_fx.requests)
