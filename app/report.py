@@ -27,8 +27,9 @@ from fractions import Fraction
 from pathlib import Path
 from urllib.parse import quote
 
-from . import currency, group_conf, ledger_web, liff
+from . import currency, group_conf, joint, ledger_web, liff
 from .config import Settings
+from .settle import signed
 
 REPORT_TTL_SEC = 30 * 60
 RECEIPT_LONG_EDGE = 1600
@@ -226,22 +227,56 @@ def no_fx_text(snap: dict) -> str:
 
 PICK_TITLE = "兩種付法，選一種就好"
 PICK_SUB = "不要兩種都轉，會重複付錢"
-ORIG_TITLE = "💰 原幣分開結算（參考）"
+FOLD_TITLE = "想用原本的幣別付？看各幣別分開付"
 ORIG_MATRIX_TITLE = "🧮 原幣分開的推演（參考）"
 MATRIX_SUB = "每人那欄＝這筆他該負擔多少。人多時往右滑看其他人 →"
 
 
 def two_ways(snap: dict) -> dict | None:
-    """同 ledger.js twoWays：原幣分開、合併兩邊都要轉帳 → {"a": [金額…], "b": 金額}，否則 None。
+    """同 ledger.js twoWays：群組設原幣分開、又有合併可以參考，兩邊都要轉帳 → {"a": [金額…], "b": 金額}，否則 None。
+    群組設合併時原幣是收起來的（folded），不用人二選一。
     全部轉帳都是同一對人同方向才給金額（方向不同時加在一起會誤導），其他情況金額是空的。"""
+    if snap["settle_currency"] != "original":
+        return None
     orig = [d for d in snap["settlements"] if d["transfers"]]
     merged = [d for d in (snap["merged"] or {}).get("settlements", []) if d["transfers"]]
     if not orig or not merged:
         return None
-    if len({(t["from"], t["to"]) for d in orig + merged for t in d["transfers"]}) > 1:
+    side = party(snap, str)                              # 每個幣別的代表可能是單位裡不同的人
+    if len({(side(t["from"]), side(t["to"])) for d in orig + merged for t in d["transfers"]}) > 1:
         return {"a": [], "b": ""}
     a, b = ([_money(d["currency"], d["transfers"][0]["amount"]) for d in ds] for ds in (orig, merged))
     return {"a": a, "b": b[0]}
+
+
+def party(snap: dict, name):
+    """同 ledger.js party：轉帳兩端要寫的名字，一起結算的人寫單位名稱「阿明＋小美」，其他人用 name(編號)。"""
+    joined = {m: u["name"] for u in snap.get("units", []) for m in u["ids"]}
+    return lambda mid: joined.get(mid) or name(mid)
+
+
+def unit_lines(snap: dict, d: dict) -> list[str]:
+    """同 ledger.js unitLines：「一起結算」那段，每個單位一行「阿明 −1,200、小美 +300 → 合計 −900」。
+    在這個幣別都沒有帳的單位不列；0 寫「不用收付」，同聊天室（joint.net_parts）。"""
+    cur, nets, out = d["currency"], {p["id"]: p["net"] for p in d["people"]}, []
+    for u in snap.get("units", []):
+        if any(m in nets for m in u["ids"]):
+            total = sum(nets.get(m, 0) for m in u["ids"])
+            out.append(joint.net_parts(u["ids"], nets, cur, dict(zip(u["ids"], u["names"], strict=True)))
+                       + f" → 合計 {signed(total, cur) if total else '不用收付'}")
+    return out
+
+
+def folded(snap: dict) -> bool:
+    """同 ledger.js folded：群組設合併結算、而且算得出來 → 各幣別分開付收起來（JS-03）。
+    群組設原幣分開、或缺匯率沒有合併結算時不收。"""
+    return snap["settle_currency"] != "original" and bool((snap["merged"] or {}).get("settlements"))
+
+
+def fold_note(snap: dict) -> str:
+    """同 ledger.js foldNote：點開各幣別分開付，第一眼看到的提醒。"""
+    base = snap["merged"]["base"]
+    return f"跟上面換成{'台幣' if base == 'TWD' else f' {base} '}的付法選一種就好，兩種都轉會重複付錢"
 
 
 def all_in(cur: str) -> str:
@@ -249,11 +284,11 @@ def all_in(cur: str) -> str:
     return f"全部換成{'台幣' if cur == 'TWD' else ' ' + cur}"
 
 
-def settle_title(d: dict, merged: bool, dual: bool) -> tuple[str, str]:
-    """同 ledger.js settleTitle：(A／B 標籤, 標題)；只有一種付法時沒有標籤。"""
+def settle_title(d: dict, merged: bool, dual: bool, fold: bool) -> tuple[str, str]:
+    """同 ledger.js settleTitle：(A／B 標籤, 標題)；沒有二選一時沒有標籤，收起來的原幣（fold）也寫「各幣別分開付」。"""
     if merged:
         return ("B", f"{all_in(d['currency'])}，一次付") if dual else ("", all_in(d["currency"]))
-    return ("A", f"各幣別分開付｜{d['currency']}") if dual else ("", f"結算｜{d['currency']}")
+    return "A" if dual else "", f"{'各幣別分開付' if dual or fold else '結算'}｜{d['currency']}"
 
 
 def matrix_title(d: dict, merged: bool, dual: bool) -> tuple[str, str]:
@@ -262,11 +297,11 @@ def matrix_title(d: dict, merged: bool, dual: bool) -> tuple[str, str]:
             f"🧮 每筆怎麼算（{all_in(d['currency']) if merged else d['currency']}）")
 
 
-def sections(snap: dict, orig_title: str = ORIG_TITLE) -> list[tuple[str, dict | None, bool]]:
+def sections(snap: dict, orig_title: str) -> list[tuple[str, dict | None, bool]]:
     """結算區塊順序（同 ledger.js sectionsInOrder）：(小標或提示, 推演 JSON, 是不是合併)；推演 None＝小標／提示列。"""
     merged = [("", d, True) for d in (snap["merged"] or {}).get("settlements", [])]
     orig = [("", d, False) for d in snap["settlements"]]
-    if two_ways(snap) or snap["settle_currency"] == "original":
+    if snap["settle_currency"] == "original":
         return orig + merged
     if merged:
         return merged + ([(orig_title, None, False)] if orig else []) + orig
@@ -292,7 +327,7 @@ def person_formula(d: dict, p: dict) -> str:
 
 def net_text(net: int, cur: str) -> str:
     """同 ledger.js netText。"""
-    return f"還要{'收' if net > 0 else '付'} {_amt(cur, abs(net))}" if net else "已結清"
+    return f"還要{'收' if net > 0 else '付'} {_amt(cur, abs(net))}" if net else "不用收付"
 
 
 def net_cell(net: int, cur: str) -> str:
@@ -371,6 +406,15 @@ font-weight:700;margin-right:6px}
 .person .n span:first-child{min-width:0;overflow-wrap:anywhere}.person .n span:last-child{white-space:nowrap}
 .person .f{font-size:13px;color:#555;overflow-wrap:anywhere}
 .transfer{padding:8px 10px;background:var(--chip);border-radius:8px;margin-top:6px;overflow-wrap:anywhere}
+.joint{padding:10px 0 4px;border-top:1px solid #eee}
+.joint .f{font-size:13px;color:#555;overflow-wrap:anywhere}
+details.fold>summary{list-style:none;cursor:pointer;background:#fff;border-radius:12px;padding:13px 14px;margin-bottom:12px;
+font-weight:600;display:flex;justify-content:space-between;gap:8px}
+details.fold>summary::-webkit-details-marker{display:none}
+details.fold>summary::after{content:"";flex:none;width:8px;height:8px;margin:6px 4px 0;border:solid #777;
+border-width:0 2px 2px 0;transform:rotate(45deg)}
+details.fold[open]>summary::after{transform:rotate(-135deg);margin-top:10px}
+details.fold>summary:focus-visible{outline:3px solid #2F6FED}
 .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
 table.matrix{width:max-content;min-width:100%}
 table.matrix th,table.matrix td{font-size:12px;white-space:nowrap}
@@ -391,7 +435,11 @@ margin-left:4px;font-weight:400}
 img.receipt{display:block;max-width:100%;height:auto;border-radius:8px;margin-top:8px;background:var(--chip)}
 .note{font-size:12px;color:var(--grey);margin-top:6px}
 .empty{color:var(--grey);text-align:center;padding:16px 0}
-@media print{details.item{break-inside:avoid}}
+@media print{details.item{break-inside:avoid}
+details.fold>summary{display:block}
+details.fold>summary::after,details.fold[open]>summary::after{content:none}
+details.fold:not([open])>summary::after{content:"（各幣別分開付誰轉給誰沒有印出來；要印的話先點開這一段再列印）";display:block;
+width:auto;height:auto;margin:0;border:0;transform:none;font-size:12px;font-weight:400;color:#555}}
 """
 
 CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
@@ -423,6 +471,12 @@ def _people(d: dict, name) -> str:
         f"<div class=person><div class=n><span>{_e(name(p['id']))}</span>"
         f"<span class=\"{_sign_class(p['net'])}\">{net_text(p['net'], cur)}</span></div>"
         f"<div class=f>{person_formula(d, p)}</div></div>" for p in d["people"])
+
+
+def _together(snap: dict, d: dict) -> str:
+    """「一起結算」那段；沒有單位 → 空字串。"""
+    lines = "".join(f"<div class=f>{_e(t)}</div>" for t in unit_lines(snap, d))
+    return f"<div class=joint><b>一起結算</b>{lines}</div>" if lines else ""
 
 
 def _transfers(d: dict, name) -> str:
@@ -537,18 +591,21 @@ def render_html(data: ReportData, receipts: dict[int, list[str | None]] | None =
 
     # 結算
     out.append("<h2 id=settle>結算</h2>")
-    secs = sections(snap)
+    secs = sections(snap, FOLD_TITLE)
     if not secs:
         out.append("<div class=\"card empty\">沒有已確認的帳可以結算。</div>")
-    dual, exps = two_ways(snap) is not None, {e["seq"]: e for e in snap["expenses"]}
+    dual, fold, exps = two_ways(snap) is not None, folded(snap), {e["seq"]: e for e in snap["expenses"]}
     out.append(_pick_box(snap))
     for text, d, is_merged in secs:
-        if d is None:                       # 原幣分開的小標，或缺匯率／金額過大的提示
-            out.append(f"<h3>{_e(text)}</h3>" if text == ORIG_TITLE else f"<div class=banner>{_e(text)}</div>")
+        if d is None:                       # 收起各幣別分開付的開頭（它們都排在最後），或缺匯率／金額過大的提示
+            out.append(f"<details class=fold><summary><span>{FOLD_TITLE}</span></summary><div class=banner>"
+                       f"{_e(fold_note(snap))}</div>" if fold else f"<div class=banner>{_e(text)}</div>")
             continue
-        out.append("<div class=card>" + _title(*settle_title(d, is_merged, dual))
+        out.append("<div class=card>" + _title(*settle_title(d, is_merged, dual, fold))
                    + (f"<div class=sub>{_e(rate_line(snap['merged']))}</div>" if is_merged else "")
-                   + _people(d, name) + _transfers(d, name) + "</div>")
+                   + _people(d, name) + _together(snap, d) + _transfers(d, party(snap, name)) + "</div>")
+    if fold and snap["settlements"]:
+        out.append("</details>")
     for text, d, is_merged in sections(snap, ORIG_MATRIX_TITLE):
         if d is not None:
             out.append("<div class=card>" + _title(*matrix_title(d, is_merged, dual))
@@ -690,6 +747,7 @@ _STYLES = (
 
 SHEET_NAMES = ("明細", "結算", "成員")
 XLSX_PICK = "兩種付法選一種就好，不要都轉"
+XLSX_OTHER = "另一種付法：各幣別分開付"         # Excel 沒有收合：標題就講明是另一種付法，後面接同一句提醒
 
 
 def _workbook_files(sheets: list[str]) -> dict[str, str]:
@@ -759,15 +817,15 @@ def xlsx_rows(data: ReportData) -> tuple[list[list], list[list], list[list]]:
                            f"｜這是 {_md(datetime.fromisoformat(snap['today']))} 產生的快照"]]
     if snap["pending"]["count"]:
         settle.append([f"另有 {snap['pending']['count']} 筆待確認沒算進結算"])
-    dual = two_ways(snap) is not None
+    dual, fold, side = two_ways(snap) is not None, folded(snap), party(snap, name)
     if dual:
         settle.append([XLSX_PICK])
-    for text, d, is_merged in sections(snap):
+    for text, d, is_merged in sections(snap, f"{XLSX_OTHER}（{fold_note(snap)}）" if fold else ""):
         settle.append([])
         if d is None:
             settle.append([text])
             continue
-        settle.append([" ".join(filter(None, settle_title(d, is_merged, dual)))])
+        settle.append([" ".join(filter(None, settle_title(d, is_merged, dual, fold)))])
         if is_merged:
             settle.append([rate_line(merged)])
         cur = d["currency"]
@@ -775,11 +833,12 @@ def xlsx_rows(data: ReportData) -> tuple[list[list], list[list], list[list]]:
         for p in d["people"]:
             settle.append([name(p["id"]), cur, *[Num(v, cur) for v in paid_parts(d, p["id"])], Num(p["owed"], cur),
                            Num(p["net"], cur, signed=True)])
+        settle += [[f"一起結算：{t}"] for t in unit_lines(snap, d)]
         settle.append(["轉帳：付款的人", "幣別", "金額", "收款的人"])
         if not d["transfers"]:
             settle.append([f"換算成 {cur} 後不用轉帳" if d.get("offset") else "已結清"])
         for t in d["transfers"]:
-            settle.append([name(t["from"]), cur, Num(t["amount"], cur), name(t["to"])])
+            settle.append([side(t["from"]), cur, Num(t["amount"], cur), side(t["to"])])
     if not snap["settlements"]:
         settle.append(["沒有已確認的帳可以結算"])
 

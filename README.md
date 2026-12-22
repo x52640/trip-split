@@ -2,15 +2,15 @@
 
 [![tests](https://github.com/x52640/trip-split/actions/workflows/test.yml/badge.svg)](https://github.com/x52640/trip-split/actions/workflows/test.yml)
 
-> **English summary** — A LINE group bot for splitting travel expenses among friends. People log expenses in plain Chinese ("dinner 1500, I paid, the drinks 600 were M's, split the rest") or by snapping a receipt; the bot records each entry and works out who should pay whom at the end, across 19 currencies.
+> **English summary** — A LINE group bot for splitting travel expenses among friends. People log expenses in plain Chinese ("dinner 1500, I paid, the drinks 600 were M's, split the rest") or by snapping a receipt; the bot records each entry and works out who should pay whom at the end, across 27 currencies. Couples and families can settle as one unit.
 >
 > - **The model understands, the code verifies.** Claude turns sentences and receipt photos into structured JSON; the program re-checks every number (receipt arithmetic, amounts must appear in the original text or on the receipt, members must exist) before anything touches the ledger. When unsure, the bot asks with buttons instead of guessing. Receipt reading: 32/32 correct totals on real SROIE receipts, 0 guesses on unreadable ones.
 > - **Privacy by default.** The bot only acts when @-mentioned, never stores ignored chat text, keeps unclaimed photos for 30 minutes, and can delete a whole group's data when the trip ends.
-> - **Built with AI, with guardrails.** Implemented largely with Claude Code and reviewed by Codex, under a written process: specs debated before coding, one task card per change, a gate of ~3,900 offline tests, mutation checks on new tests, and a log of every "won't fix". See [How it was built](docs/HOW_IT_WAS_BUILT.md) (in Chinese) and [ARCHITECTURE.md](ARCHITECTURE.md).
+> - **Built with AI, with guardrails.** Implemented largely with Claude Code and reviewed by Codex, under a written process: specs debated before coding, one task card per change, a gate of ~4,500 offline tests, mutation checks on new tests, and a log of every "won't fix". See [How it was built](docs/HOW_IT_WAS_BUILT.md) (in Chinese) and [ARCHITECTURE.md](ARCHITECTURE.md).
 >
 > Stack: Python 3.12, FastAPI, SQLite, LINE Messaging API + LIFF, Claude via the Claude Code CLI. Docs are in Traditional Chinese.
 
-把 LINE 機器人拉進旅行群組，大家用平常講話的方式記帳（「晚餐 1500 我付的，酒 600 是 M 喝的，其他平分」），或丟收據照片，機器人記下每一筆、算出最後誰該轉多少給誰。
+把 LINE 機器人拉進旅行群組，大家用平常講話的方式記帳（「晚餐 1500 我付的，酒 600 是 M 喝的，其他平分」），或丟收據照片，機器人記下每一筆、算出最後誰該轉多少給誰；夫妻、一家人可以合成一筆轉，轉完在網頁上勾選登記。
 
 > 個人作品，不保證維護。
 
@@ -65,7 +65,7 @@
 
 - **規格先吵完**：大功能先讓另一個模型挑規格的毛病，每條質疑都要有「接受／不採用＋理由」，談不攏的給我裁決。
 - **一件事一張卡**：未決問題沒清空，閘門就不讓卡片開工。
-- **測試要有牙**：新測試寫完，故意把程式改壞一行確認它會紅；約 4,200 個測試每次推送由 GitHub Actions 自動跑。
+- **測試要有牙**：新測試寫完，故意把程式改壞一行確認它會紅；約 4,500 個測試每次推送由 GitHub Actions 自動跑。
 - **審查要查證**：Codex 的每條指控都開檔確認才接受；不修的寫理由、登記到問題清單。
 
 真實例子（審查抓到「引用收據改帳會改到錯的那一筆」「按鈕重跑會把暱稱改掉」）見 [開發方式](docs/HOW_IT_WAS_BUILT.md)。
@@ -102,8 +102,10 @@
 - **收據讀圖**：拍收據照片，模型讀出各項金額、幣別、日期，程式驗算；讀不清楚就回「讀不到」，不猜數字（見上方亮點）。
 - **彈性分攤**：平分、指定某幾人、某人負擔固定金額、按份數（「阿明帶小孩算兩份」）；引用收據打一句「R 230, M 150」也行，跟收據總額對不上就先出卡問，不直接記；傳完收據沒引用就直接打分法，會先問要不要用剛才那張，免得記兩次。
 - **多幣別與結算**：支援 27 種貨幣（其中印度盧比等 8 種沒有兆豐牌價，經美金換算）、30 多個旅遊目的地（收據辨識實測過日本、台灣、馬來西亞）；外幣記帳、台幣結算（兆豐銀行牌價或手動匯率）、換匯收據（成員傳的要管理員確認才用來結算）；結算列出誰該轉多少給誰（欠最多的先配應收最多的，筆數少）。
+- **一起結算**：夫妻、帶小孩或長輩可以合成一個結算單位，最後只轉一筆；對方同意才生效，隨時可分開，每筆帳都不變。
+- **登記還款**：真的轉完或收到錢，在網頁上勾選登記；付錢和收錢的人都登記也只記一筆。
 - **Flex 卡片＋按鈕**：記帳卡、結算卡、明細、確認與修改都用按鈕操作。
-- **LIFF 網頁**：在 LINE 裡開的記帳表單、加入頁、群組設定精靈、網頁帳本（含收據、修改紀錄、結算推演）。
+- **LIFF 網頁**：在 LINE 裡開的記帳表單、加入頁、群組設定精靈、登記還款頁、網頁帳本（含收據、修改紀錄、結算推演）。
 - **幫家人或朋友加入**：沒有 LINE 的人（小孩、長輩）也能當成員，由加他的人負責；可設「只在指定時才算」（不算進「全部分」）。結束這趟後不會自動帶進新旅程，新旅程按〔加回上次的 N 位家人朋友〕一鍵加回。
 - **群組自助設定**：國家／幣別、日期、人數（最多 12 人）、管理員；可借給朋友的群組使用。
 - **最終報告下載**：網頁帳本可下載離線報告——單一 HTML 檔（收據圖片內嵌、沒有任何 script）與 Excel；連結 30 分鐘有效。

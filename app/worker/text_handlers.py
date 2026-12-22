@@ -29,9 +29,9 @@ class TextHandlersMixin:
                     (group_id, uid),
                 )
 
-    def _members_left(self, group_id: str, user_ids: list[str]) -> None:
+    def _members_left(self, group_id: str, user_ids: list[str], event_id: str) -> None:
         with self.db.write() as conn:
-            ledger.mark_members_left(conn, group_id, user_ids)
+            ledger.mark_members_left(conn, group_id, user_ids, event_id)
 
     async def _handle_setup_only(self, job, payload: dict) -> None:
         """未啟用群組（webhook 只收 join、@我 的文字、cmd=setup 按鈕，且不存訊息內容）：
@@ -41,7 +41,7 @@ class TextHandlersMixin:
         if job["event_type"] == "memberLeft":
             # 啟用時排進佇列、處理前群組被停用（暫停、撤銷、自己停用）：離開照樣生效（擁有者後台規格 §5.4）
             ids = [m["userId"] for m in payload.get("left", {}).get("members", []) if m.get("userId")]
-            await asyncio.to_thread(self._members_left, gid, ids)
+            await asyncio.to_thread(self._members_left, gid, ids, eid)
         ctx = Ctx(group_id=gid, event_id=eid, user_id=user_id, text="設定", event_at=job["event_at"],
                   deadline_at=job["deadline_at"])
         if job["event_type"] == "join" and payload.get("replyToken"):
@@ -98,7 +98,7 @@ class TextHandlersMixin:
                 return
         elif etype == "memberLeft":
             ids = [m["userId"] for m in payload.get("left", {}).get("members", []) if m.get("userId")]
-            await asyncio.to_thread(self._members_left, gid, ids)
+            await asyncio.to_thread(self._members_left, gid, ids, eid)
         elif etype == "message.text":
             if user_id:
                 await asyncio.to_thread(self._observe_members, gid, [user_id])
@@ -131,6 +131,12 @@ class TextHandlersMixin:
                            else commands.liff_family_readd if liff.is_family_readd(raw) else commands.liff_family_edit)
                 await self._handle_quick(job, payload, lambda: commands.write(
                     self.db, self.settings, ctx, lambda conn: handler(conn, self.settings, ctx, raw)))
+                return
+            # 登記還款網頁送出的「💸 登記還款：…」：不用 @，身分是發訊者、內容全部重驗（不進 LLM；joint-settlement §5.5）
+            if not mentioned and self.settings.liff_enabled and liff.is_repay_message(msg.get("text", "")):
+                raw = msg.get("text", "")
+                await self._handle_quick(job, payload, lambda: commands.write(
+                    self.db, self.settings, ctx, lambda conn: commands.liff_repay(conn, self.settings, ctx, raw)))
                 return
             # 設定網頁送出的「⚙️ 設定：國家 …｜出發 …｜回程 …｜人數 N」：不用 @，權限用發訊者重查（不進 LLM）
             if not mentioned and self.settings.liff_enabled and liff.is_setup_message(msg.get("text", "")):

@@ -101,6 +101,17 @@ def postback_command(event: dict) -> tuple[str, int | None, dict] | None:
             if cmd == "vm_drop":
                 out["c"] = int(one("c"))
         return cmd, None, out
+    if cmd in ("joint_ask", "joint_on", "joint_off"):   # 一起結算：m＝成員編號
+        if not re.fullmatch(r"[1-9]\d{0,8}", one("m")):
+            return None
+        return cmd, None, {"m": int(one("m")), **_tr(q)}
+    if cmd in ("joint_yes", "joint_no"):         # 邀請：a＝邀請的人、b＝被邀的人、ra／rb＝出卡時兩人的 settle_rev
+        if not (all(re.fullmatch(r"[1-9]\d{0,8}", one(k)) for k in ("a", "b"))
+                and all(re.fullmatch(r"\d{1,9}", one(k)) for k in ("ra", "rb"))):
+            return None
+        return cmd, None, {**{k: int(one(k)) for k in ("a", "b", "ra", "rb")}, **_tr(q)}
+    if cmd == "joint_leave":
+        return cmd, None, _tr(q)
     if cmd == "vm_readd":                        # 〔加回上次的 N 位家人朋友〕；b＝翻到編號比它小的（〔更早的 N 位〕）
         if not one("b"):
             return cmd, None, {}

@@ -437,6 +437,69 @@ def parse_family_edit(text: str) -> FamilyEdit:
     return FamilyEdit(tuple(changes), head["tr"])
 
 
+# ---- 登記還款網頁（joint-settlement §5.5；JS-01）----
+# 「💸 登記還款：小安 → 阿傑 TWD 300｜登記碼 3-5-m-12-ab12cd-7QXA-K7Q2M9XA」
+#   登記碼＝付方代表-收方代表-m（合併）或 o（原幣分開）-開頁時群組最大的 #編號（含已刪除）-旅程碼-單位碼-簽章。
+#   單位碼＝開頁時兩邊各是哪些人（一起結算）的雜湊：開頁後有人一起結算或分開算，同一筆錢要記誰就不確定了 → 請他重新開頁。
+#   幣別、金額只寫在前面那段（群組裡看到多少就登記多少）；名字只給人看，機器人只認登記碼裡的成員編號。
+#   簽章蓋住群組＋整段文字：改任何一個字、貼到別的群組都會被拒絕。簽章只證明「這是伺服器產生的」，內容仍要照現況全部重驗
+#   （commands/liff_repay.py）。文字只由伺服器產生，網頁原樣送出，所以 repay.js 沒有對應的組字函式。
+
+REPAY_PREFIX = "💸 登記還款："
+_REPAY_MESSAGE = re.compile(
+    r"^(?P<signed>💸 登記還款：[^｜\r\n]+ → [^｜\r\n]+ (?P<cur>[A-Z]{3}) (?P<amount>[0-9][0-9,]*(?:\.[0-9]{2})?)"
+    r"｜登記碼 (?P<payer>[1-9][0-9]{0,8})-(?P<payee>[1-9][0-9]{0,8})-(?P<way>[mo])-(?P<seq>[0-9]{1,9})"
+    r"-(?P<tr>" + _TR + r")-(?P<unit>[A-Z2-7]{4}))-(?P<sig>[A-Z2-7]{8})$")
+
+
+@dataclass(frozen=True)
+class RepayEntry:
+    payer: int                      # 付方代表的成員編號
+    payee: int                      # 收方代表的成員編號
+    currency: str
+    amount_minor: int
+    merged: bool                    # True＝合併成 currency 的結算；False＝原幣分開
+    seq: int                        # 開頁時群組最大的 seq_no（含已刪除的）
+    tr: str                         # 旅程碼（liff_family.page_trip）
+    unit: str                       # 單位碼（unit_code）
+
+
+def unit_code(payer: tuple[int, ...], payee: tuple[int, ...]) -> str:
+    """付方、收方兩個結算單位各有哪些人 → 4 個字。"""
+    text = "|".join(",".join(map(str, sorted(ids))) for ids in (payer, payee))
+    return base64.b32encode(hashlib.sha256(text.encode()).digest()).decode()[:4]
+
+
+def is_repay_message(text: str) -> bool:
+    return isinstance(text, str) and text.startswith(REPAY_PREFIX)
+
+
+def _repay_sig(settings: Settings, group_id: str, signed: str) -> str:
+    sig = hmac.new(_key(settings, "repay_code"), f"{group_id}|{signed}".encode(), hashlib.sha256).digest()
+    return base64.b32encode(sig).decode()[:8]
+
+
+def format_repay(settings: Settings, group_id: str, e: RepayEntry, payer: str, payee: str) -> str:
+    """payer／payee：顯示的名字（會破壞格式的字換成空白）。"""
+    names = [" ".join(BAD_TEXT.sub(" ", n).split()) or "?" for n in (payer, payee)]
+    signed = (f"{REPAY_PREFIX}{names[0]} → {names[1]} {currency.format_money(e.currency, e.amount_minor)}"
+              f"｜登記碼 {e.payer}-{e.payee}-{'m' if e.merged else 'o'}-{e.seq}-{e.tr}-{e.unit}")
+    return f"{signed}-{_repay_sig(settings, group_id, signed)}"
+
+
+def parse_repay(settings: Settings, group_id: str, text: str) -> RepayEntry:
+    bad = FormatError("登記還款的訊息格式不對（請不要手動修改送出的文字）")
+    m = _REPAY_MESSAGE.match(text.strip()) if isinstance(text, str) else None
+    if not m or not hmac.compare_digest(_repay_sig(settings, group_id, m["signed"]), m["sig"]):
+        raise bad
+    try:
+        minor = ledger.parse_amount_minor(m["amount"].replace(",", ""), m["cur"], max_minor=2 ** 53)
+    except ledger.AmountError as exc:
+        raise FormatError(exc.message) from None
+    return RepayEntry(int(m["payer"]), int(m["payee"]), m["cur"], minor, m["way"] == "m", int(m["seq"]), m["tr"],
+                      m["unit"])
+
+
 # ---- 設定網頁（2026-12-16）：「⚙️ 設定：國家 馬來西亞｜出發 2027-01-10｜回程 2027-01-18｜人數 4｜結算 TWD｜群組碼 K7Q2」----
 # 結算＝結算幣別（多幣別 §5.4）：幣別代碼或「原幣分開」；舊網頁不帶這段（不動）。
 # 日期沒定寫「未定」。第一次設定帶全部欄位；之後修改只帶跟開頁時不同的欄位（國家／日期〔出發＋回程一起〕／人數，
@@ -532,10 +595,11 @@ def group_code(settings: Settings, group_id: str) -> str:
 # purpose：form＝記帳表單（M4c）、ledger＝網頁帳本（M5）、invite＝群組管理者邀請連結（subject 是邀請 nonce，
 # 不是 groupId；hosts.py）、join＝加入網頁、setup＝設定網頁（2026-12-16）、family＝家人朋友網頁（VM-06）、report＝報告下載連結（settlement-report
 # §5.6，subject＝groupId:trip_ref，見 make_trip_token）；金鑰不同，互相打不開。
+# repay＝登記還款網頁（JS-01）；repay_code 不是 token：登記還款訊息尾端的簽章（_repay_sig）。
 # setup_code 不是 token：設定訊息的群組碼（group_code）。admin_group 也不是 token：後台的群組代號（hosts.group_ref）。
 _PURPOSES = {"form": b"liff-link-v1", "ledger": b"liff-ledger-v1", "invite": b"liff-host-invite-v1",
              "join": b"liff-join-v1", "setup": b"liff-setup-v1", "report": b"liff-report-v1",
-             "family": b"liff-family-v1",
+             "family": b"liff-family-v1", "repay": b"liff-repay-v1", "repay_code": b"liff-repay-message-v1",
              "setup_code": b"liff-setup-group-code-v1", "admin_group": b"admin-group-ref-v1"}
 
 
@@ -646,6 +710,14 @@ def family_path(settings: Settings, group_id: str) -> str:
 def join_path(settings: Settings, group_id: str) -> str:
     """家人朋友頁「先加入自己」連到加入頁的相對路徑。"""
     return f"/liff/add/join?t={make_token(settings, group_id, purpose='join')}"
+
+
+def repay_url(settings: Settings, group_id: str) -> str | None:
+    """結算卡、網頁帳本〔轉完錢了？登記還款〕的網頁（joint-settlement §5.5）：同一個 LIFF app 的子路徑 /repay →
+    /liff/add/repay。token purpose＝repay。沒設定 LIFF 或群組沒啟用 → None（不出按鈕，照舊打字「還款 A 給 B 金額」）。"""
+    if not settings.liff_enabled or not group_ok(settings, group_id):
+        return None
+    return f"https://liff.line.me/{settings.liff_id}/repay?t={make_token(settings, group_id, purpose='repay')}"
 
 
 def setup_url(settings: Settings, group_id: str) -> str | None:

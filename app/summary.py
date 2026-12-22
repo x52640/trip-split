@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from . import flex
+from . import flex, joint
 from . import settle as st
 from .flex import BLUE, DARK, GREEN, GREY, RED, _num, _row, _sep, _t, message, pb_button, seq_data
 from .currency import format_amount, format_money
@@ -220,37 +220,58 @@ class Personal:
     rate: object | None = None          # {幣別: settle.RateSource}（合併時）
     note: str | None = None             # 例：要合併但缺匯率 → 提示設定
     base: str | None = None             # 合併成哪個幣別；None＝原幣分開
+    units: st.Units = field(default_factory=dict)      # 一起結算的單位（joint.units；空表＝沒有）
+
+    @property
+    def unit(self) -> tuple[int, ...]:
+        """跟這個人一起結算的人（含他自己）。"""
+        return st.unit_ids(self.units, self.member_id)
 
 
 def personal(all_rows: list[dict], settle_exps: list, member_id: int, you: bool, scope: Scope,
              category: str | None, rate=None, note: str | None = None, base: str | None = None,
-             lead: tuple[str, ...] = (), derivs=None) -> Personal:
-    """rate／base 有給 → 整體結算合併成 base（跟「結算」同一套 choose_rates）；消費／墊付照舊原幣。
+             lead: tuple[str, ...] = (), derivs=None, units: st.Units | None = None) -> Personal:
+    """units：一起結算的單位（joint.units），derivs 有給時要是用同一份算的。rate／base 有給 → 整體結算合併成 base（跟「結算」同一套 choose_rates）；消費／墊付照舊原幣。
     derivs 已算好（settle_fx.compute）就直接用。"""
     if derivs is None:
-        derivs, pending = st.derive(settle_exps, rate, base, lead)
+        derivs, pending = st.derive(settle_exps, rate, base, lead, units)
     else:
         pending = sum(e.needs_review for e in settle_exps)
     base = base or (st._base_of(st.as_rates(rate), None))
-    return Personal(member_id, you, spending(all_rows, scope, category, lead), derivs, pending, rate, note, base)
+    return Personal(member_id, you, spending(all_rows, scope, category, lead), derivs, pending, rate, note, base,
+                    units or {})
 
 
 def _who(p: Personal, mid: int, names: dict[int, str]) -> str:
+    if mid in p.units:                  # 一起結算：寫單位名稱（「阿明＋小美」），不寫代表一個人
+        return joint.unit_name(p.units[mid].ids, names)
     return "你" if p.you and mid == p.member_id else names.get(mid, "?")
 
 
+def _together(p: Personal, d: st.Derivation, names: dict[int, str]) -> tuple[str, str]:
+    """在組裡的人：（「你和小美一起算：」, 「你 −1,200、小美 +300」）；自己一個單位 → 兩個空字串。"""
+    if len(p.unit) < 2:
+        return "", ""
+    me = p.member_id if p.you else None
+    who = "你" if p.you else names.get(p.member_id, "?")
+    rest = "、".join(names.get(m, "?") for m in p.unit if m != p.member_id)
+    return f"{who}和{rest}一起算：", joint.net_parts(p.unit, d.balances, d.currency, names, me)
+
+
 def transfer_lines(p: Personal, d: st.Derivation, names: dict[int, str]) -> list[str]:
+    """跟這個人（或他的單位）有關的轉帳。"""
     return [f"{_who(p, a, names)} 要轉 {format_money(d.currency, v)} 給 {_who(p, b, names)}"
-            for a, b, v in d.transfers if p.member_id in (a, b)]
+            for a, b, v in d.transfers if a in p.unit or b in p.unit]
 
 
 def _net_words(net: int, cur: str, offset: bool = False) -> tuple[str, str]:
-    """offset：合併後互相抵掉（原幣其實還有欠款）→ 跟結算同一句「換算成 X 後不用轉帳」，不說已結清。"""
+    """offset：合併後互相抵掉（原幣其實還有欠款）→ 跟結算同一句「換算成 X 後不用轉帳」，不說不用收付。
+    沒 offset 的個人淨額 0 ＝「不用收付」；「已結清」留給整個群組或整個幣別沒有轉帳（joint-settlement D8）。"""
     if net > 0:
         return f"要收 {format_money(cur, net)}", GREEN
     if net < 0:
         return f"要付 {format_money(cur, -net)}", RED
-    return (st.offset_text(cur) if offset else f"{cur} 已結清"), GREY
+    return (st.offset_text(cur) if offset else f"{cur} 不用收付"), GREY
 
 
 def personal_text(p: Personal, names: dict[int, str]) -> str:
@@ -260,7 +281,10 @@ def personal_text(p: Personal, names: dict[int, str]) -> str:
         out.append(f"{s.currency}（{p.sp.scope.label}{'・' + CATEGORY_NAMES[p.sp.category] if p.sp.category else ''}）"
                    f"消費 {format_amount(s.currency, s.owed.get(p.member_id, 0))}｜墊付 {format_amount(s.currency, s.paid.get(p.member_id, 0))}")
     for d in p.derivs:
-        out.append(_net_words(d.balances.get(p.member_id, 0), d.currency, d.offset)[0])
+        lead, parts = _together(p, d, names)
+        out.append(lead + _net_words(st.unit_net(d.balances, p.units, p.member_id), d.currency, d.offset)[0])
+        if parts:
+            out.append(f"各人：{parts}")
         out += ["👉 " + x for x in transfer_lines(p, d, names)]
     if p.base and p.rate and p.derivs:
         out.append(f"（合併{currency_name(p.base)}：{st.rate_text(p.rate)}）")
@@ -285,9 +309,13 @@ def personal_message(p: Personal, names: dict[int, str]) -> dict | None:
     for cur in currencies:
         body = []
         if d := derivs.get(cur):
-            words, color = _net_words(d.balances.get(p.member_id, 0), cur, d.offset)
+            together, parts = _together(p, d, names)
+            words, color = _net_words(st.unit_net(d.balances, p.units, p.member_id), cur, d.offset)
             head = "整體結算" + (f"（合併{currency_name(p.base)}）" if p.base and p.rate else "")
-            body += [_t(head, "xxs", color=GREY), _t(words, "xl", weight="bold", color=color, wrap=True)]
+            body += [_t(head, "xxs", color=GREY), *([_t(together, "sm", wrap=True, margin="sm")] if together else []),
+                     _t(words, "xl", weight="bold", color=color, wrap=True)]
+            if parts:
+                body.append(_t(f"各人：{parts}", "xs", color=GREY, wrap=True, margin="sm"))
             body += [_t(x, "xxs", color=GREY, wrap=True) for x in st.rate_lines(p.rate)]
             lines = transfer_lines(p, d, names)
             body += [_t("👉 " + x, "sm", wrap=True, margin="sm") for x in lines] or \

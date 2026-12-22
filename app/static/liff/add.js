@@ -746,12 +746,12 @@ if (typeof document !== "undefined") (function () {
     $("copy").textContent = "已複製 ✓";
   });
 
-  // 同一個 LIFF app 的子路徑（加入網頁 /join、設定網頁 /setup，2026-12-16；家人朋友網頁 /family，VM-06）：
+  // 同一個 LIFF app 的子路徑（加入網頁 /join、設定網頁 /setup，2026-12-16；家人朋友網頁 /family，VM-06；登記還款 /repay，JS-01）：
   // liff.line.me/{id}/join?t=… 會先開這頁並帶 liff.state=/join…，liff.init() 會自己轉到 /liff/add/join；SDK 沒轉就自己轉。
-  // 只認這三個路徑。
+  // 只認這幾個路徑。
   function subPage() {
     const s = new URLSearchParams(location.search).get("liff.state") || "";
-    return /^\/(join|setup|family)(\?[A-Za-z0-9_\-=&%.]*)?$/.test(s) ? s : null;
+    return /^\/(join|setup|repay|family)(\?[A-Za-z0-9_\-=&%.]*)?$/.test(s) ? s : null;
   }
 
   async function main() {

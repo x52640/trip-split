@@ -15,7 +15,7 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 
 from .. import currency as cur
-from .. import entries, fx_rates, ledger, liff, virtual
+from .. import entries, fx_rates, joint, ledger, liff, virtual
 from ..config import Settings
 from ..group_conf import SETTLE_CURRENCIES, SETTLE_DEFAULT
 from ..context import Ctx, Reply
@@ -319,17 +319,18 @@ def compute(conn, settings: Settings, group_id: str, exps, target=None, live=Non
     要合併但缺匯率或換算後超過 2^53 → 退回原幣分開＋提示。"""
     from .. import settle as st
     want = target_code(settings, target)
+    units = joint.units(conn, group_id)               # 一起結算（joint-settlement §5.2）：只影響轉帳，不影響個人淨額
     rates, base, missing = settle_rates(conn, settings, group_id, exps, target, live)
     lead = lead_of(settings)
     if base is not None:
-        derivs, pending = st.derive(exps, rates, base, lead)
+        derivs, pending = st.derive(exps, rates, base, lead, units)
         if not st.unsafe(derivs):
             return derivs, pending, rates, base, None, None, []
         codes = "、".join(rates) or base
         note = TOO_BIG.format(codes=codes)
-        derivs, pending = st.derive(exps, lead=lead)
+        derivs, pending = st.derive(exps, lead=lead, units=units)
         return derivs, pending, None, None, note, "⚠ " + note.split("；")[0], []
-    derivs, pending = st.derive(exps, lead=lead)
+    derivs, pending = st.derive(exps, lead=lead, units=units)
     if missing:
         gb = base_currency(settings)
         rest, no_usd = split_missing(conn, group_id, missing)
@@ -372,6 +373,12 @@ def compact_size(conn, settings: Settings, ctx: Ctx, base: str | None, rates=Non
     return ledger.active_count(conn, ctx.group_id)
 
 
+def unfixed(rates) -> list[str]:
+    """合併結算用到、但不是管理員設的匯率（幣別）：結算卡給〔固定 X 匯率〕、登記還款前要先固定（joint-settlement §5.5）
+    都看這裡。rates＝compute 回的；原幣分開、沒有要換算的幣別 → []。"""
+    return [r.code for r in (rates or {}).values() if r.kind != "admin"]
+
+
 def fix_buttons(rates, base: str | None, group_base: str) -> list[dict]:
     """結算卡的〔固定 X 匯率 …〕（FX-02）：合併結算、這次的 T＝群組的 B（「匯率 X 數字」存的就是 (X, B)），
     每個不是管理員設的匯率一顆，值＝這次結算實際用的 fraction（精確，不捨入）；最多 flex.FX_FIX_MAX 顆，照 rates 順序。
@@ -381,7 +388,7 @@ def fix_buttons(rates, base: str | None, group_base: str) -> list[dict]:
     if not rates or base is None or base != group_base:
         return []
     return [flex.fx_fix_button(r.code, r.base, num_text(r.fraction), _data(r.code, r.base, r.fraction))
-            for r in rates.values() if r.kind != "admin" and _postable(r.fraction)][:flex.FX_FIX_MAX]
+            for r in (rates[c] for c in unfixed(rates)) if _postable(r.fraction)][:flex.FX_FIX_MAX]
 
 
 def _postable(value: Fraction) -> bool:
@@ -406,7 +413,8 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
     if refused:
         short = "⚠ " + refused + (f"\n{short}" if short else "")
     names = ledger.all_names(conn, ctx.group_id)
-    who = virtual.labels(conn, ctx.group_id)          # 轉帳行：「奶奶（阿明負責）→ 阿傑 300」（virtual-members §5.7）
+    units = joint.units(conn, ctx.group_id)
+    who = joint.labels(conn, ctx.group_id, units)     # 轉帳行：「阿明＋小美 → 阿傑 900」「奶奶（阿明負責）→ 阿傑 300」
     result = {"command": "settle_detail" if detail else "settle",
               "currency": base or "original", "pending": pending}
     if rates:
@@ -420,21 +428,28 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
         result["fx_unsafe"] = True
     explicit = target if isinstance(target, str) else None
     url = liff.ledger_url(settings, ctx.group_id)
+    # 〔轉完錢了？登記還款〕：網頁一律照群組設定算，這次指定了別種算法（例「原幣結算」）金額會對不上 → 不給
+    # （群組設定在交易裡重讀：背景查牌價期間管理員可能剛改掉）
+    same = target_code(settings, target) == target_code(current_settings(conn, settings, ctx.group_id))
+    repay_url = liff.repay_url(settings, ctx.group_id) if same else None
     report_url = liff.report_url(settings, ctx.group_id)                  # 〔⬇️ 下載報告〕（settlement-report §5.6）
     size = compact_size(conn, settings, ctx, base, rates, exps)          # ≥ flex.COMPACT_FROM＋有網頁帳本 → 精簡卡
     fx_buttons = fix_buttons(rates, base, base_currency(settings))       # 〔固定 X 匯率〕（FX-02）
     if detail:
-        blocks = st.format_derivation(derivs, pending, names, rates)
+        short_who = joint.with_units(names, units, names)              # 明細的轉帳行不寫負責人，只換單位名稱
+        blocks = st.format_derivation(derivs, pending, names, rates, who=short_who)
         msg = flex.detail_message(derivs, pending, names, ledger.descriptions(conn, ctx.group_id), rates,
                                   note=short, ledger_url=url, group_size=size, report_url=report_url,
-                                  fx_buttons=fx_buttons) \
+                                  fx_buttons=fx_buttons, who=short_who) \
             if settings.settle_flex else None
     else:
         reports = st.reports_of(derivs)
         blocks = st.report_blocks(reports, pending, names, rates, st.pending_amounts(exps), who=who)
+        # 「有沒有東西可列」，不是「結清了沒」：一起結算的人互欠、對外不用轉帳時照樣出卡（每人淨額＋「已結清」）
         has_balance = any(any(d.balances.values()) for d in derivs)
         msg = flex.settle_message(derivs, pending, names, rates, ledger_url=url, note=short, target=explicit,
-                                  group_size=size, report_url=report_url, who=who, fx_buttons=fx_buttons) \
+                                  group_size=size, report_url=report_url, who=who, fx_buttons=fx_buttons,
+                                  repay_url=repay_url) \
             if settings.settle_flex and has_balance else None
     if note:
         blocks.insert(0, "⚠ " + note)
@@ -443,7 +458,7 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
     result["flex"] = msg is not None          # None＝超過限制或關閉 → 純文字
     messages = [msg] if msg else None
     if msg and not detail and settings.settle_mentions:
-        if mention := transfer_mentions(conn, ctx.group_id, derivs, names):
+        if mention := transfer_mentions(conn, ctx.group_id, derivs, names, units):
             messages.append(mention)
             result["mentions"] = True
     quick = flex.nav_quick() if detail else \
@@ -458,31 +473,60 @@ MAX_MENTION_LINES = 6
 _USER_ID = re.compile(r"U[0-9A-Za-z_]{1,64}")
 
 
-def transfer_mentions(conn, group_id: str, derivs, names: dict[int, str]) -> dict | None:
-    """結算後的 textV2：「{m1} 要轉 MYR 1,557.00 給 {m2}」，每個 {mN} 是 mention（會通知對方）。
-    只 @ 目前啟用、有 LINE userId 的成員；其他人用名字。代加入的人寫「奶奶（{m2} 負責）」——這個人的錢找負責人
-    （virtual-members §5.7）；沒有人負責寫「奶奶（沒有人負責）」，不 @ 任何人。最多 MAX_MENTION_LINES 行，
-    超過補「還有 N 筆轉帳，涉及…，請看上面的結算卡」（涉及的人只寫名字、不 @）。沒有轉帳 → None。"""
-    lines = [(d.currency, a, b, v) for d in derivs for a, b, v in d.transfers]
-    if not lines:
-        return None
-    rows = {r["member_id"]: r for r in conn.execute("SELECT * FROM members WHERE group_id=?", (group_id,))}
-    subs: dict[str, dict] = {}
+class Mentions:
+    """組 textV2：文字裡的 {mN} 是 mention（會通知對方）。只 @ 目前啟用、有 LINE userId 的真人；其他人、超過上限
+    （一則 20 個）的人寫名字。plain／tag 的結果可以直接放進文字，其他自己寫的文字不能有大括號。"""
 
-    def plain(mid: int) -> str:
-        return names.get(mid, "?").replace("{", "{{").replace("}", "}}")
+    def __init__(self, conn, group_id: str, names: dict[int, str]):
+        self.names = names
+        self.rows = {r["member_id"]: r for r in conn.execute("SELECT * FROM members WHERE group_id=?", (group_id,))}
+        self.subs: dict[str, dict] = {}
 
-    def tag(mid: int) -> str | None:
-        r = rows.get(mid)
+    def plain(self, mid: int) -> str:
+        return self.names.get(mid, "?").replace("{", "{{").replace("}", "}}")
+
+    def tag(self, mid: int) -> str | None:
+        r = self.rows.get(mid)
         key = f"m{mid}"
         if r is None or not r["active"] or not virtual.is_line(r) or not _USER_ID.fullmatch(r["line_user_id"] or ""):
             return None
-        if key not in subs and len(subs) >= 20:
+        if key not in self.subs and len(self.subs) >= 20:
             return None
-        subs[key] = {"type": "mention", "mentionee": {"type": "user", "userId": r["line_user_id"]}}
+        self.subs[key] = {"type": "mention", "mentionee": {"type": "user", "userId": r["line_user_id"]}}
         return "{" + key + "}"
 
+    def unit(self, ids) -> str:
+        """一起結算的一群人：每位啟用中的真人都 @，其他人（停用的、代加入的）照單位名稱的規則寫名字；
+        超過 joint.NAMES_MAX 人 →「@阿明＋@小美等 4 人」。"""
+        tags = [t for m in ids if (t := self.tag(m)) is not None]
+        rest = [self.plain(m) for m in ids if f"m{m}" not in self.subs]
+        if len(ids) <= joint.NAMES_MAX or not rest:
+            return "＋".join([*tags, *rest])
+        shown = [*tags, *rest][:max(2, len(tags))]
+        return "＋".join(shown) + f"等 {len(ids)} 人"
+
+    def message(self, text: str) -> dict:
+        if not self.subs:
+            return {"type": "text", "text": text.replace("{{", "{").replace("}}", "}")}
+        return {"type": "textV2", "text": text, "substitution": self.subs}
+
+
+def transfer_mentions(conn, group_id: str, derivs, names: dict[int, str], units=None) -> dict | None:
+    """結算後的 textV2：「{m1} 要轉 MYR 1,557.00 給 {m2}」，每個 {mN} 是 mention（會通知對方；Mentions）。
+    units：一起結算的單位（joint.units）→「{m1}＋{m2} 要轉 …」，@ 單位內所有啟用中的真人（joint-settlement §5.3）。
+    代加入的人寫「奶奶（{m2} 負責）」——這個人的錢找負責人（virtual-members §5.7）；沒有人負責寫「奶奶（沒有人負責）」，
+    不 @ 任何人。最多 MAX_MENTION_LINES 行，超過補「還有 N 筆轉帳，涉及…，請看上面的結算卡」（涉及的人只寫名字、不 @）。
+    沒有轉帳 → None。"""
+    lines = [(d.currency, a, b, v) for d in derivs for a, b, v in d.transfers]
+    if not lines:
+        return None
+    units = units or {}
+    m = Mentions(conn, group_id, names)
+    rows, plain, tag = m.rows, m.plain, m.tag
+
     def who(mid: int) -> str:
+        if (u := units.get(mid)) is not None:
+            return m.unit(u.ids)
         r = rows.get(mid)
         if r is not None and virtual.is_virtual(r) and r["registered"]:
             c = rows.get(r["caretaker_id"]) if r["caretaker_id"] is not None else None
@@ -493,12 +537,11 @@ def transfer_mentions(conn, group_id: str, derivs, names: dict[int, str]) -> dic
     out = [f"{who(a)} 要轉 {cur.format_money(c, v)} 給 {who(b)}" for c, a, b, v in lines[:MAX_MENTION_LINES]]
     if len(lines) > MAX_MENTION_LINES:
         rest = lines[MAX_MENTION_LINES:]
-        people = list(dict.fromkeys(m for _, a, b, _ in rest for m in (a, b)))
-        out.append(f"還有 {len(rest)} 筆轉帳，涉及{'、'.join(plain(m) for m in people)}，請看上面的結算卡")
-    text = "\n".join(out)
-    if not subs:
-        return {"type": "text", "text": text.replace("{{", "{").replace("}}", "}")}
-    return {"type": "textV2", "text": text, "substitution": subs}
+        people = list(dict.fromkeys(units[x].ids[0] if x in units else x for _, a, b, _ in rest for x in (a, b)))
+        short = joint.with_units({x: plain(x) for x in people}, {x: units[x] for x in people if x in units},
+                                 {x: plain(x) for x in m.rows})
+        out.append(f"還有 {len(rest)} 筆轉帳，涉及{'、'.join(short[x] for x in people)}，請看上面的結算卡")
+    return m.message("\n".join(out))
 
 
 # ---- 匯率查詢 ----
@@ -768,7 +811,11 @@ def set_fx_button(conn, settings: Settings, ctx: Ctx, params: dict) -> Reply:
                 raise _FxInput("匯率要大於 0")
     except (_FxInput, ValueError, ZeroDivisionError) as exc:
         return Reply([str(exc) if isinstance(exc, _FxInput) else "匯率按鈕的格式不正確"], {"error": "fx_format"})
-    return store_rate(conn, settings, ctx, code, base, value, force=bool(params.get("f")))
+    reply = store_rate(conn, settings, ctx, code, base, value, force=bool(params.get("f")))
+    if "error" not in reply.result:              # 固定匯率後接著要看結算、登記還款（joint-settlement §5.5）
+        from .. import flex
+        reply.quick = [flex.settle_latest_button()["action"]]
+    return reply
 
 
 def _num_den(value: Fraction, shown: str | None, code: str, base: str) -> tuple[str, str]:

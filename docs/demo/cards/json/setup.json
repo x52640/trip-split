@@ -1,7 +1,7 @@
 [
   {
     "type": "flex",
-    "altText": "⚙️ 群組設定\n國家：🇯🇵 日本\n幣別：JPY（新記帳預設）\n時區：Asia/Tokyo\n旅程：2026-11-20 ～ 2026-11-24\n保存到：2026-12-15\n人數：4 人（每筆最多 4 人分）\n結算幣別：台幣合併（TWD）\n結算後 @：開\n共同管理員：無",
+    "altText": "⚙️ 群組設定\n國家：🇯🇵 日本\n幣別：JPY（新記帳預設）\n時區：Asia/Tokyo\n旅程：2026-11-20 ～ 2026-11-24\n人數：4 人（每筆最多 4 人分）\n結算幣別：台幣合併（TWD）\n結算後 @：開\n共同管理員：無",
     "contents": {
       "type": "bubble",
       "size": "mega",
@@ -118,28 +118,6 @@
             "contents": [
               {
                 "type": "text",
-                "text": "保存到",
-                "size": "xs",
-                "flex": 3,
-                "color": "#8C8C8C",
-                "wrap": true
-              },
-              {
-                "type": "text",
-                "text": "2026-12-15",
-                "size": "xs",
-                "flex": 7,
-                "wrap": true
-              }
-            ],
-            "margin": "sm"
-          },
-          {
-            "type": "box",
-            "layout": "horizontal",
-            "contents": [
-              {
-                "type": "text",
                 "text": "人數",
                 "size": "xs",
                 "flex": 3,
@@ -224,7 +202,7 @@
           },
           {
             "type": "text",
-            "text": "（保存到＝回程日＋21 天；到期刪收據照片與訊息原文，帳目保留）",
+            "text": "（改設定不影響已經記的帳）",
             "size": "xxs",
             "color": "#8C8C8C",
             "wrap": true,
@@ -349,6 +327,38 @@
                   "label": "⏸ 停用記帳",
                   "data": "cmd=setup&step=disable",
                   "displayText": "（⏸ 停用記帳）"
+                }
+              },
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🗑 現在就刪",
+                  "data": "cmd=purge&step=now&tr=93f5e1",
+                  "displayText": "（🗑 現在就刪）"
+                }
+              }
+            ]
+          },
+          {
+            "type": "box",
+            "layout": "horizontal",
+            "spacing": "sm",
+            "margin": "sm",
+            "contents": [
+              {
+                "type": "button",
+                "style": "secondary",
+                "height": "sm",
+                "flex": 1,
+                "action": {
+                  "type": "postback",
+                  "label": "🏁 結束這趟、開新旅程",
+                  "data": "cmd=purge&step=end&tr=93f5e1",
+                  "displayText": "（🏁 結束這趟、開新旅程）"
                 }
               }
             ]

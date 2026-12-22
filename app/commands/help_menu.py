@@ -18,7 +18,7 @@ def demo_reply() -> Reply:
     from .. import demo, flex
     from .. import settle as st
     exps, names, desc = demo.dataset()
-    derivs, pending = st.derive(exps)
+    derivs, pending = st.derive(exps, units={})
     blocks = [demo.NOTE] + st.format_derivation(derivs, pending, names)
     msg = flex.detail_message(derivs, pending, names, desc, note=demo.NOTE)
     return Reply(blocks, {"command": "demo", "flex": msg is not None}, messages=[msg] if msg else None)

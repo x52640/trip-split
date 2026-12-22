@@ -14,7 +14,8 @@
             "text": "✅ 已記帳",
             "size": "xxs",
             "color": "#1DB446",
-            "weight": "bold"
+            "weight": "bold",
+            "wrap": true
           },
           {
             "type": "text",
@@ -167,7 +168,7 @@
                 "action": {
                   "type": "postback",
                   "label": "🗑 刪除",
-                  "data": "cmd=delete&seq=1",
+                  "data": "cmd=delete&seq=1&tr=93f5e1",
                   "displayText": "（刪除 #1？）"
                 }
               }

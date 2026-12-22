@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .. import currency, entries, group_conf, ledger, settle, virtual
+from .. import currency, entries, group_conf, joint, ledger, settle, virtual
 from ..config import Settings
 from ..context import Ctx, Reply
 from ..entries import Roster
@@ -626,12 +626,16 @@ def set_active(conn, settings: Settings, ctx: Ctx, active: bool, target: str) ->
     ledger.bump_version(conn, ctx.group_id)
     done = f"✅ 已{word} {name}；舊帳不變。"
     if not active:
-        derivs, _ = settle.derive(ledger.settle_expenses(conn, ctx.group_id))
+        released = release_caretaker(conn, ctx, row["member_id"])         # 鐵則 4：停用當下解除負責關係
+        # 還有沒有錢要收付看一起結算的單位（joint-settlement §5.2）；組不會因為停用而解散
+        units = joint.units(conn, ctx.group_id)
+        derivs, _ = settle.derive(ledger.settle_expenses(conn, ctx.group_id), units=units)
         amounts = [f"{currency.format_money(d.currency, abs(net))} {'應收' if net > 0 else '應付'}"
-                   for d in derivs if (net := d.balances.get(row["member_id"], 0))]
+                   for d in derivs if (net := settle.unit_net(d.balances, units, row["member_id"]))]
         if amounts:
-            done += f"\n{name}還有 {'、'.join(amounts)}；停用後不分新帳，舊的錢照樣可以登記還款"
-        if released := release_caretaker(conn, ctx, row["member_id"]):    # 鐵則 4：停用當下解除負責關係
+            who = joint.short_names(conn, ctx.group_id, units).get(row["member_id"], name)
+            done += f"\n{who}還有 {'、'.join(amounts)}；停用後不分新帳，舊的錢照樣可以登記還款"
+        if released:
             done += f"\n{name}負責的{'、'.join(ledger.label(r) for r in released)}現在沒有人負責"
     if not row["in_default"]:
         # 只在指定時才算的人：預設名單沒動 → 照名單變動表，不撤銷確認、不動人數設定（以前一律撤銷）

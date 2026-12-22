@@ -95,7 +95,7 @@ def settle_mentions(exps, rate=None, note=None) -> int:
     conn.execute("CREATE TABLE members (member_id, group_id, line_user_id, active)")
     conn.executemany("INSERT INTO members VALUES (?, 'g', ?, ?)", [
         (1, "U" + "1" * 32, 1), (2, "U" + "2" * 32, 1), (3, "U" + "3" * 32, 1), (4, "", 1)])
-    derivs, pending = derive(exps, rate)
+    derivs, pending = derive(exps, rate, units={})
     msgs = [flex.settle_message(derivs, pending, NAMES, rate, note=note), transfer_mentions(conn, "g", derivs, NAMES)]
     msgs = flex.with_quick_reply([m for m in msgs if m], flex.settle_quick(None, rate is not None))
     print(json.dumps(msgs, ensure_ascii=False, indent=2))
@@ -157,7 +157,7 @@ def main() -> int:
     exps.append(Exp(6, "TWD", 90000, 2, ((1, 30000), (2, 30000), (4, 30000))))   # 台幣帳：合併時一起算
     if not a.twd:
         exps.pop()                                                                # 不加 --twd：維持舊範例
-    derivs, pending = derive(exps, rate)
+    derivs, pending = derive(exps, rate, units={})
     if a.stress:
         return stress()
     if a.settle_mentions:
@@ -201,7 +201,7 @@ def main() -> int:
         msg = flex.help_message("MYR", 10, form_url=LIFF_URL if a.liff_on else None)
     elif a.demo:
         d_exps, d_names, d_desc = demo.dataset()
-        d_derivs, d_pending = derive(d_exps)
+        d_derivs, d_pending = derive(d_exps, units={})
         msg = flex.detail_message(d_derivs, d_pending, d_names, d_desc, note=demo.NOTE)
     elif a.detail:
         msg = flex.detail_message(derivs, pending, NAMES, {**DESC, 6: "台幣晚餐"}, rate, note=note)

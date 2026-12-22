@@ -8,6 +8,7 @@
   以 base 的 unit 用最大餘數法分配（同額依 §8.4 排序：付款人先、其餘 member_id 遞增）。全程整數／分數，不捨入中間值。
 - 轉帳：每次配對「欠最多」與「應收最多」者，取較小值；同額依 member_id 小者先。
 - 還款（kind=repayment）：存成「付款人＝還錢的人、唯一份額＝收錢的人」，與一般帳共用同一套計算（含換算）。
+- 一起結算（joint-settlement §5.2）：個人淨額照舊每人一份，只有轉帳改用「單位」淨額配對（units；空表＝每人自己一個單位）。
 - derive() 是唯一的計算來源：結算、結算明細、個人收付、網頁帳本都由它而來。
 """
 
@@ -32,6 +33,56 @@ class Exp:
     shares: tuple[tuple[int, int], ...]   # (member_id, share_minor)
     needs_review: bool = False
     kind: str = "expense"                 # expense / repayment
+
+
+@dataclass(frozen=True)
+class Unit:
+    """一起結算的一群人（至少兩位）：真人在前、照編號，後面是跟著負責人的家人朋友。"""
+    real: tuple[int, ...]
+    cared: tuple[int, ...] = ()
+
+    @property
+    def ids(self) -> tuple[int, ...]:
+        return self.real + self.cared
+
+
+# 單位對照表：member_id → Unit。只放兩人以上的單位（app/joint.py 讀出）；不在表裡＝自己一個單位
+Units = dict[int, Unit]
+
+
+def unit_ids(units: Units | None, member_id: int) -> tuple[int, ...]:
+    """跟 member_id 同一個單位的人（含自己；真人在前）。"""
+    u = (units or {}).get(member_id)
+    return u.ids if u is not None else (member_id,)
+
+
+def unit_net(balances: dict[int, int], units: Units | None, member_id: int) -> int:
+    """member_id 那個單位的淨額（單位內個人淨額加總）。"""
+    return sum(balances.get(m, 0) for m in unit_ids(units, member_id))
+
+
+def _rep(ids: tuple[int, ...], real, balances: dict[int, int], net: int) -> int:
+    """單位的代表（轉帳兩端用的編號，畫面上不顯示）：真人優先 → 淨額跟單位同方向、絕對值最大 → 編號小。"""
+    return min(ids, key=lambda m: (m not in real, -max(balances.get(m, 0) * (1 if net > 0 else -1), 0), m))
+
+
+def unit_balances(balances: dict[int, int], units: Units | None) -> dict[int, int]:
+    """個人淨額 → 單位淨額（鍵＝代表；沒有單位的人照舊）。"""
+    if not units:
+        return balances
+    out: dict[int, int] = {}
+    done: set[int] = set()
+    for m, v in balances.items():
+        if m in done:
+            continue
+        u = units.get(m)
+        if u is None:
+            out[m] = v
+            continue
+        done.update(u.ids)
+        net = unit_net(balances, units, m)
+        out[_rep(u.ids, u.real, balances, net)] = net
+    return out
 
 
 def num_text(d: Decimal | Fraction, sig: int = 6) -> str:
@@ -238,8 +289,9 @@ def currency_order(codes, lead: tuple[str, ...] = ()) -> list[str]:
 
 
 def derive(expenses: list[Exp], rates=None, base: str | None = None,
-           lead: tuple[str, ...] = ()) -> tuple[list[Derivation], int]:
-    """唯一的結算計算。base=None 且沒有 rates → 原幣分開；有 base → 全部合併成 base（≠ base 的幣別一定要在 rates 裡）。
+           lead: tuple[str, ...] = (), units: Units | None = None) -> tuple[list[Derivation], int]:
+    """唯一的結算計算。units：一起結算的單位對照表（joint.units）；正式程式的呼叫端一定要帶（tests/test_joint_settle.py
+    掃描），只影響轉帳與 offset，不影響個人淨額。base=None 且沒有 rates → 原幣分開；有 base → 全部合併成 base（≠ base 的幣別一定要在 rates 裡）。
     相容：rates 傳 Decimal（1 MYR = r TWD）→ base TWD。回傳（各幣推演, 待確認筆數）。"""
     rates = as_rates(rates)
     base = _base_of(rates, base)
@@ -270,10 +322,10 @@ def derive(expenses: list[Exp], rates=None, base: str | None = None,
         assert sum(bal.values()) == 0, "淨額總和不為零"
         assert all(p.net == bal.get(m, 0) for m, p in people.items())
         out.append(Derivation(c, len(groups[c]), sum(e.kind == "repayment" for e in groups[c]),
-                              people, transfers(bal)))
+                              people, transfers(unit_balances(bal, units))))
     if base is not None and out and not out[0].transfers:
-        originals, _ = derive(expenses)
-        out[0].offset = any(any(d.balances.values()) for d in originals)
+        originals, _ = derive(expenses, units=units)
+        out[0].offset = any(d.transfers for d in originals)      # 看「還要不要轉」：單位內互欠不算
     return out, pending
 
 
@@ -291,9 +343,9 @@ def unsafe(derivs: list[Derivation]) -> bool:
 
 
 def settle(expenses: list[Exp], rates=None, base: str | None = None,
-           lead: tuple[str, ...] = ()) -> tuple[list[Report], int]:
+           lead: tuple[str, ...] = (), units: Units | None = None) -> tuple[list[Report], int]:
     """結算報表（由 derive() 推出，數字同一來源）。"""
-    derivs, pending = derive(expenses, rates, base, lead)
+    derivs, pending = derive(expenses, rates, base, lead, units)
     return reports_of(derivs), pending
 
 
@@ -346,7 +398,8 @@ def report_blocks(reports: list[Report], pending: int, names: dict[int, str],
                   rate=None, pending_by_currency: dict[str, int] | None = None,
                   who: dict[int, str] | None = None) -> list[str]:
     """文字結算：每個幣別一個 block（format.pack 再裝進訊息，單一 block 太長會按行切）。
-    who：轉帳行專用的名字（代加入的人寫「奶奶（阿明負責）」，virtual-members §5.7）；None＝names。"""
+    who：轉帳行專用的名字（單位寫「阿明＋小美」、代加入的人寫「奶奶（阿明負責）」；joint.labels）；None＝names。
+    沒有轉帳就是結清；但一起結算的人之間互欠時，每人一列的淨額照樣列出來。"""
     who = who or names
     if all(not any(r.balances.values()) for r in reports):
         if reports and reports[0].offset:
@@ -370,6 +423,8 @@ def report_blocks(reports: list[Report], pending: int, names: dict[int, str],
         for m in sorted(r.balances, key=lambda m: (-r.balances[m], m)):
             if r.balances[m]:
                 lines.append(f"{names.get(m, f'成員{m}')} {signed(r.balances[m], r.currency)}")
+        if not r.transfers:
+            lines.append(offset_text(r.currency) if r.offset else "已結清 🎉")
         for d, c, amt in r.transfers:
             lines.append(f"👉 {who.get(d, f'成員{d}')} → {who.get(c, f'成員{c}')} {amount(r.currency, amt)}")
         blocks.append("\n".join(lines))
@@ -381,12 +436,12 @@ def report_blocks(reports: list[Report], pending: int, names: dict[int, str],
     return blocks
 
 
-def balance_summary(reports: list[Report], names: dict[int, str]) -> str:
-    """明細尾端的簡短餘額（與結算同一套數字）。"""
+def balance_summary(reports: list[Report], names: dict[int, str], units: Units | None = None) -> str:
+    """明細尾端的簡短餘額（與結算同一套數字）：一起結算的人合成一項（names 要給單位名稱，joint.short_names）。"""
     parts = []
     for r in reports:
         items = [f"{names.get(m, f'成員{m}')} {signed(v, r.currency)}"
-                 for m, v in sorted(r.balances.items(), key=lambda kv: (-kv[1], kv[0])) if v]
+                 for m, v in sorted(unit_balances(r.balances, units).items(), key=lambda kv: (-kv[1], kv[0])) if v]
         parts.append(f"{r.currency}：" + ("、".join(items) if items else "已結清"))
     return "💰 目前餘額｜" + "；".join(parts) if parts else ""
 
@@ -404,8 +459,10 @@ def _terms(items: list[tuple[int, int]], total: int, code: str) -> str:
 
 
 def format_derivation(derivs: list[Derivation], pending: int, names: dict[int, str],
-                      rate=None) -> list[str]:
-    """結算明細：每個幣別一段（每段一則訊息內容；太長由 format.pack 按行切）。"""
+                      rate=None, who: dict[int, str] | None = None) -> list[str]:
+    """結算明細：每個幣別一段（每段一則訊息內容；太長由 format.pack 按行切）。who：轉帳行專用的名字；None＝names。"""
+    who = who or names
+
     def name(m: int) -> str:
         return names.get(m, f"成員{m}")
 
@@ -445,7 +502,7 @@ def format_derivation(derivs: list[Derivation], pending: int, names: dict[int, s
         lines.append(f"④ 驗算：加總 = {amount(c, total)} " + ("✅" if total == 0 else "❌"))
         lines.append("⑤ 轉帳")
         empty = f"（{offset_text(c)}）" if d.offset else "（已結清）"
-        lines += [f"👉 {name(a)} → {name(b)} {amount(c, v)}" for a, b, v in d.transfers] or [empty]
+        lines += [f"👉 {who.get(a, f'成員{a}')} → {who.get(b, f'成員{b}')} {amount(c, v)}" for a, b, v in d.transfers] or [empty]
         blocks.append("\n".join(lines))
     if pending:
         blocks.append(f"⚠ {pending} 筆待確認未計入")

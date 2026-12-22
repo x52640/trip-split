@@ -1,6 +1,7 @@
 """FastAPI 入口：POST /webhook；設定 LIFF 時另開 GET /liff/add(.js)、POST /liff/api/form（唯讀），
 以及同一個 LIFF app 子路徑的加入網頁 GET /liff/add/join、/liff/join.js、POST /liff/api/join，
 家人朋友網頁 GET /liff/add/family、/liff/family.js、POST /liff/api/family（VM-06），
+登記還款網頁 GET /liff/add/repay、/liff/repay.js、POST /liff/api/repay（JS-01），
 設定網頁 GET /liff/add/setup、/liff/setup.js、POST /liff/api/setup（都唯讀；2026-12-16）；
 設定網頁帳本（LIFF_LEDGER_ID）時另開 GET /liff/ledger(.js)、POST /liff/api/ledger、GET /liff/receipt/<簽章>（唯讀），
 最終報告 POST /liff/api/report-link、GET /liff/report/<簽章>（下載頁）與 /liff/report/<簽章>/html|xlsx（唯讀；report.py），
@@ -196,7 +197,7 @@ def _left_while_disabled(conn, ev: dict, eid: str, gid: str, event_at: str, now:
         (eid, gid, json.dumps(payload, ensure_ascii=False), event_at, now, now)).rowcount
     if took == 1:
         left = [m["userId"] for m in payload["left"]["members"]]
-        ledger.mark_members_left(conn, gid, left)
+        ledger.mark_members_left(conn, gid, left, eid)
         # 停用前排進佇列、還沒處理的同一人事件（例如登記）作廢：恢復後才被處理會把已離開的人又標回 active
         # 處理中的照跑完（擁有者裁決 Q6），只作廢還在排隊的；走 finish_job 清掉 reply token、不留訊息原文
         for uid in left:
@@ -594,6 +595,45 @@ def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=
         out = await asyncio.to_thread(family_data, db, gs, gid, user_id, focus)
         return JSONResponse(out, headers=NO_STORE)
 
+    # ---- 登記還款網頁（joint-settlement §5.5；JS-01）：https://liff.line.me/{LIFF_ID}/repay?t=… → /liff/add/repay ----
+
+    @app.get("/liff/add/repay")
+    async def repay_page() -> Response:
+        enabled()
+        html = (LIFF_STATIC / "repay.html").read_text(encoding="utf-8").replace("{{LIFF_ID}}", settings.liff_id)
+        return Response(html, media_type="text/html; charset=utf-8", headers=NO_STORE)
+
+    @app.get("/liff/repay.js")
+    async def repay_js() -> Response:
+        enabled()
+        return Response((LIFF_STATIC / "repay.js").read_text(encoding="utf-8"),
+                        media_type="text/javascript; charset=utf-8", headers=NO_STORE)
+
+    @app.post("/liff/api/repay")
+    async def liff_repay_api(request: Request) -> Response:
+        """唯讀：現在的結算裡，開頁的人能登記的轉帳＋每筆要送的訊息。登記一律走群組訊息「💸 登記還款：…」＋webhook。"""
+        enabled()
+        parsed = await _token_body(request)
+        if isinstance(parsed[0], int):
+            return err(*parsed)
+        token, id_token = parsed
+        expired = "連結無效或已過期，請回群組 @我 結算，再按〔轉完錢了？登記還款〕"
+        gid = liff.check_token(settings, token, purpose="repay")
+        if gid is None:
+            return err(403, expired)
+        try:
+            user_id, _ = await liff.identity(verifier, id_token)
+        except Exception:
+            log.info("登記還款網頁 ID token 驗證失敗")
+            return err(401, "LINE 登入驗證失敗，請關掉網頁重新開啟")
+        from .commands.liff_repay import page_data
+        out = await asyncio.to_thread(page_data, db, settings, gid, user_id)
+        if out == "disabled":
+            return err(403, expired)
+        if out is None:
+            return err(403, "你還不是這個群組已登記的旅伴：先在群組 @我 加入")
+        return JSONResponse(out, headers=NO_STORE)
+
     # ---- 設定網頁（2026-12-16）：https://liff.line.me/{LIFF_ID}/setup?t=… → /liff/add/setup（add.js 轉過來）----
 
     @app.get("/liff/add/setup")
@@ -668,7 +708,8 @@ def _ledger_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev
             gs = group_conf.apply(settings, conf)
             if not conf.enabled:                        # 停用／暫停／撤銷：只給〔⬇️ 下載報告〕（Q15），不回帳
                 return ledger_web.report_only(conn, gs, gid)
-            return ledger_web.build(conn, gs, gid, me["member_id"])
+            # repay_url 不放進快照（build 也給報告用）：網頁帳本〔轉完錢了？登記還款〕開的另一個 LIFF app（joint-settlement §5.5）
+            return {**ledger_web.build(conn, gs, gid, me["member_id"]), "repay_url": liff.repay_url(gs, gid)}
 
     @app.post("/liff/api/ledger")
     async def ledger_api(request: Request) -> Response:

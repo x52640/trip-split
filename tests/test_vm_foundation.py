@@ -68,7 +68,7 @@ def test_v21_to_v22_existing_members_are_real_people(tmp_path):
     path = _v21_db(tmp_path / "ledger.db")
     with connect(path) as c:
         before = [tuple(r) for r in c.execute("SELECT * FROM members ORDER BY member_id")]
-    assert migrate(path) == 22 == len(MIGRATIONS)
+    assert migrate(path) == 23 == len(MIGRATIONS)
     with connect(path) as c:
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
         rows = c.execute("SELECT * FROM members ORDER BY member_id").fetchall()
@@ -77,12 +77,13 @@ def test_v21_to_v22_existing_members_are_real_people(tmp_path):
         for r in rows:                                                      # 已登記、停用、未登記的真人都一樣
             assert (r["kind"], r["in_default"], r["caretaker_id"], r["settle_joint"], r["claim_info"]) == \
                 ("line", 1, None, 0, None)
-    assert migrate(path) == 22                                              # 重跑不動
+            assert (r["settle_group"], r["settle_rev"]) == (None, 0)        # v23：沒有人一起結算
+    assert migrate(path) == 23                                              # 重跑不動
 
 
 def test_v22_column_definitions(tmp_path):
     path = tmp_path / "fresh.db"
-    assert migrate(path) == 22
+    assert migrate(path) == 23
     with connect(path) as c:
         cols = {r["name"]: (r["type"], r["notnull"], r["dflt_value"]) for r in c.execute("PRAGMA table_info(members)")}
         assert cols["kind"] == ("TEXT", 1, "'line'")
@@ -90,6 +91,8 @@ def test_v22_column_definitions(tmp_path):
         assert cols["caretaker_id"] == ("INTEGER", 0, None)
         assert cols["settle_joint"] == ("INTEGER", 1, "0")
         assert cols["claim_info"] == ("TEXT", 0, None)
+        assert cols["settle_group"] == ("INTEGER", 0, None)                 # v23
+        assert cols["settle_rev"] == ("INTEGER", 1, "0")
         fks = {(r["from"], r["table"], r["to"]) for r in c.execute("PRAGMA foreign_key_list(members)")}
         assert ("caretaker_id", "members", "member_id") in fks
 

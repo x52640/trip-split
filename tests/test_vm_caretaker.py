@@ -387,7 +387,8 @@ def test_member_card_for_caretaker(nana, ready):
     out = ready.send("成員 阿嬤", user="Uming")                           # 別名也找得到
     lines = out.splitlines()
     assert lines[:4] == ["奶奶（阿明負責）", "1 筆帳，應收 MYR 400.00", "全部分：算奶奶", "別名：阿嬤"]
-    assert labels(ready) == ["改名字／別名", "全部分不算奶奶（之後改由 4 人分）", "不再負責奶奶", "這個人建錯了"]
+    assert labels(ready) == ["奶奶跟我一起結算", "改名字／別名", "全部分不算奶奶（之後改由 4 人分）", "不再負責奶奶",
+                             "這個人建錯了"]
     for word in ("虛擬", "代加入", "她"):
         assert word not in out
 
@@ -406,11 +407,11 @@ def test_member_card_admin_and_others(nana, ready):
 def test_member_card_real_person(nana, ready):
     out = ready.send("成員 小王", user="Uwang")
     assert out.splitlines()[:3] == ["小王", "還沒有帳", "全部分：算小王"]
-    assert labels(ready) == ["全部分不算小王（之後改由 4 人分）"]
-    ready.send("成員 小王", user=ADMIN)
+    assert labels(ready) == ["一起結算", "全部分不算小王（之後改由 4 人分）"]
+    ready.send("成員 小王", user=ADMIN)                                     # 管理員不能替別人設定一起結算
     assert labels(ready) == ["全部分不算小王（之後改由 4 人分）"]
     out = ready.send("成員 小王", user="Uming")
-    assert labels(ready) == [] and "只有小王本人或管理員可以切換" in out
+    assert labels(ready) == ["跟小王一起結算"] and "只有小王本人或管理員可以切換" in out
 
 
 def test_member_card_not_found_rule_path(nana, ready):
@@ -756,7 +757,7 @@ def test_previous_trip_family_member_buttons_are_stale(nana, ready):
 # ---- Codex 審查補修（VM-05）----
 
 def test_member_card_pending_entries_not_called_settled(nana, ready):
-    """只有待確認的帳：正式結算還沒算它們，不能說「已結清」；另外寫幾筆待確認。"""
+    """只有待確認的帳：正式結算還沒算它們，不能說「不用收付」；另外寫幾筆待確認。"""
     ready.send("晚餐 500 奶奶付 全部分", user="Uming")
     ready.rows("UPDATE expenses SET needs_review=1 WHERE seq_no=1")
     lines = ready.send("成員 奶奶", user="Uming").splitlines()

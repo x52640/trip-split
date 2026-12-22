@@ -98,8 +98,10 @@ def compact_info(conn, group_id: str, share_ids) -> dict:
             "everyone": set(share_ids) == ledger.default_ids(conn, group_id)}
 
 
-def entry_card(conn, settings: Settings, ctx: Ctx, reply: Reply, seq: int, status: tuple[str, str]) -> Reply:
-    """確認／修改／還款的結果也用記帳卡片（含按鈕）；純文字保留當備援。"""
+def entry_card(conn, settings: Settings, ctx: Ctx, reply: Reply, seq: int, status: tuple[str, str],
+               left: str | None = None, between: tuple[str, str] | None = None) -> Reply:
+    """確認／修改／還款的結果也用記帳卡片（含按鈕）；純文字保留當備援。left：登記還款網頁的「還有 N 筆沒還」。
+    between：還款卡要寫的（付方, 收方）名稱（一起結算＝單位名稱）；None＝帳上那兩個人。"""
     if not settings.settle_flex:
         return reply
     from .. import flex
@@ -112,7 +114,7 @@ def entry_card(conn, settings: Settings, ctx: Ctx, reply: Reply, seq: int, statu
             "repayment": v.get("kind") == "repayment", "custom": v.get("custom", False),
             "split_note": v.get("split_note"),
             "edit_url": edit_url(settings, ctx.group_id, seq, v.get("kind") == "repayment"),
-            "tr": group_conf.trip_ref_of(settings),
+            "tr": group_conf.trip_ref_of(settings), "left": left, "between": between,
             **compact_info(conn, ctx.group_id, v["share_ids"])}
     msg = flex.entry_message([card], reply.texts[0][:MAX_ALT_TEXT])
     if msg is not None:

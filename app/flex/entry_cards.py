@@ -6,7 +6,7 @@ from collections import Counter
 
 from ..currency import format_amount, format_money, unit
 from .parts import (BLUE, DARK, GREEN, GREY, MAX_ALT, ORANGE, RED, _button_rows, _fit, _header, _row, _sep, _t,
-                    _text_lines, compact, message, pb_button, seq_button, uri_button)
+                    _text_lines, compact, message, pb_button, seq_button, settle_latest_button, uri_button)
 
 # ---- 記帳結果卡片（按鈕：確認／刪除；刪除要兩步）----
 
@@ -55,6 +55,8 @@ def _compact_shares(card: dict) -> list[dict]:
 def entry_bubble(card: dict) -> dict:
     """card：seq_no, description, merchant, currency, amount_minor, payer, shares[(名, 分)], needs_review, notes；
     edit_url（選填）＝〔✏️ 修改〕開的 LIFF 表單（沒設定 LIFF／還款 → 不出這顆）；
+    left（選填；登記還款網頁登記的還款）＝「還有 1 筆沒還」「🎉 全部結清了」：藍底一行，並多一顆〔看最新結算〕；
+    between（選填；還款）＝（付方, 收方）名稱：一起結算的寫「阿明＋小美」，右邊的「阿明 付」仍是帳上實際付款的人；
     group_size（選填）＝群組人數，≥ COMPACT_FROM → 分攤區改精簡版（_compact_shares）。"""
     seq, review = card["seq_no"], card["needs_review"]
     parts = [p for p in (card.get("description"), card.get("merchant")) if p]
@@ -63,8 +65,8 @@ def entry_bubble(card: dict) -> dict:
     title = f"#{seq} " + ("｜".join(parts) if parts else "（無描述）")
     status, color = card.get("status") or (("⚠ 待確認，未納入結算", ORANGE) if review else ("✅ 已記帳", GREEN))
     if card.get("repayment"):
-        payee = card["shares"][0][0] if card["shares"] else "?"
-        title = f"#{seq} 💸 {card['payer']} → {payee}"
+        payer, payee = card.get("between") or (card["payer"], card["shares"][0][0] if card["shares"] else "?")
+        title = f"#{seq} 💸 {payer} → {payee}"
     head = [_t(status, "xxs", color=color, weight="bold", wrap=True),
             _t(title, "md", weight="bold", color=DARK, wrap=True)]
     body = [_row([_t(format_money(card['currency'], card['amount_minor']), "lg", weight="bold", flex=0),
@@ -73,7 +75,7 @@ def entry_bubble(card: dict) -> dict:
     body.append(_sep())
     amounts = {v for _, v in card["shares"]}
     if card.get("repayment"):
-        body.append(_t(f"{card['payer']} 還給 {card['shares'][0][0] if card['shares'] else '?'}", "xs", margin="sm"))
+        body.append(_t(f"{payer} 還給 {payee}", "xs", margin="sm", wrap=True))
     elif compact(card.get("group_size")):     # 人多（≥ 6 人）：平分一句話、不平分只列跟大多數不一樣的人
         body += _compact_shares(card)
     elif card.get("custom"):              # 特殊分法（指定金額、份數、每人金額，§8.4a）：一律標「自訂」，每人一列
@@ -90,13 +92,16 @@ def entry_bubble(card: dict) -> dict:
             body.append(_row([_t(name, flex=1, wrap=True), _fit(format_amount(card['currency'], v), margin="md")]))
     for note in card.get("notes") or []:
         body.append(_t(note, "xxs", color=ORANGE if review else GREY, wrap=True, margin="sm"))
+    if card.get("left"):
+        body.append({"type": "box", "layout": "vertical", "backgroundColor": "#EAF0FF", "cornerRadius": "md",
+                     "paddingAll": "8px", "margin": "md", "contents": [_t(card["left"], "xs", wrap=True)]})
     if card.get("dup"):                  # 可能重複記帳的提醒（只提醒；要刪用下面的刪除按鈕）
         body.append(_t(card["dup"], "xxs", color=ORANGE, wrap=True, margin="sm"))
     tr = card.get("tr")                  # 旅程記號（§5.7a）
     buttons = [seq_button("delete", seq, tr=tr)]
     if card.get("edit_url"):
         buttons.insert(0, uri_button(EDIT_LABEL, card["edit_url"], "secondary"))
-    rows = [buttons]
+    rows = [[settle_latest_button()], buttons] if card.get("left") else [buttons]
     if review:                     # kilo 一列放三顆會切字：有〔修改〕時〔確認〕自己一列放上面
         rows = [[seq_button("confirm", seq, "primary", tr)], buttons] if len(buttons) > 1 \
             else [[seq_button("confirm", seq, "primary", tr), *buttons]]

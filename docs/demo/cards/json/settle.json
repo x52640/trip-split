@@ -310,7 +310,19 @@
             "action": {
               "type": "uri",
               "label": "📒 網頁帳本（完整表格）",
-              "uri": "https://liff.line.me/demo-ledger?t=Q2dyb3VwLWFsbG93ZWR8MTgwMDE1MzQwNXwR3N_8wNwuikblp2qvEEsfkG6w5463HkhaQBU0qqCuaw"
+              "uri": "https://liff.line.me/demo-ledger?t=Q2dyb3VwLWFsbG93ZWR8MTgwMDUxNTEwNHzBBg_pWUSdPq7CIa_B2Sg8ZaKKBJQl_nQNIShyisH-mw"
+            },
+            "margin": "sm"
+          },
+          {
+            "type": "button",
+            "style": "secondary",
+            "height": "sm",
+            "flex": 1,
+            "action": {
+              "type": "uri",
+              "label": "⬇️ 下載報告",
+              "uri": "https://liff.line.me/demo-ledger?t=Q2dyb3VwLWFsbG93ZWR8MTgwMDUxNTEwNHzBBg_pWUSdPq7CIa_B2Sg8ZaKKBJQl_nQNIShyisH-mw&a=report"
             },
             "margin": "sm"
           }
@@ -370,6 +382,15 @@
             "label": "📋 今天明細",
             "data": "cmd=today",
             "displayText": "（查看今天明細）"
+          }
+        },
+        {
+          "type": "action",
+          "action": {
+            "type": "postback",
+            "label": "👫 一起結算",
+            "data": "cmd=joint_open",
+            "displayText": "（一起結算）"
           }
         }
       ]
