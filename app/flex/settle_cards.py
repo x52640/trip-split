@@ -6,13 +6,14 @@ import dataclasses
 
 from ..settle import Derivation, amount, offset_text, rate_lines, rate_note
 from .measure import PHONE_GIGA_PX, cell_name, text_px
-from .parts import (GREEN, GREY, LEDGER_HINT, LEDGER_OPEN_LABEL, MAX_ALT, POSTBACKS, _bubble, _header, _net, _num,
+from .parts import (BLUE, GREEN, GREY, LEDGER_HINT, LEDGER_OPEN_LABEL, MAX_ALT, POSTBACKS, _bubble, _header, _net, _num,
                     _row, _fit, _sep, _short, _t, _wide, _button_rows, compact, message, pb_button, uri_button)
 
 ROWS_PER_BUBBLE = 15
 MAX_PEOPLE_COLUMNS = 4
 WEB_NOTE = "帳目太多，完整逐筆表格請看網頁帳本（@我 帳本）"
 LEDGER_LABEL = "📒 網頁帳本（完整表格）"
+REPAY_LABEL = "轉完錢了？登記還款 ›"         # 只開登記還款網頁，不記帳（joint-settlement D6）
 REPORT_LABEL = "⬇️ 下載報告"                  # 同 purge.REPORT_LABEL
 
 
@@ -32,7 +33,7 @@ def _notes(d: Derivation, rate, pending: int) -> list[str]:
 def _transfers(d: Derivation, names: dict[int, str], width: float = PHONE_GIGA_PX - 20,
                who: dict[int, str] | None = None) -> list[dict]:
     """「👉 A → B 金額」一行放得下最好：名字太長時兩邊各分一半剩下的寬度，放不下就換別名（仍會換行，不會切字）。
-    who：轉帳行專用的名字（代加入的人寫「奶奶（阿明負責）」，virtual-members §5.7）；None＝names。"""
+    who：轉帳行專用的名字（一起結算的寫「阿明＋小美」、代加入的人寫「奶奶（阿明負責）」；joint.labels）；None＝names。"""
     names = who or names
     if not d.transfers:
         return [_t(offset_text(d.currency) if d.offset else "已結清 🎉", "sm", color=GREEN, margin="sm", wrap=True)]
@@ -120,7 +121,7 @@ def _mrow(cells: list[dict]) -> dict:
 
 
 def matrix_bubbles(d: Derivation, names: dict[int, str], desc: dict[int, str], rate,
-                   pending: int, note: str | None = None) -> list[dict]:
+                   pending: int, note: str | None = None, who: dict[int, str] | None = None) -> list[dict]:
     """逐筆矩陣：列＝帳目、欄＝每人份額；最後一張接 ①②③④⑤。每張最多 ROWS_PER_BUBBLE 列。
     手機寬度（約 300px）也要放得下 4 人：項目欄換行，數字欄縮字不截斷。"""
     people = sorted(d.people)
@@ -152,7 +153,7 @@ def matrix_bubbles(d: Derivation, names: dict[int, str], desc: dict[int, str], r
             body.append(_t(f"④ 驗算：加總 = {amount(d.currency, total)} " + ("✅" if total == 0 else "❌"),
                            "xxs", color=GREY, margin="sm"))
             body.append(_t("⑤ 轉帳", "xs", weight="bold", margin="md"))
-            body += _transfers(d, names)
+            body += _transfers(d, names, who=who)
         part = f"（{i + 1}/{len(chunks)}）" if len(chunks) > 1 else ""
         title = f"🧮 結算明細 {d.currency}{part}"
         notes = ([note] if note else []) + _notes(d, rate, pending) + ["藍字＝付款人"]
@@ -164,7 +165,7 @@ LIST_ROWS_PER_BUBBLE = 10
 
 
 def list_bubbles(d: Derivation, names: dict[int, str], desc: dict[int, str], rate,
-                 pending: int, note: str | None = None) -> list[dict]:
+                 pending: int, note: str | None = None, who: dict[int, str] | None = None) -> list[dict]:
     """5–12 人的結算明細：每筆一列「#N 項目　金額」＋灰字「付：X｜分：A、B…（每人 v）」；
     最後一張接每人一列的 應負擔｜實付｜淨額（同摘要表）、驗算、轉帳。數字一樣只取自 derive()。"""
     rows = _matrix_rows(d)
@@ -181,8 +182,8 @@ def list_bubbles(d: Derivation, names: dict[int, str], desc: dict[int, str], rat
             else:
                 shares = {m: v for m, v in cells.items() if v not in ("付", "還", "收")}
                 values = set(shares.values())
-                who = "、".join(names.get(m, "?") for m in sorted(shares))
-                sub = f"付：{payer_name}｜分：{who}" + (f"（每人 {values.pop()}）" if len(values) == 1 else "")
+                sharers = "、".join(names.get(m, "?") for m in sorted(shares))
+                sub = f"付：{payer_name}｜分：{sharers}" + (f"（每人 {values.pop()}）" if len(values) == 1 else "")
                 if len(values) > 1:
                     sub += "｜" + "、".join(f"{names.get(m, '?')} {v}" for m, v in sorted(shares.items()))
             box = {"type": "box", "layout": "vertical", "margin": "sm" if body else "none", "contents": [
@@ -197,7 +198,7 @@ def list_bubbles(d: Derivation, names: dict[int, str], desc: dict[int, str], rat
             body.append(_t(f"④ 驗算：加總 = {amount(d.currency, net_total)} " + ("✅" if net_total == 0 else "❌"),
                            "xxs", color=GREY, margin="sm"))
             body.append(_t("⑤ 轉帳", "xs", weight="bold", margin="md"))
-            body += _transfers(d, names)
+            body += _transfers(d, names, who=who)
         part = f"（{i + 1}/{len(chunks)}）" if len(chunks) > 1 else ""
         notes = ([note] if note else []) + _notes(d, rate, pending)
         bubbles.append(_wide(_bubble(_header(f"🧮 結算明細 {d.currency}{part}", notes), body, "giga")))
@@ -237,6 +238,23 @@ def _with_report(bubbles: list[dict], report_url: str | None) -> list[dict]:
     return bubbles
 
 
+def _repay_button(url: str) -> dict:
+    """〔轉完錢了？登記還款 ›〕：藍框白底，不用綠色實心（會被看成已經還了；擁有者 2026-12-22）。"""
+    return {"type": "box", "layout": "vertical", "borderColor": BLUE, "borderWidth": "medium", "cornerRadius": "8px",
+            "paddingAll": "8px", "margin": "sm", "action": {"type": "uri", "label": REPAY_LABEL, "uri": url},
+            "contents": [_t(REPAY_LABEL, "sm", color=BLUE, weight="bold", align="center")]}
+
+
+def _with_repay(bubbles: list[dict], derivs: list[Derivation], url: str | None) -> list[dict]:
+    """整則一顆，放在第一張有轉帳的卡、footer 其他按鈕上面；都沒有轉帳 → 不放。"""
+    if url:
+        for d, b in zip(derivs, bubbles, strict=True):
+            if d.transfers:
+                b["footer"]["contents"].insert(1, _repay_button(url))
+                break
+    return bubbles
+
+
 def compact_summary_bubble(d: Derivation, names: dict[int, str], rate, pending: int, ledger_url: str,
                            note: str | None = None, who: dict[int, str] | None = None) -> dict:
     """人多的群組（≥ COMPACT_FROM）的結算卡：只留「誰給誰多少」；每人一列的表交給網頁帳本。"""
@@ -248,7 +266,7 @@ def compact_summary_bubble(d: Derivation, names: dict[int, str], rate, pending: 
 
 
 def compact_detail_bubble(derivs: list[Derivation], names: dict[int, str], rate, pending: int, ledger_url: str,
-                          note: str | None = None) -> dict:
+                          note: str | None = None, who: dict[int, str] | None = None) -> dict:
     """人多的群組的結算明細：不送多頁 carousel，只送一張小卡（多幣別也是同一張，每個幣別一段）＝
     筆數、總花費、驗算、轉帳＋〔📒 開帳本網頁〕。"""
     repay = sum(d.repayments for d in derivs)
@@ -265,7 +283,7 @@ def compact_detail_bubble(derivs: list[Derivation], names: dict[int, str], rate,
                        _fit(amount(d.currency, spent), weight="bold")], None if i == 0 else "md"),
                  _t(f"驗算：淨額加總 = {amount(d.currency, net_total)} " + ("✅" if net_total == 0 else "❌"), "xxs",
                     color=GREY, margin="sm"),
-                 _t("誰給誰", "xs", weight="bold", margin="md"), *_transfers(d, names)]
+                 _t("誰給誰", "xs", weight="bold", margin="md"), *_transfers(d, names, who=who)]
     body.append(_t(LEDGER_HINT, "xxs", color=GREY, wrap=True, margin="md"))
     title = "🧮 結算明細" + (f" {derivs[0].currency}" if len(derivs) == 1 else "")
     return _wide(_bubble(_header(title, notes), body, "giga", buttons=[uri_button(LEDGER_OPEN_LABEL, ledger_url)]))
@@ -275,40 +293,54 @@ def settle_message(derivs: list[Derivation], pending: int, names: dict[int, str]
                    rate=None, ledger_url: str | None = None, note: str | None = None,
                    target: str | None = None, group_size: int | None = None,
                    report_url: str | None = None, who: dict[int, str] | None = None,
-                   fx_buttons: list[dict] | None = None) -> dict | None:
+                   fx_buttons: list[dict] | None = None, repay_url: str | None = None) -> dict | None:
     """note：例「台幣結算需要匯率…」（要台幣但沒有任何匯率，退回原幣分開時），放在每張卡的灰字說明最前面。
     group_size ≥ COMPACT_FROM 且有網頁帳本 → 精簡卡（只留轉帳＋開網頁）；沒有網頁帳本 → 照舊完整卡。
-    who：轉帳行專用的名字（代加入的人寫「奶奶（阿明負責）」）；每人一列的表照舊用 names。
-    fx_buttons：〔固定 X 匯率〕按鈕（FX-02，settle_fx.fix_buttons），放第一張卡的 footer。"""
+    who：轉帳行專用的名字（單位「阿明＋小美」、代加入的人「奶奶（阿明負責）」）；每人一列的表照舊用 names。
+    fx_buttons：〔固定 X 匯率〕按鈕（FX-02，settle_fx.fix_buttons），放第一張卡的 footer。
+    repay_url：〔轉完錢了？登記還款〕開的網頁；加了這顆剛好超過大小上限 → 拿掉它，不讓整張卡退回純文字。"""
     if not derivs:
         return None
+    if repay_url:
+        msg = _settle_message(derivs, pending, names, rate, ledger_url, note, target, group_size, report_url, who,
+                              fx_buttons, repay_url)
+        if msg is not None:
+            return msg
+    return _settle_message(derivs, pending, names, rate, ledger_url, note, target, group_size, report_url, who,
+                           fx_buttons, None)
+
+
+def _settle_message(derivs, pending, names, rate, ledger_url, note, target, group_size, report_url, who, fx_buttons,
+                    repay_url) -> dict | None:
     alt = (note + "｜" if note else "") + alt_text(derivs, names, rate, who)
     alt = alt if len(alt) <= MAX_ALT else alt[: MAX_ALT - 1] + "…"
     if compact(group_size) and ledger_url:
-        return message(_with_report(_with_fx([compact_summary_bubble(d, names, rate, pending, ledger_url, note, who)
-                                              for d in derivs], fx_buttons), report_url), alt)
-    return message(_with_ledger(_with_fx([summary_bubble(d, names, rate, pending, note=note, target=target, who=who)
-                                          for d in derivs], fx_buttons), ledger_url, report_url), alt)
+        bubbles = [compact_summary_bubble(d, names, rate, pending, ledger_url, note, who) for d in derivs]
+        return message(_with_report(_with_fx(_with_repay(bubbles, derivs, repay_url), fx_buttons), report_url), alt)
+    bubbles = [summary_bubble(d, names, rate, pending, note=note, target=target, who=who) for d in derivs]
+    return message(_with_ledger(_with_fx(_with_repay(bubbles, derivs, repay_url), fx_buttons), ledger_url, report_url),
+                   alt)
 
 
 def detail_message(derivs: list[Derivation], pending: int, names: dict[int, str], desc: dict[int, str],
                    rate=None, note: str | None = None, ledger_url: str | None = None,
                    group_size: int | None = None, report_url: str | None = None,
-                   fx_buttons: list[dict] | None = None) -> dict | None:
+                   fx_buttons: list[dict] | None = None, who: dict[int, str] | None = None) -> dict | None:
+    """who：轉帳行專用的名字（一起結算的寫單位名稱）；None＝names。"""
     if not derivs:
         return None
-    alt = (note or "") + "結算明細｜" + alt_text(derivs, names, rate)
+    alt = (note or "") + "結算明細｜" + alt_text(derivs, names, rate, who)
     if compact(group_size) and ledger_url:        # 人多：一張小卡＋開網頁（同 settle_message 的規則）
-        return message(_with_report(_with_fx([compact_detail_bubble(derivs, names, rate, pending, ledger_url, note)],
+        return message(_with_report(_with_fx([compact_detail_bubble(derivs, names, rate, pending, ledger_url, note, who)],
                                              fx_buttons), report_url), alt)
     # 4 人以內：矩陣（每人一欄）；5–12 人欄位太窄 → 清單版（每筆兩行＋每人一列的 ①②③ 表）
-    bubbles = [b for d in derivs for b in (matrix_bubbles(d, names, desc, rate, pending, note)
+    bubbles = [b for d in derivs for b in (matrix_bubbles(d, names, desc, rate, pending, note, who)
                                            if len(d.people) <= MAX_PEOPLE_COLUMNS
-                                           else list_bubbles(d, names, desc, rate, pending, note))]
+                                           else list_bubbles(d, names, desc, rate, pending, note, who))]
     msg = message(_with_ledger(_with_fx(bubbles, fx_buttons), ledger_url, report_url), alt)
     if msg is not None:
         return msg
     # 太多帳目／人：只給摘要表（含驗算）＋提示
     extra = "｜".join(x for x in (note, WEB_NOTE) if x)
-    return message(_with_ledger(_with_fx([summary_bubble(d, names, rate, pending, check=True, extra_note=extra)
+    return message(_with_ledger(_with_fx([summary_bubble(d, names, rate, pending, check=True, extra_note=extra, who=who)
                                           for d in derivs], fx_buttons), ledger_url, report_url), alt)

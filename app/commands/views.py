@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
-from .. import entries, group_conf, ledger
+from .. import entries, group_conf, joint, ledger
 from .. import format as fmt
 from ..config import Settings
 from ..context import Ctx, Reply, local_date
@@ -34,8 +34,9 @@ def details(conn, settings: Settings, ctx: Ctx, arg: str, page: int = 1) -> Repl
         heading, command, token = f"{day} 明細", f"明細 {day}", day
     rows = ledger.list_expenses(conn, ctx.group_id, day)
     from .. import settle as st
-    reports, _ = st.settle(ledger.settle_expenses(conn, ctx.group_id))
-    summary = st.balance_summary(reports, ledger.all_names(conn, ctx.group_id))
+    units = joint.units(conn, ctx.group_id)
+    reports, _ = st.settle(ledger.settle_expenses(conn, ctx.group_id), units=units)
+    summary = st.balance_summary(reports, joint.short_names(conn, ctx.group_id, units), units)
     text = fmt.details(rows, heading, page, command)
     if summary:
         text += "\n" + summary + "（@我 結算 看誰給誰）"
@@ -81,7 +82,7 @@ def query_view(conn, settings: Settings, ctx: Ctx, view: str, scope_value: str |
         exps = ledger.settle_expenses(conn, ctx.group_id)
         derivs, _, rates, base, note, _, _ = compute(conn, settings, ctx.group_id, exps)   # target＝群組設定（§5.4）
         p = summary.personal(rows, exps, mid, bool(me) and me["member_id"] == mid, scope, category, rates, note,
-                             base, lead_of(settings), derivs)
+                             base, lead_of(settings), derivs, joint.units(conn, ctx.group_id))
         text, msg = summary.personal_text(p, names), summary.personal_message(p, names)
         result["member_id"] = mid
         result["currency"] = base or "original"

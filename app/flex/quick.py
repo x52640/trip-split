@@ -11,7 +11,7 @@ def nav_quick() -> list[dict]:
 
 
 def settle_quick(form_url: str | None, merged: bool = False, base: str = "TWD") -> list[dict]:
-    """結算回覆下方的 quick reply：📝 填表記帳（LIFF 有開才有）／另一種結算／📋 今天明細。
+    """結算回覆下方的 quick reply：📝 填表記帳（LIFF 有開才有）／另一種結算／📋 今天明細／👫 一起結算（joint-settlement §5.4）。
     目前是合併 → 給「原幣結算」；目前是原幣分開 → 給「結算 B」（B＝群組的結算幣別，原幣分開時是台幣）。"""
     form = [{"type": "uri", "label": "📝 填表記帳", "uri": form_url}] if form_url else []
     if merged:
@@ -20,7 +20,8 @@ def settle_quick(form_url: str | None, merged: bool = False, base: str = "TWD") 
         other = _menu_pb("settle_twd")              # 舊 postback（同「結算 台幣」）
     else:
         other = (f"💱 結算 {base}", f"cmd=settle&cur={base}", f"（查看結算 {base}）")
-    return [*form, postback_action(*other), postback_action(*_menu_pb("today", "📋 今天明細"))]
+    return [*form, postback_action(*other), postback_action(*_menu_pb("today", "📋 今天明細")),
+            postback_action("👫 一起結算", "cmd=joint_open", "（一起結算）")]
 
 
 def choice_quick(token: str, options: list[tuple[str, str]]) -> list[dict]:

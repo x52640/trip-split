@@ -32,7 +32,7 @@ from .aliases import alias_cmd
 from .natural import defers
 from .choice_resolve import resolve_choice, typed_choice
 from .learned import forget_learned, learned_list, reject_learned
-from . import family, member_card, readd
+from . import family, joint_settle, member_card, readd
 
 HELP_WORDS = {"", "說明", "help", "幫助", "用法", "?"}
 SETUP_WORDS = {"設定", "群組設定", "設置", "settings", "setting"}
@@ -66,6 +66,12 @@ def run(db: Database, settings: Settings, ctx: Ctx, llm: bool = True) -> Reply |
     text = normalize(ctx.text)
     if learn.REJECT_RE.match(text) and (out := reject_learned(db, settings, ctx)) is not None:
         return out                                        # 「不是這個」：停用剛剛依學到的說法回的理解
+    # 「一起結算」「分開算」（整句才算；引用收據照片不算，引用別的訊息也收）
+    if (act := joint_settle.typed(text)) and not _quotes_image(db, ctx):
+        # 正在問他「合併還是分開記」：「分開算」是回答（同「分開」），不是拆組
+        if act == joint_settle.LEAVE and (out := typed_choice(db, settings, ctx, "分開")) is not None:
+            return out
+        return write(db, settings, ctx, lambda conn: joint_settle.press(conn, settings, ctx, act, {}))
     if text in LEARNED_WORDS:
         return write(db, settings, ctx, lambda conn: learned_list(conn, settings, ctx))
     if m := re.fullmatch(r"忘記\s*#?\s*(\d{1,9})", text):
@@ -154,6 +160,17 @@ def run(db: Database, settings: Settings, ctx: Ctx, llm: bool = True) -> Reply |
     return free_text(db, settings, ctx, quote_entry=llm)
 
 
+def _quotes_image(db: Database, ctx: Ctx) -> bool:
+    """引用的是收據照片：「分開算」說的是那張收據，不是一起結算。（引用機器人的提問在 worker 就先當回答處理了。）"""
+    if not ctx.quoted_id:
+        return False
+    with db.read() as conn:
+        return conn.execute(                                   # 還在下載的只有事件，沒有 images 列
+            "SELECT 1 FROM images WHERE message_id=? AND group_id=? UNION ALL SELECT 1 FROM event_jobs WHERE group_id=? "
+            "AND event_type='message.image' AND json_extract(payload_json, '$.message.id')=?",
+            (ctx.quoted_id, ctx.group_id, ctx.group_id, ctx.quoted_id)).fetchone() is not None
+
+
 def free_text(db: Database, settings: Settings, ctx: Ctx, quote_entry: bool = False):
     """不是固定指令：記帳規劃／交給 LLM 理解（IntentPlan）。
     quote_entry：@ 引用已記帳的收據 → entries.QuotedEntry（worker 走引用記帳卡改帳；image-custom-split §5.2）。"""
@@ -174,7 +191,10 @@ POSTBACK_COMMANDS = {"settle": "結算", "settle_detail": "結算 明細", "toda
                      "vm_card": "成員", "vm_take": "（我來負責）", "vm_drop": "（不再負責）",
                      "vm_default": "（全部分切換）", "vm_back": "（算回去）", "vm_void": "（這個人建錯了）",
                      "vm_rename": "成員改名", "vm_entries": "明細",
-                     "vm_readd": "（加回上次的家人朋友）", "vm_readd_go": "（加回）", "vm_readd_no": "（這次都不同行）"}
+                     "vm_readd": "（加回上次的家人朋友）", "vm_readd_go": "（加回）", "vm_readd_no": "（這次都不同行）",
+                     "joint_open": "一起結算", "joint_ask": "（邀請一起結算）", "joint_yes": "（同意一起結算）",
+                     "joint_no": "（不要一起結算）", "joint_leave": "分開算", "joint_on": "（家人一起結算）",
+                     "joint_off": "（家人分開算）"}
 # 可能要連網查牌價：用打字指令同一條路（回傳 Ctx 讓 worker 重跑）。結算幣別預設台幣，所以「結算」也算。
 RERUN_POSTBACKS = {"settle", "settle_detail", "settle_twd", "settle_orig", "fx"}
 SEQ_POSTBACKS = {"confirm", "delete", "delete_yes"}     # 這幾個要帶 seq=N
@@ -182,7 +202,8 @@ SEQ_POSTBACKS = {"confirm", "delete", "delete_yes"}     # 這幾個要帶 seq=N
 # tr 由 delivery.stamp_trip 在送出前統一補上（seq 系列在產卡時就帶了）。
 # 不帶的：choice（答案 token 存在 pending_choices，結束這趟會清掉 → 舊按鈕自然失效）、welcome／join（加入群組
 # 跟哪一趟無關）、forget（學到的說法跨旅程保留）、其他都是唯讀查詢（結算、明細、成員、選單…）。
-TRIP_POSTBACKS = SEQ_POSTBACKS | {"roster_fix", "fx_set", "fx_ok", "vm_alias", *member_card.TRIP_CMDS, readd.GO, readd.NO}
+TRIP_POSTBACKS = SEQ_POSTBACKS | {"roster_fix", "fx_set", "fx_ok", "vm_alias", *member_card.TRIP_CMDS, readd.GO, readd.NO,
+                                   *joint_settle.TRIP_CMDS}
 DETAIL_ARGS = {"all": "", "today": "今天", "yesterday": "昨天"}
 
 
@@ -228,6 +249,12 @@ def run_postback(db: Database, settings: Settings, ctx: Ctx, cmd: str, seq: int 
                 return Reply([group_conf.STALE_BUTTON], {"postback": cmd, "error": "stale_trip"})
             return _vm_postback(conn, settings, ctx, cmd, params)
         return write(db, settings, ctx, vm)
+    if cmd in joint_settle.CMDS:                 # 一起結算（joint-settlement §5.4）：照現況與權限重驗，會改資料的比對旅程記號
+        def together(conn) -> Reply:
+            if cmd in joint_settle.TRIP_CMDS and not group_conf.trip_matches(conn, ctx.group_id, params.get("tr")):
+                return Reply([group_conf.STALE_BUTTON], {"postback": cmd, "error": "stale_trip"})
+            return joint_settle.press(conn, settings, ctx, cmd, params)
+        return write(db, settings, ctx, together)
     if cmd in RERUN_POSTBACKS:
         with db.read() as conn:
             ok = _sender_ok(conn, settings, ctx)

@@ -419,11 +419,13 @@ def default_ids(conn: sqlite3.Connection, group_id: str) -> set[int]:
     return {r["member_id"] for r in default_roster(conn, group_id)}
 
 
-def mark_members_left(conn: sqlite3.Connection, group_id: str, user_ids: list[str]) -> int:
+def mark_members_left(conn: sqlite3.Connection, group_id: str, user_ids: list[str],
+                      event_id: str | None = None) -> int:
     """成員離開群組（memberLeft）：標 active=0；有變動就撤銷名單確認（SPEC §6.2、§7.1）、ledger_version+1。
     呼叫端持有交易。worker（啟用中）與 webhook（停用期間；擁有者後台規格 §5.4）共用。回傳變動人數。
     只認真人（kind='line'；virtual-members §5.2 鐵則 5）。離開的人負責的代加入者，同一個交易裡解除負責關係
-    （鐵則 4；他回來不會自己恢復）。"""
+    （鐵則 4；他回來不會自己恢復）。一起結算的組不解散（joint-settlement §5.1）；他帶的家人原本跟他一起結算的，
+    改成各自算，寫 audit（event_id＝離開的那個事件）。"""
     from . import virtual
     left: list[int] = []
     for uid in user_ids:
@@ -434,7 +436,11 @@ def mark_members_left(conn: sqlite3.Connection, group_id: str, user_ids: list[st
         conn.execute("UPDATE members SET active=0 WHERE member_id=?", (row["member_id"],))
         left.append(row["member_id"])
     changed = len(left)
-    virtual.release_cared(conn, group_id, left)
+    for r in virtual.release_cared(conn, group_id, left):
+        if r["settle_joint"] and event_id is not None:
+            audit(conn, group_id, event_id, "member", "", None,
+                  {"member_id": r["member_id"], "caretaker_id": r["caretaker_id"], "settle_joint": 1},
+                  {"member_id": r["member_id"], "caretaker_id": None, "settle_joint": 0})
     if changed:
         conn.execute("UPDATE groups SET roster_ready=0, ledger_version=ledger_version+1 WHERE group_id=?",
                      (group_id,))

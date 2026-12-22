@@ -548,42 +548,57 @@ def settle_part(data) -> str:
     return plain(text.split("<h2 id=settle>結算</h2>", 1)[1].split("<h2 id=daily>", 1)[0])
 
 
-# 夠 ledger.js 畫出總覽與推演表的最小 DOM：節點只記文字，樣式、事件都不管
+# 夠 ledger.js 畫出總覽與推演表的最小 DOM：節點記標籤、屬性、文字，樣式、事件都不管；markup＝拼回 HTML（文字先逸出）
 FAKE_DOM = """
 const [file, snap] = [process.argv[1], JSON.parse(process.argv[2])];
 class Node {
-  constructor() { this.nodeType = 1; this.kids = []; this.dataset = { dev: "1" }; this.value = ""; }
+  constructor(tag) { this.nodeType = 1; this.tag = tag; this.className = ""; this.attrs = ""; this.kids = []; this.dataset = { dev: "1" }; this.value = ""; }
   append(...k) { this.kids.push(...k); }
   replaceChildren(...k) { this.kids = k; }
-  setAttribute() {} addEventListener() {}
+  setAttribute(k, v) { this.attrs += " " + k + '="' + v + '"'; } addEventListener() {}
   set textContent(t) { this.kids = [t]; }
   get textContent() { return this.kids.map((k) => (k.nodeType ? k.textContent : String(k))).join(""); }
+  get markup() {
+    const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const cls = this.className ? ' class="' + this.className + '"' : "";
+    return "<" + this.tag + cls + this.attrs + ">" + this.kids.map((k) => (k.nodeType ? k.markup : esc(k))).join("") + "</" + this.tag + ">";
+  }
 }
 const ids = {};
-global.document = { body: new Node(), createElement: () => new Node(), querySelectorAll: () => [],
-  getElementById: (id) => (ids[id] = ids[id] || new Node()) };
+global.document = { body: new Node(), createElement: (tag) => new Node(tag), querySelectorAll: () => [],
+  getElementById: (id) => (ids[id] = ids[id] || new Node("section")) };
 global.window = { scrollTo() {} };
 global.location = { search: "?t=x", href: "http://x/" };
 global.fetch = async () => ({ ok: true, json: async () => snap });
 require(file);
-setTimeout(() => console.log(JSON.stringify([ids.overview.textContent, ids.matrix.textContent])), 20);
+setTimeout(() => console.log(JSON.stringify([ids.overview.textContent, ids.matrix.textContent,
+  ids.overview.markup])), 20);
 """
 
 
-def web_text(snap: dict) -> tuple[str, str]:
-    """同一份快照餵 ledger.js → (總覽, 推演表) 的純文字（去掉所有空白）。"""
+def web_page(snap: dict) -> tuple[str, str, str]:
+    """同一份快照餵 ledger.js → 總覽文字、推演表文字、總覽的 HTML。"""
     out = subprocess.run(["node", "-e", FAKE_DOM, str(LEDGER_JS), json.dumps(snap, ensure_ascii=False)],
                          capture_output=True, text=True, check=True).stdout
-    overview, matrix = (re.sub(r"\s", "", t) for t in json.loads(out))
+    return tuple(json.loads(out))
+
+
+def web_text(snap: dict) -> tuple[str, str]:
+    """(總覽, 推演表) 的純文字（去掉所有空白）。"""
+    overview, matrix = (re.sub(r"\s", "", t) for t in web_page(snap)[:2])
     return overview, matrix
 
 
 needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="沒有 node")
 PICK = "兩種付法，選一種就好不要兩種都轉，會重複付錢"
+FOLD = "想用原本的幣別付？看各幣別分開付跟上面換成台幣的付法選一種就好，兩種都轉會重複付錢"
 
 
 def test_readable_settlement_by_hand(trip2):
-    text = settle_part(trip2[1]())
+    """群組設原幣分開：兩種付法都攤開，A／B 二選一。"""
+    data = trip2[1]()
+    _original_setting(data.snap)
+    text = settle_part(data)
     cards = [
         PICK + "A各幣別分開付TWD600.00＋JPY2,600B全部換成台幣，一次付TWD1,143.14",
         "A各幣別分開付｜TWDRemus還要收600.00付了3,000.00−已收到還款500.00−該負擔1,900.00"
@@ -601,7 +616,22 @@ def test_readable_settlement_by_hand(trip2):
     at = [text.index(c) for c in cards]                     # 每張都在，而且照這個順序
     assert at == sorted(at) and at[0] == 0
     assert text.index(cards[2]) == at[1] + len(cards[1])     # 中間沒有「原幣分開結算（參考）」小標
-    assert "參考" not in text and "驗算" not in text and "淨額" not in text
+    assert "參考" not in text and "驗算" not in text and "淨額" not in text and FOLD not in text
+
+
+def test_folded_settlement_by_hand(trip2):
+    """群組設合併（預設台幣）：只看到換成台幣，各幣別分開付收在後面，沒有二選一的框與 A／B。"""
+    text = settle_part(trip2[1]())
+    assert text.startswith(
+        "全部換成台幣用的匯率：1JPY=0.2089TWD（管理員設定）"
+        "Remus還要收1,143.14付了4,086.28−已收到還款500.00−該負擔2,443.14"
+        "阿明還要付1,143.14付了800.00＋已還款500.00−該負擔2,443.14👉阿明→RemusTWD1,143.14" + FOLD +
+        "各幣別分開付｜TWDRemus還要收600.00付了3,000.00−已收到還款500.00−該負擔1,900.00"
+        "阿明還要付600.00付了800.00＋已還款500.00−該負擔1,900.00👉阿明→RemusTWD600.00"
+        "各幣別分開付｜JPYRemus還要收2,600付了5,200−該負擔2,600阿明還要付2,600付了0−該負擔2,600"
+        "👉阿明→RemusJPY2,600🧮每筆怎麼算（全部換成台幣）")
+    at = [text.index(t) for t in ("原幣分開的推演（參考）", "每筆怎麼算（TWD）", "每筆怎麼算（JPY）")]
+    assert at == sorted(at) and PICK not in text and "一次付" not in text
 
 
 def _one_currency(snap):
@@ -644,20 +674,47 @@ def _all_square(snap):
             p["net"] = 0
 
 
+def _to_usd(snap):
+    """群組結算幣別不是台幣（只換字，金額照舊）。"""
+    snap["settle_currency"] = snap["merged"]["base"] = "USD"
+    snap["merged"]["settlements"][0]["currency"] = "USD"
+    snap["merged"]["rates"].append({"code": "TWD", "num": "1", "den": "1", "rate": "1", "label": "匯率 1 TWD = 1 USD",
+                                    "source": "admin", "note": None})
+
+
+def _joint(snap):
+    """一起結算的兩組：阿明＋小王（小王在這裡沒有帳，名字是惡意字串）、阿傑＋沒帳的人（整組都沒有帳，不列）。"""
+    ids = {m["name"]: m["id"] for m in snap["members"]}
+    snap["units"] = [{"ids": [ids["阿明"], ids["小王"]], "names": ["阿明", EVIL], "name": "阿明＋" + EVIL},
+                     {"ids": [ids["阿傑"], 999], "names": ["阿傑", "奶奶"], "name": "阿傑＋奶奶"}]
+
+
+def _joint_even(snap):
+    """單位合計 0。"""
+    ids = {m["name"]: m["id"] for m in snap["members"]}
+    snap["units"] = [{"ids": [ids["Remus"], ids["阿明"]], "names": ["Remus", "阿明"], "name": "Remus＋阿明"}]
+
+
+def _joint_original(snap):
+    _joint(snap)
+    _original_setting(snap)
+
+
 def _rounded_rate(snap):
     snap["merged"]["rates"][0].update(rate="0.2089", num="4712", den="22556", note="要固定用這個匯率，請管理員打：X")
 
 
 CASES = [lambda snap: None, _one_currency, _missing_rate, _merged_even, _reverse_pair, _other_payee,
-         _original_setting, _received_more, _all_square, _rounded_rate]
+         _original_setting, _received_more, _all_square, _rounded_rate, _to_usd, _joint, _joint_even,
+         _joint_original]
 
 
 @pytest.mark.parametrize("change, titles, box", [
-    (CASES[0], ["A各幣別分開付｜TWD", "A各幣別分開付｜JPY", "B全部換成台幣，一次付用的匯率"], True),
+    (CASES[0], ["全部換成台幣用的匯率", FOLD, "各幣別分開付｜TWD", "各幣別分開付｜JPY"], False),
     (_original_setting, ["A各幣別分開付｜TWD", "A各幣別分開付｜JPY", "B全部換成台幣，一次付用的匯率"], True),
     (_one_currency, ["結算｜TWD"], False),
     (_missing_rate, ["結算成TWD需要匯率（缺JPY）", "結算｜TWD", "結算｜JPY"], False),
-    (_merged_even, ["全部換成台幣用的匯率", "換算成TWD後不用轉帳", "原幣分開結算（參考）", "結算｜TWD", "結算｜JPY",
+    (_merged_even, ["全部換成台幣用的匯率", "換算成TWD後不用轉帳", FOLD, "各幣別分開付｜TWD", "各幣別分開付｜JPY",
                     "每筆怎麼算（全部換成台幣）", "原幣分開的推演（參考）", "每筆怎麼算（TWD）"], False),
 ])
 def test_two_ways_only_when_both_need_transfers(trip2, change, titles, box):
@@ -667,17 +724,97 @@ def test_two_ways_only_when_both_need_transfers(trip2, change, titles, box):
     at = [text.index(t) for t in titles]
     assert at == sorted(at)
     assert text.startswith(PICK) is box and (PICK in text) is box
-    assert ("一次付" in text) is box and ("各幣別分開付" in text) is box
+    assert ("一次付" in text) is box and (FOLD in text) is (change in (CASES[0], _merged_even))
     assert (report.XLSX_PICK in [r[0] for r in report.xlsx_rows(data)[1] if r]) is box
 
 
 @pytest.mark.parametrize("change", [_reverse_pair, _other_payee])
 def test_pick_box_amounts_only_same_direction(trip2, change):
     data = trip2[1]()
+    assert report.two_ways(data.snap) is None                       # 群組設合併：原幣收起來，不用二選一
+    _original_setting(data.snap)
     assert report.two_ways(data.snap) == {"a": ["TWD 600.00", "JPY 2,600"], "b": "TWD 1,143.14"}
     change(data.snap)
     assert report.two_ways(data.snap) == {"a": [], "b": ""}
     assert settle_part(data).startswith(PICK + "A各幣別分開付B全部換成台幣，一次付A各幣別分開付｜TWD")
+
+
+@pytest.mark.parametrize("change, folds", [
+    (CASES[0], True), (_merged_even, True), (_to_usd, True), (_original_setting, False), (_missing_rate, False),
+    (_one_currency, False)])
+@needs_node
+def test_original_currencies_fold(trip2, change, folds):
+    """有合併結算：各幣別的卡整段在 <details> 裡、預設收著，點開先看到提醒，〔登記還款〕留在外面；
+    群組設原幣分開、缺匯率、只有一種幣別不收。報告沒有登記按鈕，也沒有 script。"""
+    data = trip2[1]()
+    change(data.snap)
+    page = report.render_html(data).decode()
+    web = web_page({**data.snap, "repay_url": "https://x/repay"})[2]
+    ours = page.split("<h2 id=settle>結算</h2>", 1)[1].split("🧮", 1)[0].replace("<details class=fold>", '<details class="fold">')
+    for text in (web, ours):
+        assert text.count('<details class="fold">') == int(folds) and text.count("</details>") == int(folds)
+        if folds:
+            before, rest = text.split('<details class="fold">')
+            inside, after = rest.split("</details>")
+            note = re.sub(r"\s", "", report.fold_note(data.snap))
+            assert plain(inside).startswith("想用原本的幣別付？看各幣別分開付" + note + "各幣別分開付｜TWD")
+            assert "各幣別分開付｜JPY" in inside and "｜" not in plain(before + after) and "全部換成" in before
+            assert inside.startswith("<summary><span>想用原本的幣別付？看各幣別分開付</span></summary>")
+            assert "repay" not in inside
+    assert ('class="repay" href="https://x/repay"' in web) is (change is not _merged_even)      # 不用轉帳就沒有按鈕
+    assert "登記還款" not in page and "repay" not in page and "<script" not in page.lower()
+
+
+@needs_node
+def test_fold_note_currency(trip2):
+    snap = trip2[1]().snap
+    assert report.fold_note(snap) == "跟上面換成台幣的付法選一種就好，兩種都轉會重複付錢"
+    _to_usd(snap)
+    assert report.fold_note(snap) == "跟上面換成 USD 的付法選一種就好，兩種都轉會重複付錢"
+    assert report.fold_note(snap) in web_page(snap)[0]                # 空格也一樣（別的比對會去掉空白）
+
+
+def test_print_says_folded_part_is_missing():
+    """收著的那段印不出來：列印時標題下面要寫出來，點開後再印就不寫。"""
+    print_css = report.CSS.split("@media print", 1)[1]
+    rule = re.search(r"details\.fold:not\(\[open\]\)>summary::after\{content:\"([^\"]*)\"", print_css)
+    assert rule and "先點開這一段再列印" in rule[1]
+
+
+@needs_node
+def test_joint_lines(trip2):
+    """每張卡都有「一起結算」；沒有帳的單位不列；合計 0 寫不用收付；惡意暱稱不變成 HTML。"""
+    data = trip2[1]()
+    assert report.unit_lines(data.snap, data.snap["settlements"][0]) == [] and "一起結算" not in settle_part(data)
+    _joint(data.snap)
+    evil = re.sub(r"\s", "", EVIL)
+    page = report.render_html(data).decode()
+    web = web_page(data.snap)[2]
+    for text in (settle_part(data), plain(web)):
+        at = [text.index(f"一起結算阿明−{v}、{evil}不用收付→合計−{v}👉阿明＋{evil}→Remus") for v in
+              ("1,143.14", "600.00", "2,600")]
+        assert at == sorted(at) and text.count("一起結算") == 3 and "奶奶" not in text
+    assert "<script" not in page.lower() and "&lt;script&gt;alert(1)&lt;/script&gt;&amp;&quot;&#x27; 不用收付" in page
+    assert "<script" not in web and "innerHTML =" not in LEDGER_JS.read_text(encoding="utf-8")
+    _joint_even(data.snap)
+    d = data.snap["merged"]["settlements"][0]
+    assert report.unit_lines(data.snap, d) == ["Remus +1,143.14、阿明 −1,143.14 → 合計 不用收付"]
+
+
+def test_xlsx_joint_and_other_way(trip2):
+    data = trip2[1]()
+    _joint(data.snap)
+    rows = [r[0] for r in report.xlsx_rows(data)[1] if r]
+    other = "另一種付法：各幣別分開付（跟上面換成台幣的付法選一種就好，兩種都轉會重複付錢）"
+    at = [rows.index(t) for t in ("全部換成台幣", f"一起結算：阿明 −1,143.14、{EVIL} 不用收付 → 合計 −1,143.14", other,
+                                  "各幣別分開付｜TWD", "各幣別分開付｜JPY")]
+    assert at == sorted(at) and rows.count(other) == 1 and report.XLSX_PICK not in rows
+    assert sum(r.startswith("一起結算") for r in rows) == 3
+    assert all(rows[i + 1] == "轉帳：付款的人" for i, r in enumerate(rows) if r.startswith("一起結算"))
+    ET.fromstring(zipfile.ZipFile(io.BytesIO(report.render_xlsx(data))).read("xl/worksheets/sheet2.xml"))
+    for change in (_original_setting, _missing_rate):
+        change(data.snap)
+        assert not any(str(r[0]).startswith("另一種付法") for r in report.xlsx_rows(data)[1] if r)
 
 
 def test_matrix_first_column_sticks():
@@ -691,7 +828,7 @@ def test_zero_net_text(trip2):
     data = trip2[1]()
     _all_square(data.snap)
     text = settle_part(data)
-    assert text.count("Remus已結清付了") == 3 and text.count("還要收／付00") == 3 and "還要收0" not in text
+    assert text.count("Remus不用收付付了") == 3 and text.count("還要收／付00") == 3 and "還要收0" not in text
 
 
 def test_paid_parts_add_up(booked, client, settings):
@@ -778,14 +915,14 @@ def test_xlsx_can_be_checked_by_hand(trip2):
     assert [styles[head[c] + "5"] for c in ("金額", "Remus 份額", "換算 TWD", "Remus TWD")] == \
         [str(s) for s in (report.S_INT, report.S_INT, report.S_DEC, report.S_DEC)]                # 拉麵：原幣 JPY、換算 TWD
     rows = [list(r.values()) for r in settle]
-    at = rows.index(["B 全部換成台幣，一次付"])
+    at = rows.index(["全部換成台幣"])
     assert rows[at + 1:at + 7] == [
         ["用的匯率：1 JPY = 0.2089 TWD（管理員設定）"],
         ["成員", "幣別", "付的帳", "還出去", "收到還款", "該負擔", "還要收(+)／付(−)"],
         ["Remus", "TWD", "4086.28", "0.00", "500.00", "2443.14", "1143.14"],
         ["阿明", "TWD", "800.00", "500.00", "0.00", "2443.14", "-1143.14"],
         ["轉帳：付款的人", "幣別", "金額", "收款的人"], ["阿明", "TWD", "1143.14", "Remus"]]
-    assert [report.XLSX_PICK] in rows[:rows.index(["A 各幣別分開付｜TWD"])] and rows.index(["A 各幣別分開付｜JPY"]) < at
+    assert at < rows.index(["各幣別分開付｜TWD"]) < rows.index(["各幣別分開付｜JPY"])
     net = [row[-1] for row in sheet_cells(z, 2)[at + 3:at + 5]]
     assert [s for _, s, _ in net] == [str(report.S_DEC_SIGNED)] * 2                                # 正數也寫 +
     # 標題列篩選：autoFilter 緊接在 sheetData 後面，涵蓋整張明細；只有明細有

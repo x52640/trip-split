@@ -644,7 +644,7 @@ def test_personal_view_offset_wording(ready, settings, monkeypatch):
         reply = commands.query_view(conn, gs(ready, settings), Ctx(GROUP, "x", "Uuser1", "我要付多少", event_at=NOW),
                                     "personal", "all")
     text = reply.texts[0] + json.dumps(reply.messages or [], ensure_ascii=False)
-    assert "換算成 TWD 後不用轉帳" in text and "已結清" not in text
+    assert "換算成 TWD 後不用轉帳" in text and "已結清" not in text and "不用收付" not in text
 
 
 def test_suggested_rate_commands_are_accepted(ready):

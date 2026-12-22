@@ -51,7 +51,7 @@ def test_delete_confirm_and_nav_quick_replies(ready, fake_line):
     ready.send("說明")
     assert [a["data"] for a in quick(fake_line)] == nav + ["cmd=menu"]      # 說明另外多一顆「⚡ 選單」
     ready.send("結算")                                                    # 結算不再放「結算」：改 settle_quick
-    assert [a.get("data") for a in quick(fake_line)] == ["cmd=settle_twd", "cmd=today"]
+    assert [a.get("data") for a in quick(fake_line)] == ["cmd=settle_twd", "cmd=today", "cmd=joint_open"]
     ready.send("結算 明細")
     assert [a["data"] for a in quick(fake_line)] == nav                  # 結算明細維持原本那排
     ready.send("明細")

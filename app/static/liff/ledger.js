@@ -72,8 +72,9 @@ function rowNotes(row, exp, cur, merged, name) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { fmt, filterExpenses, filterOptions, matrixCell, rowNotes, rateLine, rateNote, rateTimes, twoWays,
-    settleTitle, matrixTitle, paidParts, personFormula, netText, netCell, sectionsInOrder, transferEmpty, noFxText };
+  module.exports = { fmt, filterExpenses, filterOptions, matrixCell, rowNotes, rateLine, rateNote, rateTimes, twoWays, party,
+    unitLines, folded, foldNote, settleTitle, matrixTitle, paidParts, personFormula, netText, netCell, sectionsInOrder, transferEmpty, noFxText,
+    repayCard };
 }
 
 /* 合併結算用的匯率（同 report.py rate_line）：來源是管理員設定／換匯收據平均／bot 最近查到的兆豐牌價＋查詢時間。 */
@@ -99,14 +100,48 @@ function rateTimes(rate) {
   return (left === right ? "× " : "× 約 ") + rate.rate;
 }
 
-/* 原幣分開、合併兩邊都要轉帳 → {a: [金額…], b: 金額}，否則 null（同 report.py two_ways）。
+/* 轉帳兩端要寫的名字：一起結算的人寫單位名稱「阿明＋小美」（snap.units），其他人寫自己的名字（同 report.py party）。 */
+function party(snap, id, name) {
+  const unit = (snap.units || []).find((u) => u.ids.includes(id));
+  return unit ? unit.name : name(id);
+}
+
+/* 「一起結算」那段，每個單位一行「阿明 −1,200、小美 +300 → 合計 −900」（同 report.py unit_lines）。
+ * 在這個幣別都沒有帳的單位不列；0 寫「不用收付」，同聊天室（joint.net_parts）。 */
+function unitLines(snap, d) {
+  const nets = {};
+  d.people.forEach((p) => { nets[p.id] = p.net; });
+  const words = (v) => (v ? (v > 0 ? "+" : "") + fmt(v, d.currency) : "不用收付");
+  return (snap.units || []).filter((u) => u.ids.some((id) => id in nets)).map((u) =>
+    u.ids.map((id, i) => u.names[i] + " " + words(nets[id] || 0)).join("、") +
+    " → 合計 " + words(u.ids.reduce((sum, id) => sum + (nets[id] || 0), 0)));
+}
+
+/* 群組設合併結算、而且算得出來 → 各幣別分開付收起來，平常只看到一種付法（同 report.py folded；JS-03）。
+ * 群組設原幣分開、或缺匯率沒有合併結算時不收。 */
+function folded(snap) {
+  return snap.settle_currency !== "original" && !!snap.merged && snap.merged.settlements.length > 0;
+}
+
+const FOLD_TITLE = "想用原本的幣別付？看各幣別分開付";
+
+/* 點開各幣別分開付，第一眼看到的提醒（同 report.py fold_note）。 */
+function foldNote(snap) {
+  const base = snap.merged.base;
+  return "跟上面換成" + (base === "TWD" ? "台幣" : " " + base + " ") + "的付法選一種就好，兩種都轉會重複付錢";
+}
+
+/* 群組設原幣分開、又有合併可以參考，兩邊都要轉帳 → {a: [金額…], b: 金額}，否則 null（同 report.py two_ways）。
+ * 群組設合併時原幣是收起來的（folded），不用人二選一。
  * 全部轉帳都是同一對人同方向才給金額（方向不同時加在一起會誤導），其他情況金額是空的。 */
 function twoWays(snap) {
+  if (snap.settle_currency !== "original") return null;
   const need = (list) => (list || []).filter((d) => d.transfers.length);
   const orig = need(snap.settlements);
   const merged = need(snap.merged && snap.merged.settlements);
   if (!orig.length || !merged.length) return null;
-  const pairs = new Set(orig.concat(merged).flatMap((d) => d.transfers.map((t) => t.from + ">" + t.to)));
+  const side = (id) => party(snap, id, String);        // 每個幣別的代表可能是單位裡不同的人
+  const pairs = new Set(orig.concat(merged).flatMap((d) => d.transfers.map((t) => side(t.from) + ">" + side(t.to))));
   if (pairs.size > 1) return { a: [], b: "" };
   const [a, b] = [orig, merged].map((ds) => ds.map((d) => money(d.currency, d.transfers[0].amount)));
   return { a, b: b[0] };
@@ -117,10 +152,10 @@ function allIn(cur) {
   return "全部換成" + (cur === "TWD" ? "台幣" : " " + cur);
 }
 
-/* [A／B 標籤, 標題]；只有一種付法時沒有標籤（同 report.py settle_title）。 */
-function settleTitle(d, merged, dual) {
+/* [A／B 標籤, 標題]；沒有二選一時沒有標籤，收起來的原幣（fold）也寫「各幣別分開付」（同 report.py settle_title）。 */
+function settleTitle(d, merged, dual, fold) {
   if (merged) return dual ? ["B", allIn(d.currency) + "，一次付"] : ["", allIn(d.currency)];
-  return dual ? ["A", "各幣別分開付｜" + d.currency] : ["", "結算｜" + d.currency];
+  return [dual ? "A" : "", (dual || fold ? "各幣別分開付｜" : "結算｜") + d.currency];
 }
 
 /* 同 report.py matrix_title。 */
@@ -148,7 +183,7 @@ function personFormula(d, p) {
 
 /* 同 report.py net_text。 */
 function netText(net, cur) {
-  return net ? "還要" + (net > 0 ? "收 " : "付 ") + fmt(Math.abs(net), cur) : "已結清";
+  return net ? "還要" + (net > 0 ? "收 " : "付 ") + fmt(Math.abs(net), cur) : "不用收付";
 }
 
 /* 同 report.py net_cell。 */
@@ -161,17 +196,24 @@ function transferEmpty(d) {
   return d.offset ? "換算成 " + d.currency + " 後不用轉帳" : "已結清 🎉";
 }
 
-/* 結算區塊的順序：結算幣別是幣別碼時合併結算放最前面、原幣分開放後面（加小標）；原幣設定則原幣在前。
- * 兩種付法選一種（twoWays）時固定 A 原幣、B 合併，不加小標。同 report.py sections。
+/* 結算區塊的順序：結算幣別是幣別碼時合併結算放最前面、原幣分開放後面（origTitle 有字就加小標）；
+ * 原幣設定則原幣在前（兩種付法選一種時＝A 原幣、B 合併）。同 report.py sections。
  * 要合併但缺匯率（或換算後金額過大）→ 最前面一個提示，接原幣。沒有 document（node 測試）時提示、小標是字串。 */
 function sectionsInOrder(snap, merged, orig, origTitle) {
   const hint = snap.fx_missing || snap.fx_unsafe ? [noFxHint(snap)] : [];
-  if (twoWays(snap)) return orig.concat(merged);
   if (snap.settle_currency !== "original" && merged.length) {
-    return merged.concat(orig.length ? [subTitle(origTitle)] : [], orig);
+    return merged.concat(orig.length && origTitle ? [subTitle(origTitle)] : [], orig);
   }
   if (snap.settle_currency !== "original") return hint.concat(orig);
   return orig.concat(merged);                 // 原幣分開設定：原幣在前，有匯率才加合併台幣
+}
+
+/* 〔轉完錢了？登記還款〕放在哪一張結算上（joint-settlement §5.5）：登記頁照群組設定的付法列轉帳，所以放在那種付法裡
+ * 第一張有轉帳的；沒有網址（沒設定 LIFF）、沒有轉帳 → null。 */
+function repayCard(snap) {
+  if (!snap.repay_url) return null;
+  const own = snap.settle_currency !== "original" && snap.merged ? snap.merged.settlements : snap.settlements;
+  return own.find((d) => d.transfers.length) || null;
 }
 
 function noFxText(snap) {
@@ -255,8 +297,13 @@ if (typeof document !== "undefined") (function () {
 
   function transfers(d) {
     if (!d.transfers.length) return [el("div", { cls: "transfer pos", text: transferEmpty(d) })];
-    return d.transfers.map((t) => el("div", { cls: "transfer" }, "👉 " + name(t.from) + " → " + name(t.to) + " ",
+    return d.transfers.map((t) => el("div", { cls: "transfer" }, "👉 " + party(snap, t.from, name) + " → " + party(snap, t.to, name) + " ",
       el("b", { text: money(d.currency, t.amount) })));
+  }
+
+  function together(d) {
+    const lines = unitLines(snap, d);
+    return lines.length ? el("div", { cls: "joint" }, el("b", { text: "一起結算" }), lines.map((t) => el("div", { cls: "f", text: t }))) : null;
   }
 
   function renderOverview() {
@@ -272,13 +319,16 @@ if (typeof document !== "undefined") (function () {
         snap.pending.amounts.map(([c, v]) => money(c, v)).join("、") + "）沒算進總支出與結算。要確認請在群組 @我 確認 #編號" }));
     }
     kids.push(...pickBox());
-    const dual = !!twoWays(snap);
-    const card = (d, merged) => el("div", { cls: "card" }, titled(settleTitle(d, merged, dual)),
+    const repay = repayCard(snap);
+    const [dual, fold] = [!!twoWays(snap), folded(snap)];
+    const card = (d, merged) => el("div", { cls: "card" }, titled(settleTitle(d, merged, dual, fold)),
       merged ? el("div", { cls: "sub rate", text: [rateLine(snap.merged), rateNote(snap.merged)].filter(Boolean).join("\n") }) : null,
-      people(d), transfers(d));
+      people(d), together(d), transfers(d), d === repay ? el("a", { cls: "repay", href: snap.repay_url, text: "轉完錢了？登記還款 ›" }) : null);
     const orig = snap.settlements.map((d) => card(d, false));
     const merged = snap.merged ? snap.merged.settlements.map((d) => card(d, true)) : [];
-    sectionsInOrder(snap, merged, orig, "💰 原幣分開結算（參考）").forEach((k) => kids.push(k));
+    const shown = fold && orig.length ? [el("details", { cls: "fold" }, el("summary", {}, el("span", { text: FOLD_TITLE })),
+      el("div", { cls: "banner", text: foldNote(snap) }), orig)] : orig;
+    sectionsInOrder(snap, merged, shown, "").forEach((k) => kids.push(k));
     if (snap.settlements.length) kids.push(el("div", { cls: "note", text: "結算只是報表，不代表已付款；還款請在群組 @我 還款 我 給 阿明 700。" }));
     box.replaceChildren(...kids);
   }

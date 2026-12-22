@@ -652,7 +652,7 @@ VACUUM_AT = 21          # 從這版以前升上來（含全新 DB）時，COMMIT
 # - in_default：算不算進「全部分」。
 # - caretaker_id：負責人（只有 kind='virtual' 才有值；程式保證指向同群組有效的真人，外鍵只保證編號存在）。
 #   ADD COLUMN 帶 REFERENCES 時 SQLite 要求預設值是 NULL，所以這欄不給 DEFAULT。
-# - settle_joint：跟負責人一起結算（第二期才會是 1）。
+# - settle_joint：跟負責人一起結算（v23 起才會是 1）。
 # - claim_info：本人接手當下的快照（JSON；第二期才寫）。NULL＝沒被接手過。
 SCHEMA_V22 = """
 ALTER TABLE members ADD COLUMN kind TEXT NOT NULL DEFAULT 'line' CHECK (kind IN ('line','virtual','void'));
@@ -662,10 +662,18 @@ ALTER TABLE members ADD COLUMN settle_joint INTEGER NOT NULL DEFAULT 0 CHECK (se
 ALTER TABLE members ADD COLUMN claim_info TEXT
 """
 
+# v23（2026-12-22「一起結算」，joint-settlement 規格 §5.1）：members 加兩欄（ADD COLUMN；既有列＝沒有組）。
+# - settle_group：真人的組號＝組內真人最小的 member_id；沒有組＝NULL。代加入的人不填，由負責人推出來（settle_joint）。
+# - settle_rev：有人離開組、或被邀的人按〔不要〕時 +1；邀請按鈕帶著它判斷過期。
+SCHEMA_V23 = """
+ALTER TABLE members ADD COLUMN settle_group INTEGER;
+ALTER TABLE members ADD COLUMN settle_rev INTEGER NOT NULL DEFAULT 0
+"""
+
 # 第 N 個元素把 user_version 從 N 升到 N+1；只能往後加，不改舊的。字串＝SQL（以 ; 分句），函式＝收 conn 的轉換。
 MIGRATIONS: list = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8, SCHEMA_V9,
                     SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13, schema_v14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17,
-                    SCHEMA_V18, schema_v19, SCHEMA_V20, SCHEMA_V21, SCHEMA_V22]
+                    SCHEMA_V18, schema_v19, SCHEMA_V20, SCHEMA_V21, SCHEMA_V22, SCHEMA_V23]
 
 
 class MigrationError(RuntimeError):

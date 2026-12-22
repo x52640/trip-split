@@ -8,7 +8,7 @@ from __future__ import annotations
 from . import demo, flex  # noqa: F401
 from .currency import format_money
 from .ledger import split_equal
-from .settle import Exp, derive
+from .settle import Exp, Unit, derive
 
 NAMES = {1: "Remus", 2: "阿明", 3: "小王", 4: "帥哥馬克"}
 DESC = {1: "晚餐", 2: "計程車", 3: "宵夜", 4: "水果", 5: "還款"}
@@ -243,7 +243,7 @@ def wide_matrix():
     exps = [exp(i, 9999999 - i, 1 + i % 4, [1, 2, 3, 4]) for i in range(1, 12)]
     exps += [exp(12, 493824, 1, [2, 3, 4]), exp(13, 123456, 2, [1, 3])]
     exps.append(Exp(14, "MYR", 9999999, 3, ((1, 9999999),), False, "repayment"))
-    derivs, pending = derive(exps)
+    derivs, pending = derive(exps, units={})
     return flex.detail_message(derivs, pending, names, desc)
 
 
@@ -288,6 +288,7 @@ LIFF_URL = "https://liff.line.me/2001234567-AbCdEfGh?t=" + "Q2dyb3VwLWlkfDE3OTk5
 
 JOIN_URL = "https://liff.line.me/2001234567-AbCdEfGh/join?t=" + "Q2dyb3VwLWlkfDE3OTk5OTk5OTl8" * 4   # 加入網頁
 LEDGER_URL = "https://liff.line.me/2001234567-Ledger01?t=" + "Q2dyb3VwLWlkfDE3OTk5OTk5OTl8" * 4
+REPAY_URL = LIFF_URL.replace("?t=", "/repay?t=")   # 〔轉完錢了？登記還款〕（joint-settlement §5.5）
 REPORT_URL = LEDGER_URL + "&a=report"          # 〔⬇️ 下載報告〕（settlement-report §5.6）
 # 結算卡〔固定 X 匯率〕最多 3 顆（FX-02）：最長的數字（IDR 這類小數多的）＋經美金換算的長分數
 FX_FIX_SAMPLE = [flex.fx_fix_button(c, "TWD", t, f"cmd=fx_set&c={c}&b=TWD&n={'9' * 30}&d={'7' * 30}")
@@ -301,8 +302,9 @@ def ledger_preview(kind: str, url: str = LEDGER_URL):
     if kind == "open":
         return flex.ledger_open_message(url)
     if kind == "settle":
-        derivs, pending = derive([exp(1, 400000, 1, [1, 2, 3, 4]), exp(2, 120000, 2, [2, 3])])
-        return flex.settle_message(derivs, pending, NAMES, ledger_url=url, report_url=url + "&a=report")
+        derivs, pending = derive([exp(1, 400000, 1, [1, 2, 3, 4]), exp(2, 120000, 2, [2, 3])], units={})
+        return flex.settle_message(derivs, pending, NAMES, ledger_url=url, report_url=url + "&a=report",
+                                   repay_url=REPAY_URL)
     return flex.help_message("MYR", 10, form_url=LIFF_URL, ledger_url=url)
 
 
@@ -331,7 +333,7 @@ def crowd_detail(names: dict, n: int = 12, big: bool = False, ledger_url: str | 
     exps.append(Exp(n + 1, "MYR", 99999 if not big else 9999999, 3, ((7, 99999 if not big else 9999999),),
                     False, "repayment"))
     desc = {i: ("超級豪華海鮮大餐含龍蝦帝王蟹" if big else DESC.get(i % 5 or 1, "晚餐")) for i in range(1, n + 2)}
-    derivs, pending = derive(exps)
+    derivs, pending = derive(exps, units={})
     return flex.detail_message(derivs, pending, names, desc, ledger_url=ledger_url, group_size=k,
                                report_url=ledger_url and ledger_url + "&a=report")
 
@@ -350,7 +352,7 @@ def crowd_cases(names: dict, tag: str) -> dict:
     k = len(names)
     everyone = list(range(1, k + 1))
     big = [exp(1, 99999999, 1, everyone), exp(2, 12345677, 2, everyone[:-1]), exp(3, 88888888, 3, [2, 5])]
-    derivs, pending = derive(big)
+    derivs, pending = derive(big, units={})
     total = 99999999 // k * k
     shares = [(names[m], v) for m, v in split_equal(total, everyone, 1)]
     entry = {"seq_no": 9999, "description": "超級豪華海鮮大餐含龍蝦帝王蟹與香檳塔", "merchant": None,
@@ -372,9 +374,10 @@ def crowd_cases(names: dict, tag: str) -> dict:
                 bool(r["needs_review"]), r["kind"]) for r in rows]
     out = {
         f"settle_{tag}": flex.settle_message(derivs, pending, names, ledger_url=LEDGER_URL, group_size=k,
-                                             report_url=REPORT_URL),
+                                             report_url=REPORT_URL, repay_url=REPAY_URL),
         f"settle_{tag}_fx": flex.settle_message(derivs, pending, names, ledger_url=LEDGER_URL, group_size=k,
-                                                report_url=REPORT_URL, fx_buttons=FX_FIX_SAMPLE),
+                                                report_url=REPORT_URL, fx_buttons=FX_FIX_SAMPLE,
+                                                repay_url=REPAY_URL),
         f"settle_detail_{tag}_fx": flex.detail_message(derivs, pending, names, {}, ledger_url=LEDGER_URL,
                                                        group_size=k, report_url=REPORT_URL, fx_buttons=FX_FIX_SAMPLE),
         f"settle_detail_{tag}": crowd_detail(names, ledger_url=LEDGER_URL),
@@ -418,9 +421,47 @@ def twelve_cases() -> dict:
     return crowd_cases(TWELVE, "12")
 
 
+def joint_cases() -> dict:
+    """一起結算（joint-settlement §5.3、§5.4）：12 人、單位名稱最長的結算卡與明細（精簡、完整清單、4 人矩陣）、個人收付、
+    登記還款卡、選人卡、邀請卡、生效卡。"""
+    from app import joint, summary
+    from app.commands import joint_settle as js
+    big = [exp(1, 99999999, 1, list(TWELVE)), exp(2, 12345677, 2, list(TWELVE)[:-1]), exp(3, 88888888, 12, [2, 5])]
+    pairs = [Unit((1, 11, 12)), Unit((3, 9), (7, 8, 10))]          # 三個長名字；超過 3 人「等 5 人」
+    units = {m: u for u in pairs for m in u.ids}
+    derivs, pending = derive(big, units=units)
+    who, names4 = joint.with_units(TWELVE, units, TWELVE), {1: TWELVE[12], 2: TWELVE[11], 3: "小王", 4: "阿傑"}
+    two = {m: Unit((1, 2)) for m in (1, 2)}
+    d4, p4 = derive([exp(1, 99999999, 3, [1, 2, 3, 4]), exp(2, 12345678, 4, [1, 2])], units=two)
+    who4 = joint.with_units(names4, two, names4)
+    scope = summary.Scope(None, None, "全部")
+    repaid = {"seq_no": 9999, "description": "還款", "merchant": None, "currency": "MYR", "amount_minor": 99999999,
+              "payer": TWELVE[12], "shares": [("帥哥馬克", 99999999)], "needs_review": False, "notes": [],
+              "repayment": True, "status": ("💸 已登記還款", flex.BLUE), "left": "還有 11 筆沒還",
+              "between": (who[1], "帥哥馬克")}
+    everyone = list(TWELVE.values())
+    return {
+        "settle_joint": flex.settle_message(derivs, pending, TWELVE, who=who, ledger_url=LEDGER_URL, group_size=12,
+                                            report_url=REPORT_URL, repay_url=REPAY_URL),
+        "settle_joint_full": flex.settle_message(derivs, pending, TWELVE, who=who, repay_url=REPAY_URL),
+        "settle_joint_detail": flex.detail_message(derivs, pending, TWELVE, {}, who=who, ledger_url=LEDGER_URL,
+                                                   group_size=12),
+        "settle_joint_detail_full": flex.detail_message(derivs, pending, TWELVE, {}, who=who),
+        "settle_joint_matrix": flex.detail_message(d4, p4, names4, {}, who=who4),
+        "personal_joint": summary.personal_message(
+            summary.personal([], big, 1, True, scope, None, units=units), TWELVE),
+        "entry_repay_joint": flex.entry_message([repaid], "還款"),
+        "joint_open": js.view_card(*js.open_view(list(TWELVE.items())[2:11], [TWELVE[1], TWELVE[2], TWELVE[12]],
+                                                 [js.off_button(TWELVE[12], 12)], True)),
+        "joint_ask": js.view_card(*js.ask_view(TWELVE[12], TWELVE[11], everyone, "&a=12&b=11&ra=999&rb=999"),
+                                  primary=1, per_row=2),
+        "joint_joined": js.view_card(*js.joined_view(everyone), "green", per_row=2),
+    }
+
+
 def table_derivs():
     signed8 = [exp(i, 99999900 + i, i, [i + 4]) for i in range(1, 5)]          # 淨額 ±999,999.0x
-    return derive(signed8)[0]
+    return derive(signed8, units={})[0]
 
 
 def table_cases() -> dict:
@@ -428,9 +469,9 @@ def table_cases() -> dict:
     ②8 人長名字＋帶正負號的 6 位數淨額（可以縮字，不可以被切掉）。"""
     six = {1: "帥哥馬克大大", 2: "阿明阿明阿明", 3: "小王小王小王", 4: "林志玲志玲玲"}
     typical = [exp(1, 4938000, 1, [1, 2, 3, 4]), exp(2, 1234500, 2, [3])]          # 淨額 +37,035.00／−12,345.00…
-    d1, p1 = derive(typical)
+    d1, p1 = derive(typical, units={})
     signed8 = [exp(i, 99999900 + i, i, [i + 4]) for i in range(1, 5)]          # 淨額 ±999,999.0x
-    d2, p2 = derive(signed8)
+    d2, p2 = derive(signed8, units={})
     return {
         "settle_typical_5digit": flex.settle_message(d1, p1, six),
         "settle_8_signed_6digit": flex.settle_message(d2, p2, EIGHT),
@@ -521,7 +562,7 @@ def check_cases() -> dict:
     exps = [exp(1, 4938000, 1, [1, 2, 3, 4]), exp(2, 1234567, 2, [2, 3]), exp(3, 88800, 3, [1, 2, 3, 4]),
             exp(4, 4560000, 4, [1, 2, 3, 4]), Exp(5, "MYR", 500000, 3, ((1, 500000),), False, "repayment"),
             exp(6, 9876543, 2, [1, 2, 3, 4])]
-    derivs, pending = derive(exps)
+    derivs, pending = derive(exps, units={})
     rows = []
     for i in range(1, 15):
         payer = REAL[1 + i % 4]
@@ -587,7 +628,7 @@ def stress_cases() -> dict:
     fx_stress = fx_sample(99999999, 11800000, "Restoran Money Changer Jalan Ampang Sdn Bhd", 12)
     exps = [exp(1, 99999999, 1, [1, 2, 3, 4]), exp(2, 12345678, 2, [2, 3]), exp(3, 88888888, 3, [1, 2, 3, 4]),
             Exp(4, "MYR", 55555555, 4, ((2, 55555555),), False, "repayment")]
-    derivs, pending = derive(exps)
+    derivs, pending = derive(exps, units={})
     long_desc = {1: "超級豪華海鮮大餐含龍蝦帝王蟹", 2: "雲頂高原來回計程車", 3: "宵夜", 4: "還款"}
     rows = []
     for i in range(1, 13):
@@ -617,7 +658,7 @@ def stress_cases() -> dict:
         "settle": flex.settle_message(derivs, pending, big),
         "settle_detail": flex.detail_message(derivs, pending, big, long_desc),
         "settle_fx": flex.settle_message(derivs, pending, big, ledger_url=LEDGER_URL, report_url=REPORT_URL,
-                                         fx_buttons=FX_FIX_SAMPLE),
+                                         fx_buttons=FX_FIX_SAMPLE, repay_url=REPAY_URL),
         "settle_detail_fx": flex.detail_message(derivs, pending, big, long_desc, ledger_url=LEDGER_URL,
                                                 report_url=REPORT_URL, fx_buttons=FX_FIX_SAMPLE),
         "settle_detail_wide": wide_matrix(),
@@ -685,6 +726,7 @@ def stress_cases() -> dict:
                                          register_hint=True),
         **eight_cases(),
         **twelve_cases(),
+        **joint_cases(),
         **table_cases(),
         "settle_check_fallback": flex.message([flex.summary_bubble(d, EIGHT, None, 3, check=True,
                                                                    extra_note=flex.WEB_NOTE) for d in table_derivs()],

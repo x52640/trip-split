@@ -60,7 +60,9 @@ def void(conn: sqlite3.Connection, member_id: int) -> None:
     """把一列改成作廢（鐵則 2）：成員列不個別刪除，編號才不會被重用、舊帳才查得到名字。
     未登記、停用、名字讓出（nickname_norm＝NULL，不再佔 UNIQUE）、換成 void: 合成 userId、清掉負責人／一起結算／
     接手快照；nickname 與 aliases 的文字留著（舊資料顯示、帶回別名用）。"""
-    row = conn.execute("SELECT group_id FROM members WHERE member_id=?", (member_id,)).fetchone()
+    from . import joint
+    row = conn.execute("SELECT * FROM members WHERE member_id=?", (member_id,)).fetchone()
+    joint.touch_caretakers(conn, row["group_id"], [row])       # 他原本跟著負責人一起結算 → 那組的內容變了
     conn.execute(
         "UPDATE members SET kind=?, registered=0, active=0, nickname_norm=NULL, line_user_id=?, "
         "caretaker_id=NULL, settle_joint=0, claim_info=NULL WHERE member_id=?",
@@ -88,6 +90,7 @@ def release_cared(conn: sqlite3.Connection, group_id: str, caretaker_ids) -> lis
     """負責人不再有效（離開 LINE 群組、被停用）的當下解除負責關係（鐵則 4：沒有「暫停」）：他負責的人
     caretaker_id 清成 NULL、settle_joint 設回 0。回傳被解除的那些列（解除前的樣子，照成員編號排）。
     他回來或被重新啟用不會自己恢復。呼叫端持有交易；結束這趟的清除不在這裡（VM-10）。"""
+    from . import joint
     ids = sorted({int(i) for i in caretaker_ids})
     if not ids:
         return []
@@ -97,6 +100,7 @@ def release_cared(conn: sqlite3.Connection, group_id: str, caretaker_ids) -> lis
     if rows:
         conn.execute(f"UPDATE members SET caretaker_id=NULL, settle_joint=0 WHERE group_id=? AND kind=? "
                      f"AND caretaker_id IN ({marks})", (group_id, VIRTUAL, *ids))
+        joint.touch_caretakers(conn, group_id, rows)
     return rows
 
 

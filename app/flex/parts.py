@@ -198,6 +198,11 @@ def fx_set_button(fx: dict) -> dict:
                      f"（設為結算匯率 1 {fx['c']} = {fx['text']} {fx['b']}）", "primary")
 
 
+def settle_latest_button(style: str = "secondary") -> dict:
+    """〔看最新結算〕：登記還款的回覆、固定匯率成功後附（joint-settlement §5.5）。"""
+    return pb_button("看最新結算", "cmd=settle", "（查看結算）", style)
+
+
 FX_FIX_MAX = 3            # 結算卡最多幾顆〔固定匯率〕（FX-02）
 
 

@@ -153,9 +153,9 @@ def end_trip(conn: sqlite3.Connection, settings: Settings, group_id: str, now_is
                  (group_id, *ACTIVE_STATES))
     conn.execute("UPDATE learned_phrases SET example_text='' WHERE group_id=? AND example_text<>''", (group_id,))
     # 代加入的人跟真人一樣設回未加入（名字、別名、in_default 留著，新旅程按〔加回上次的 N 位家人朋友〕帶回）；
-    # 負責人、一起結算、接手快照清掉（virtual-members §5.2 鐵則 4、§5.12）。作廢列不動。
-    conn.execute("UPDATE members SET registered=0, active=0, caretaker_id=NULL, settle_joint=0, claim_info=NULL "
-                 "WHERE group_id=? AND kind<>'void'", (group_id,))
+    # 負責人、一起結算（組也清掉；joint-settlement §5.1）、接手快照清掉（virtual-members §5.2 鐵則 4、§5.12）。作廢列不動。
+    conn.execute("UPDATE members SET registered=0, active=0, caretaker_id=NULL, settle_joint=0, settle_group=NULL, "
+                 "settle_rev=settle_rev+1, claim_info=NULL WHERE group_id=? AND kind<>'void'", (group_id,))
     group_conf.update(conn, group_id, trip_start=None, trip_end=None, trip_started_at=now_iso,
                       retention_until=retention_until, delete_extended=0, delete_notice_at=None,
                       delete_announced_on=None, delete_requested_at=None, delete_last_try_on=None,

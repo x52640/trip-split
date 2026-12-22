@@ -156,6 +156,7 @@ def test_llm_menu_command_runs_directly(ready, fake_line, fake_extractor):
 SETTLE_TWD_QR = {"type": "postback", "label": "💱 結算 台幣", "data": "cmd=settle_twd", "displayText": "（查看結算 台幣）"}
 SETTLE_QR = {"type": "postback", "label": "💰 原幣結算", "data": "cmd=settle_orig", "displayText": "（查看原幣結算）"}
 TODAY_QR = {"type": "postback", "label": "📋 今天明細", "data": "cmd=today", "displayText": "（查看今天明細）"}
+JOINT_QR = {"type": "postback", "label": "👫 一起結算", "data": "cmd=joint_open", "displayText": "（一起結算）"}
 
 
 def test_settle_quick_liff_on(ready, fake_line, settings):
@@ -165,22 +166,22 @@ def test_settle_quick_liff_on(ready, fake_line, settings):
         q = quick(fake_line)
         assert q[0]["type"] == "uri" and q[0]["label"] == "📝 填表記帳"
         assert q[0]["uri"].startswith(f"https://liff.line.me/{LIFF_ID}?t=")
-        assert q[1:] == [SETTLE_TWD_QR, TODAY_QR]
+        assert q[1:] == [SETTLE_TWD_QR, TODAY_QR, JOINT_QR]
         assert all(len(a["label"]) <= 20 for a in q)
 
 
 def test_settle_quick_liff_off(ready, fake_line):
     ready.send("晚餐 120 全部分")
     ready.send("結算")
-    assert quick(fake_line) == [SETTLE_TWD_QR, TODAY_QR]                 # 沒開 LIFF → 沒有填表
+    assert quick(fake_line) == [SETTLE_TWD_QR, TODAY_QR, JOINT_QR]                 # 沒開 LIFF → 沒有填表
     tap(ready, "cmd=settle")
-    assert quick(fake_line) == [SETTLE_TWD_QR, TODAY_QR]
+    assert quick(fake_line) == [SETTLE_TWD_QR, TODAY_QR, JOINT_QR]
 
 
 def test_settle_quick_plain_text_too(ready, fake_line):
     ready.send("晚餐 120 全部分")
     ready.send("結算")
-    assert quick(fake_line) == [SETTLE_TWD_QR, TODAY_QR]                 # 純文字結算一樣掛
+    assert quick(fake_line) == [SETTLE_TWD_QR, TODAY_QR, JOINT_QR]                 # 純文字結算一樣掛
 
 
 def test_settle_twd_quick_swaps_to_settle_liff_on(ready, fake_line):
@@ -189,14 +190,14 @@ def test_settle_twd_quick_swaps_to_settle_liff_on(ready, fake_line):
     for send in (lambda: ready.send("結算 台幣"), lambda: tap(ready, "cmd=settle_twd")):
         send()
         q = quick(fake_line)
-        assert q[0]["type"] == "uri" and q[1:] == [SETTLE_QR, TODAY_QR]   # 合併台幣後改給「原幣結算」
+        assert q[0]["type"] == "uri" and q[1:] == [SETTLE_QR, TODAY_QR, JOINT_QR]   # 合併台幣後改給「原幣結算」
 
 
 def test_settle_twd_quick_liff_off(ready, fake_line):
     ready.send("晚餐 120 全部分")
     ready.send("匯率 8.5", user=ADMIN)
     tap(ready, "cmd=settle_twd")
-    assert quick(fake_line) == [SETTLE_QR, TODAY_QR]
+    assert quick(fake_line) == [SETTLE_QR, TODAY_QR, JOINT_QR]
 
 
 @pytest.mark.parametrize("liff", ["liff_on", "liff_off"])

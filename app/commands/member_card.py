@@ -17,13 +17,14 @@ from __future__ import annotations
 import json
 import re
 
-from .. import currency, entries, group_conf, ledger, settle, virtual
+from .. import currency, entries, group_conf, joint, ledger, settle, virtual
 from .. import format as fmt
 from ..config import Settings
 from ..context import Ctx, Reply
 from ..entries import Roster
 from ..text_parser import PLACEHOLDER, norm_name, normalize
 
+from . import joint_settle
 from .common import _is_admin, _sender_ok
 from .members import (NAMED_ONLY, family_action, _bad_nickname, _name_owner, confirmed_line, confirmed_reply,
                       join_action_pair, join_web_action, over_limit, roster_action, roster_changed, roster_sets,
@@ -115,18 +116,18 @@ def _pending_count(conn, gid: str, mid: int) -> int:
 
 
 def _entries_line(seqs: list, money: list[str], pending: int) -> str:
-    """「3 筆帳，應收 MYR 16.00」；有待確認的另外寫「（N 筆待確認，還沒算進結算）」，全部都待確認時不說「已結清」。"""
+    """「3 筆帳，應收 MYR 16.00」；有待確認的另外寫「（N 筆待確認，還沒算進結算）」，全部都待確認時不說「不用收付」。"""
     if not seqs:
         return "還沒有帳"
     note = f"（{pending} 筆待確認，還沒算進結算）" if pending else ""
     if pending >= len(seqs):
         return f"{len(seqs)} 筆帳{note}"
-    return f"{len(seqs)} 筆帳，{'、'.join(money) or '已結清'}{note}"
+    return f"{len(seqs)} 筆帳，{'、'.join(money) or '不用收付'}{note}"
 
 
 def _balance(conn, gid: str, mid: int) -> list[str]:
-    """正式結算的淨額（原幣分開；跟停用提醒同一個算法）：「應收 MYR 16.00」…；結清 → []。"""
-    derivs, _ = settle.derive(ledger.settle_expenses(conn, gid))
+    """正式結算的個人淨額（原幣分開）：「應收 MYR 16.00」…；0 → []。一起結算也照個人列（卡上另有一行寫跟誰一起算）。"""
+    derivs, _ = settle.derive(ledger.settle_expenses(conn, gid), units=joint.units(conn, gid))
     return [f"{'應收' if net > 0 else '應付'} {currency.format_money(d.currency, abs(net))}"
             for d in derivs if (net := d.balances.get(mid, 0))]
 
@@ -168,11 +169,13 @@ def card(conn, settings: Settings, ctx: Ctx, row) -> Reply:
              f"全部分：{'算' if row['in_default'] else '不算'}{name}"]
     if aliases := entries.aliases_of(row):
         lines.append(f"別名：{'、'.join(aliases)}")
-    actions: list[tuple[str, str]] = []
+    if together := joint_settle.card_line(conn, ctx, row):
+        lines.insert(1, together)
+    actions: list[tuple[str, str]] = joint_settle.card_buttons(conn, settings, ctx, row)     # 一起結算（§5.4）放最前面
     note = None
     if virtual.is_virtual(row):
         if can_manage(conn, settings, ctx, row):
-            actions = [_rename_button(settings, ctx, mid), _toggle_button(conn, row)]
+            actions += [_rename_button(settings, ctx, mid), _toggle_button(conn, row)]
             if virtual.current_caretaker(conn, row) is not None:
                 actions.append(_pb(_fit(f"不再負責{name}", "不再負責"), f"cmd={DROP}&m={mid}"))
             actions.append(_pb("這個人建錯了", f"cmd={VOID}&m={mid}"))
@@ -181,7 +184,7 @@ def card(conn, settings: Settings, ctx: Ctx, row) -> Reply:
             note = (f"只有{ledger.label(c)}或管理員可以改{name}的設定" if c is not None
                     else f"{name}目前沒有人負責，改設定只剩管理員能做")
     elif can_toggle(conn, settings, ctx, row):
-        actions = [_toggle_button(conn, row)]
+        actions += [_toggle_button(conn, row)]
     else:
         note = f"只有{name}本人或管理員可以切換"
     result = {"command": "member_card", "member_id": mid}
@@ -289,6 +292,7 @@ def _virtual_target(conn, ctx: Ctx, mid: int, cmd: str):
 
 
 def _set_caretaker(conn, ctx: Ctx, row, caretaker_id: int | None) -> None:
+    joint.touch_caretakers(conn, ctx.group_id, [row])          # 原本跟著舊負責人一起結算 → 那組的內容變了
     conn.execute("UPDATE members SET caretaker_id=?, settle_joint=0 WHERE member_id=?",
                  (caretaker_id, row["member_id"]))
     ledger.audit(conn, ctx.group_id, ctx.event_id, "member", ctx.user_id or "", None,

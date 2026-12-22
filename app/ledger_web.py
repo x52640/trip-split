@@ -29,7 +29,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import currency, group_conf, ledger
+from . import currency, group_conf, joint, ledger
 from . import settle as st
 from . import summary
 from .config import Settings
@@ -257,14 +257,15 @@ def build(conn, gs: Settings, group_id: str, me_id: int | None, now: datetime | 
 
     exps = ledger.settle_expenses(conn, group_id)
     lead = lead_of(gs)
-    derivs, pending = st.derive(exps, lead=lead)
+    units = joint.units(conn, group_id)               # 一起結算（joint-settlement §5.2）：轉帳照單位算，每人一列照舊
+    derivs, pending = st.derive(exps, lead=lead, units=units)
     # 合併結算（§5.8，取代 twd 欄位）：目標＝群組設定；原幣分開設定時照舊算一份合併台幣當參考（缺匯率就不給）。
     # 沒有要換算的幣別（全部都是結算幣別）→ 合併＝原幣，只給原幣。
     setting = target_code(gs)
     rates, base, missing = settle_rates(conn, gs, group_id, exps, setting or "TWD")
     merged = unsafe_note = None
     if base is not None and rates:
-        m_derivs, _ = st.derive(exps, rates, base, lead)
+        m_derivs, _ = st.derive(exps, rates, base, lead, units)
         if st.unsafe(m_derivs):                          # 不把不安全的整數送進 JS（§5.4）
             unsafe_note = TOO_BIG.format(codes="、".join(rates))
         else:
@@ -354,6 +355,10 @@ def build(conn, gs: Settings, group_id: str, me_id: int | None, now: datetime | 
         "today": now.astimezone(tzinfo).date().isoformat(),
         "me": me_id,
         "members": members,
+        # 一起結算的人（joint-settlement §5.2）：轉帳兩端是代表的編號，畫面要寫 name；names 跟 ids 同順序
+        # （停用又沒有帳的人不在 members 裡，名字從這裡拿）
+        "units": [{"ids": list(u.ids), "names": [name(m) for m in u.ids], "name": joint.unit_name(u.ids, names)}
+                  for u in dict.fromkeys(units.values())],
         "categories": categories,
         "spending": [{"currency": s.currency, "total": s.total, "count": s.count,
                       "by_category": sorted(s.by_cat.items(), key=lambda kv: -kv[1]),

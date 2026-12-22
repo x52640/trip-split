@@ -21,10 +21,10 @@ from .parts import (_KV, BLUE, CHIP_BG, COMPACT_FROM, DARK, FOOTER, GREEN, GREY,
                     MAX_MESSAGE_BYTES, ORANGE, POSTBACKS, RED, _bubble, _button_rows, _chip, _fit, _header,
                     _menu_pb, _net, _num, _row, _sep, _short, _size, _t, _text_lines, _wide, add_note, button,
                     button_row, compact, FX_FIX_MAX, fx_fix_button, fx_set_button, message, pb_button,
-                    postback_action, seq_button, seq_data, uri_button)
+                    postback_action, seq_button, seq_data, settle_latest_button, uri_button)
 from .settle_cards import (AMOUNT_FLEX, ITEM_FLEX, LIST_ROWS_PER_BUBBLE, MAX_PEOPLE_COLUMNS, MONEY_FLEX,
                            compact_detail_bubble, compact_summary_bubble,
-                           NAME_FLEX, PAYER_COLOR, PERSON_FLEX, ROWS_PER_BUBBLE, WEB_NOTE, _cell, _matrix_rows,
+                           NAME_FLEX, PAYER_COLOR, PERSON_FLEX, REPAY_LABEL, ROWS_PER_BUBBLE, WEB_NOTE, _cell, _matrix_rows,
                            _mrow, _notes, _people_table, _transfers, alt_text, detail_message, list_bubbles,
                            matrix_bubbles, settle_message, summary_bubble)
 from .quick import choice_quick, menu_quick, nav_quick, settle_quick, with_quick_reply
