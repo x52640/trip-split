@@ -144,6 +144,26 @@ def ledger_open_message(url: str) -> dict | None:
     return message([bubble], LEDGER_ALT)
 
 
+# ---- 收款帳號（remittance-info §5.2）：指令與快捷選單的同一張小卡，不印任何人的帳號 ----
+
+REMIT_TITLE = "🏦 收款帳號"
+REMIT_BUTTON = "填我的收款帳號"
+REMIT_NOTE = "填好之後，群組裡要轉錢給你的人看得到，按一下就能複製。每個人填自己的。"
+REMIT_PASTED = "收款帳號請到網頁填，不要貼在群組"
+
+
+def remit_message(url: str, note: str | None = None) -> dict | None:
+    bubble = {
+        "type": "bubble", "size": "kilo",
+        "header": _header(REMIT_TITLE, []),
+        "body": {"type": "box", "layout": "vertical", "contents": [
+            *([_t(note, "sm", color=DARK, weight="bold", wrap=True)] if note else []),
+            _t(REMIT_NOTE, "xs", wrap=True, **({"margin": "sm"} if note else {}))]},
+        "footer": {"type": "box", "layout": "vertical", "contents": [uri_button(REMIT_BUTTON, url)]},
+    }
+    return message([bubble], f"{REMIT_TITLE}：{note or '點按鈕填寫'}")
+
+
 ADMIN_BUTTON = "🛠 開啟後台"
 
 
@@ -181,10 +201,12 @@ def help_action(help_url: str | None, label: str = HELP_LABEL) -> dict:
 
 
 def menu_actions(form_url: str | None, help_url: str | None = None) -> list[dict]:
-    """選單的按鈕順序（常用的在前）：第一顆是填表（LIFF 沒開 → 打字記帳提示），最後是完整說明（有網頁就開網頁）。"""
+    """選單的按鈕順序（常用的在前）：第一顆是填表（LIFF 沒開 → 打字記帳提示），最後是完整說明（有網頁就開網頁）。
+    〔🏦 收款帳號〕要開網頁填，LIFF 沒開就沒有這顆。"""
     first = {"type": "uri", "label": "📝 填表記帳", "uri": form_url} if form_url \
         else postback_action(*_menu_pb("text_hint"))
     return [first, *[postback_action(*_menu_pb(c, label)) for c, label in MENU_BUTTONS],
+            *([postback_action(*_menu_pb("remit"))] if form_url else []),
             help_action(help_url, "❓ 完整說明")]
 
 
@@ -197,7 +219,7 @@ def menu_message(form_url: str | None, help_url: str | None = None) -> dict | No
         "header": {"type": "box", "layout": "vertical", "contents": [
             _t(MENU_TITLE, "md", weight="bold", color=DARK), _t(MENU_SUB, "xxs", color=GREY)]},
         "body": {"type": "box", "layout": "vertical", "spacing": "none",
-                 "contents": _button_rows(btns[:-1]) + _button_rows(btns[-1:], 1)},
+                 "contents": _button_rows(btns)},
     }
     return message([bubble], f"{MENU_TITLE}：記帳、明細、結算、花了多少、待確認、匯率、成員、說明")
 

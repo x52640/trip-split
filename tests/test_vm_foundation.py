@@ -68,7 +68,7 @@ def test_v21_to_v22_existing_members_are_real_people(tmp_path):
     path = _v21_db(tmp_path / "ledger.db")
     with connect(path) as c:
         before = [tuple(r) for r in c.execute("SELECT * FROM members ORDER BY member_id")]
-    assert migrate(path) == 23 == len(MIGRATIONS)
+    assert migrate(path) == 24 == len(MIGRATIONS)
     with connect(path) as c:
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []
         rows = c.execute("SELECT * FROM members ORDER BY member_id").fetchall()
@@ -78,12 +78,12 @@ def test_v21_to_v22_existing_members_are_real_people(tmp_path):
             assert (r["kind"], r["in_default"], r["caretaker_id"], r["settle_joint"], r["claim_info"]) == \
                 ("line", 1, None, 0, None)
             assert (r["settle_group"], r["settle_rev"]) == (None, 0)        # v23：沒有人一起結算
-    assert migrate(path) == 23                                              # 重跑不動
+    assert migrate(path) == 24                                              # 重跑不動
 
 
 def test_v22_column_definitions(tmp_path):
     path = tmp_path / "fresh.db"
-    assert migrate(path) == 23
+    assert migrate(path) == 24
     with connect(path) as c:
         cols = {r["name"]: (r["type"], r["notnull"], r["dflt_value"]) for r in c.execute("PRAGMA table_info(members)")}
         assert cols["kind"] == ("TEXT", 1, "'line'")

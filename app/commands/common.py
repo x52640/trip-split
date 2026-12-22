@@ -15,6 +15,8 @@ SETTLE_RE = re.compile(r"^結算\s*(.*)$")
 REPAY_RE = re.compile(r"^還款(?:\s|$)")
 FX_CMD_RE = re.compile(r"^匯率(?:\s|$|\d)")
 FX_IMAGE_RE = re.compile(r"匯率|換匯|換錢")
+# 「收款帳號」（remittance-info §5.2）：後面還有字＝可能把帳號貼上來了，一樣由規則回同一張卡，不進模型
+REMIT_RE = re.compile(r"^(?:收款帳號|匯款帳號|匯款資訊)\s*(.*)$", re.S)
 FX_SUB_RE = re.compile(r"(平均|清單|刪)\s*(\d*)")
 
 

@@ -666,7 +666,7 @@ def group_code(settings: Settings, group_id: str) -> str:
 # purpose：form＝記帳表單（M4c）、ledger＝網頁帳本（M5）、invite＝群組管理者邀請連結（subject 是邀請 nonce，
 # 不是 groupId；hosts.py）、join＝加入網頁、setup＝設定網頁（2026-12-16）、family＝家人朋友網頁（VM-06）、report＝報告下載連結（settlement-report
 # §5.6，subject＝groupId:trip_ref，見 make_trip_token）；金鑰不同，互相打不開。
-# repay＝登記還款網頁（JS-01）；repay_code 不是 token：登記還款訊息尾端的簽章（_repay_sig）。
+# repay＝匯款與還款網頁（JS-01；收款帳號 RI-01 也用它）；repay_code 不是 token：登記還款訊息尾端的簽章（_repay_sig）。
 # setup_code 不是 token：設定訊息的群組碼（group_code）。admin_group 也不是 token：後台的群組代號（hosts.group_ref）。
 _PURPOSES = {"form": b"liff-link-v1", "ledger": b"liff-ledger-v1", "invite": b"liff-host-invite-v1",
              "join": b"liff-join-v1", "setup": b"liff-setup-v1", "report": b"liff-report-v1",
@@ -803,12 +803,14 @@ def join_path(settings: Settings, group_id: str) -> str:
     return f"/liff/add/join?t={make_token(settings, group_id, purpose='join')}"
 
 
-def repay_url(settings: Settings, group_id: str) -> str | None:
-    """結算卡、網頁帳本〔轉完錢了？登記還款〕的網頁（joint-settlement §5.5）：同一個 LIFF app 的子路徑 /repay →
-    /liff/add/repay。token purpose＝repay。沒設定 LIFF 或群組沒啟用 → None（不出按鈕，照舊打字「還款 A 給 B 金額」）。"""
+def repay_url(settings: Settings, group_id: str, mine: bool = False) -> str | None:
+    """結算卡、網頁帳本〔匯款帳號・登記還款〕的網頁（joint-settlement §5.5）：同一個 LIFF app 的子路徑 /repay →
+    /liff/add/repay。token purpose＝repay。沒設定 LIFF 或群組沒啟用 → None（不出按鈕，照舊打字「還款 A 給 B 金額」）。
+    mine：只開「我的收款帳號」那一塊（指令「收款帳號」；remittance-info §5.2），網址多帶 &mine=1。"""
     if not settings.liff_enabled or not group_ok(settings, group_id):
         return None
-    return f"https://liff.line.me/{settings.liff_id}/repay?t={make_token(settings, group_id, purpose='repay')}"
+    return f"https://liff.line.me/{settings.liff_id}/repay?t={make_token(settings, group_id, purpose='repay')}" \
+        + ("&mine=1" if mine else "")
 
 
 def setup_url(settings: Settings, group_id: str) -> str | None:

@@ -1,7 +1,8 @@
-"""登記還款網頁（joint-settlement §5.5；JS-01）：結算卡、網頁帳本〔轉完錢了？登記還款〕→ 勾選 → 以本人名義送一則訊息 → 登記。
+"""匯款與還款網頁（joint-settlement §5.5，JS-01；收款帳號 remittance-info，RI-01）：結算卡、網頁帳本〔匯款帳號・登記還款〕→ 勾選 → 以本人名義送一則訊息 → 登記。
 
 - 開頁：POST /liff/api/repay（main.py）→ page_data（唯讀、同一個讀取交易）：照群組設定重算最新結算，只列開頁的人能登記的
   轉帳，每筆附上要送的訊息（格式與簽章在 app/liff.py）。不連網：匯率只用存下來的，跟網頁帳本一樣。
+  要付錢的人另外看得到收款方的帳號（_pay_to）；最下面是自己的收款帳號（_mine），改它走 POST /liff/api/remit（app/remit.py）。
 - 送出：「💸 登記還款：…｜登記碼 …」→ 機器人免 @ 辨識 → liff_repay，身分是 webhook 的發訊者。四步檢查與登記都在呼叫端的
   同一個寫入交易裡，網頁帶來的內容全部重驗；合併結算要登記得過，匯率一定都是管理員設的，所以也不用連網。
 
@@ -14,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 
 from .. import currency as cur
-from .. import group_conf, joint, ledger, liff, virtual
+from .. import group_conf, joint, ledger, liff, remit, virtual
 from ..config import Settings
 from ..context import Ctx, Reply
 
@@ -25,7 +26,7 @@ from .settle_fx import compute, target_code, unfixed
 COMMAND = "liff_repay"
 PAYER, PAYEE, OTHER = "payer", "payee", "other"          # 開頁的人是付錢的、收錢的、代別人登記的（負責人、管理員）
 NOTHING = "這次沒有登記"
-REOPEN = "請按〔看最新結算〕，再按〔轉完錢了？登記還款〕重新登記"
+REOPEN = "請按〔看最新結算〕，再按〔匯款帳號・登記還款〕重新登記"
 
 
 # ---- 結算單位 ----
@@ -101,30 +102,74 @@ def _say(who: str, payer: str, payee: str) -> str:
     return "我收到這筆錢了" if who == PAYEE else f"{payer}已經把錢轉給{payee}了"
 
 
-def page_data(db, settings: Settings, group_id: str, user_id: str) -> dict | str | None:
+def _pay_to(rows: dict, names: dict, me: int | None, payer_ids, payee_ids) -> dict | None:
+    """要付錢的人看到的收款帳號：{"accounts": [{who, bank, account}], "note": 一句說明}；沒資格看 → None（呼叫端不放這個欄位）。"""
+    if not remit.can_see(rows, me, payer_ids, payee_ids):
+        return None
+    people = remit.holders(rows, payee_ids)
+    cared = "、".join(str(names[h.cared["member_id"]]) for h in people if h.cared is not None)
+    if not people:                                   # 代加入的人、現在沒有有效的負責人
+        who = "、".join(str(names[i]) for i in payee_ids)
+        return {"accounts": [], "note": f"{who}現在沒有人負責，沒有收款帳號，請先在群組問清楚要轉給誰"}
+    if all(h.row["member_id"] == me for h in people):    # 自己負責的人之間（例：你 → 你負責的奶奶）
+        return {"accounts": [], "note": f"{cared}由你負責，收款帳號就是你自己的"}
+    accounts = []
+    for h in remit.shown(rows, payee_ids):
+        n = names[h.row["member_id"]]
+        accounts.append({"who": f"{n}的帳號（{names[h.cared['member_id']]}由{n}負責）" if h.cared is not None else str(n),
+                         "bank": h.row["remit_bank"] or "", "account": h.row["remit_account"]})
+    if accounts:
+        return {"accounts": accounts, "note": "轉給其中一位就好" if len(accounts) > 1 else ""}
+    who = "、".join(str(names[h.row["member_id"]]) for h in people)
+    can_fill = [h for h in people if h.row["registered"] and h.row["active"]]
+    if not can_fill:                                 # 停用、離開的人填不了：不叫人去等他
+        return {"accounts": [], "note": f"{who}沒有填收款帳號，請直接問{'他' if len(people) == 1 else '他們'}"}
+    fill = "他" if len(people) == 1 else "他們其中一位"
+    return {"accounts": [], "note": f"{who}{'' if len(people) == 1 else '都'}還沒填收款帳號，請{fill}打開這一頁填寫"
+                                    + (f"（{cared}由{who}負責）" if cared else "")}
+
+
+def _mine(row) -> dict:
+    """「我的收款帳號」這塊（只給本人）。edit＝False：停用的本人，只能清除。"""
+    return {"bank": row["remit_bank"] or "", "account": row["remit_account"] or "", "edit": bool(row["active"])}
+
+
+def page_data(db, settings: Settings, group_id: str, user_id: str, mine: bool = False) -> dict | str | None:
     """開頁的資料（唯讀；不含任何 userId）。群組沒啟用 → "disabled"；開頁的人不是已登記、啟用的成員也不是管理員 → None。
-    status：list（items 可勾）／wait（先固定匯率）／none（沒有他能登記的）。"""
+    status：list（items 可勾）／wait（先固定匯率）／none（沒有他能登記的）／mine（只有我的收款帳號：mine＝True，或停用的本人）。
+    mine 這塊只給已登記的本人（還沒登記的管理員沒有）；mine["top"]＝有錢要收又沒填，放最上面的標題。"""
     with db.snapshot() as conn:             # 成員、帳、最大 #編號、旅程碼要是同一個版本
         if not group_conf.is_enabled(conn, group_id):
             return "disabled"
         s = group_conf.apply(settings, group_conf.load(conn, group_id, settings))
         ctx = Ctx(group_id=group_id, event_id="", user_id=user_id, text="")
-        if _sender_id(conn, ctx) is None and not s.is_admin(user_id):
-            return None
+        me = _sender_id(conn, ctx)
+        own = ledger.member_by_user(conn, group_id, user_id)
+        own = _mine(own) if own is not None and own["registered"] and (own["active"] or own["remit_account"]) else None
+        if mine or (me is None and not s.is_admin(user_id)):
+            return {"status": "mine", "mine": own} if own is not None else None
+        extra = {} if own is None else {"mine": own}
         derivs, _, rates, base, *_ = compute(conn, s, group_id, ledger.settle_expenses(conn, group_id))
         found = [(d.currency, a, b, v, who) for d in derivs for a, b, v in d.transfers
                  if (who := role(conn, s, ctx, a, b)) is not None]
         if not found:
             return {"status": "none", "hint": "", "title": "你沒有要登記的還款",
-                    "text": "你目前不用收付。其他人的轉帳，由付錢或收錢的人自己登記。"}
-        if codes := unfixed(rates):
-            names = "、".join(cur.name(c) for c in codes)
-            return {"status": "wait", "hint": "目前還不能登記", "title": "先等管理員固定匯率",
-                    "text": f"{names}匯率每天會變，現在還錢，明天可能又差幾塊。"
-                            f"請管理員在群組打「結算」，按{_fix_buttons_text(codes)}，再回來登記。"}
+                    "text": "你目前不用收付。其他人的轉帳，由付錢或收錢的人自己登記。", **extra}
         units, names = joint.units(conn, group_id), ledger.all_names(conn, group_id)
-        plain, shown = joint.with_units(names, units, names), joint.labels(conn, group_id, units)
-        me = _sender_id(conn, ctx)
+        plain, rows = joint.with_units(names, units, names), remit.rows_of(conn, group_id)
+        payers = [plain[a] for _, a, b, *_ in found if me not in joint.unit_ids(units, a)
+                  and any(h.row["member_id"] == me for h in remit.holders(rows, joint.unit_ids(units, b)))]
+        waiting = unfixed(rates)
+        if payers and own is not None and own["edit"] and not own["account"]:
+            # 匯率還沒固定時誰付給誰可能會變：不寫名字
+            who = "要轉錢給你的人" if waiting else "、".join(dict.fromkeys(payers))
+            own["top"] = f"填你的收款帳號，{who}才知道轉到哪"
+        if codes := waiting:
+            money = "、".join(cur.name(c) for c in codes)
+            return {"status": "wait", "hint": "目前還不能登記", "title": "先等管理員固定匯率",
+                    "text": f"{money}匯率每天會變，現在還錢，明天可能又差幾塊。"
+                            f"請管理員在群組打「結算」，按{_fix_buttons_text(codes)}，再回來登記。", **extra}
+        shown = joint.labels(conn, group_id, units)
         nets = {d.currency: d.balances for d in derivs}
         last = conn.execute("SELECT COALESCE(MAX(seq_no), 0) FROM expenses WHERE group_id=?", (group_id,)).fetchone()[0]
         tr = page_trip(conn, group_id)
@@ -132,17 +177,18 @@ def page_data(db, settings: Settings, group_id: str, user_id: str) -> dict | str
     for code, a, b, v, who in found:
         ids = {x: joint.unit_ids(units, x) for x in (a, b)}
         entry = liff.RepayEntry(a, b, code, v, base is not None, last, tr, liff.unit_code(ids[a], ids[b]))
-        mine = a if who == PAYER else b if who == PAYEE else None
+        side = a if who == PAYER else b if who == PAYEE else None
         # 一起結算的人看到的是單位的金額：寫單位名稱，再加一行怎麼來的（設計稿 A）；自己一個單位照舊寫「你」
-        alone = mine is not None and len(ids[mine]) == 1
-        why = (f"你和{'、'.join(str(names[m]) for m in ids[mine] if m != me)}一起結算："
-               + joint.net_parts(ids[mine], nets[code], code, names, me)) if mine is not None and not alone else ""
-        items.append({"from": "你" if alone and mine == a else shown[a], "to": "你" if alone and mine == b else shown[b],
+        alone = side is not None and len(ids[side]) == 1
+        why = (f"你和{'、'.join(str(names[m]) for m in ids[side] if m != me)}一起結算："
+               + joint.net_parts(ids[side], nets[code], code, names, me)) if side is not None and not alone else ""
+        items.append({"from": "你" if alone and side == a else shown[a], "to": "你" if alone and side == b else shown[b],
                       "currency": code, "amount": cur.format_amount(code, v), "say": _say(who, plain[a], plain[b]),
-                      "why": why,
+                      "why": why, **({"pay": pay} if (pay := _pay_to(rows, names, me, ids[a], ids[b])) else {}),
                       "text": liff.format_repay(settings, group_id, entry, plain[a], plain[b])})
     receiving = all(who == PAYEE for *_, who in found)
-    return {"status": "list", "hint": "真的收到錢，再回來勾選" if receiving else "真的轉完錢，再回來勾選", "items": items}
+    return {"status": "list", "hint": "真的收到錢，再回來勾選" if receiving else "真的轉完錢，再回來勾選", "items": items,
+            **extra}
 
 
 # ---- 收到「💸 登記還款：…」----

@@ -24,7 +24,7 @@ from .parts import (_KV, BLUE, CHIP_BG, COMPACT_FROM, DARK, FOOTER, GREEN, GREY,
                     postback_action, seq_button, seq_data, settle_latest_button, uri_button)
 from .settle_cards import (AMOUNT_FLEX, ITEM_FLEX, LIST_ROWS_PER_BUBBLE, MAX_PEOPLE_COLUMNS, MONEY_FLEX,
                            compact_detail_bubble, compact_summary_bubble,
-                           NAME_FLEX, PAYER_COLOR, PERSON_FLEX, REPAY_LABEL, ROWS_PER_BUBBLE, WEB_NOTE, _cell, _matrix_rows,
+                           NAME_FLEX, PAYER_COLOR, PERSON_FLEX, REMIT_HINT, REPAY_LABEL, ROWS_PER_BUBBLE, WEB_NOTE, _cell, _matrix_rows,
                            _mrow, _notes, _people_table, _transfers, alt_text, detail_message, list_bubbles,
                            matrix_bubbles, settle_message, summary_bubble)
 from .quick import choice_quick, menu_quick, nav_quick, settle_quick, with_quick_reply
@@ -35,5 +35,5 @@ from .help_menu import (ADMIN_BUTTON, admin_open_message, BOT_NAME, HELP_ALT, IN
                         LEDGER_NOTE, LIFF_OPEN_ALT, LIFF_OPEN_NOTE, ledger_open_message,
                         MENU_BUTTONS, MENU_SUB, MENU_TITLE, TEXT_ENTRY_HINT, _help_bubble, help_message, intro_alt,
                         intro_message, liff_error_message, liff_reopen_message, LIFF_REOPEN_LABEL, liff_open_message, liff_split_message, menu_actions,
-                        menu_message, START_ALT, START_ROWS, START_SUB, START_TITLE, start_message,
+                        menu_message, REMIT_BUTTON, REMIT_NOTE, REMIT_PASTED, REMIT_TITLE, remit_message, START_ALT, START_ROWS, START_SUB, START_TITLE, start_message,
                         HELP_CARD_ALT, HELP_CARD_SUB, HELP_CARD_TITLE, HELP_LABEL, help_action, help_card_message)

@@ -129,7 +129,7 @@ def is_menu(text: str) -> bool:
 
 
 MENU_TEXT = ("⚡ 快捷選單（打這些也可以）\n{entry}\n📋 @我 明細 今天\n💰 @我 結算\n📊 @我 花了多少\n"
-             "⏳ @我 還有哪些帳沒確認\n💰 @我 結算 原幣\n💵 @我 匯率\n👥 @我 成員\n❓ @我 說明")
+             "⏳ @我 還有哪些帳沒確認\n💰 @我 結算 原幣\n💵 @我 匯率\n👥 @我 成員\n{remit}❓ @我 說明")
 
 
 def menu_reply(settings: Settings, group_id: str | None) -> Reply:
@@ -139,9 +139,32 @@ def menu_reply(settings: Settings, group_id: str | None) -> Reply:
     page = help_page.help_url(settings)
     msg = flex.menu_message(url, page) if settings.settle_flex else None
     entry = f"📝 填表記帳：{url}" if url else f"📝 {flex.TEXT_ENTRY_HINT}"
-    text = MENU_TEXT.format(entry=entry) + (f"\n📖 完整說明：{page}" if page else "")
+    text = MENU_TEXT.format(entry=entry, remit="🏦 @我 收款帳號\n" if url else "") + (f"\n📖 完整說明：{page}" if page else "")
     return Reply([text], {"command": "menu", "liff": bool(url)},
                  messages=[msg] if msg else None, quick=None if msg else flex.menu_actions(url, page))
+
+
+# ---- 收款帳號（remittance-info §5.2；RI-01）----
+
+REMIT_OFF = "目前沒有開網頁，不能填收款帳號"
+
+
+def has_words(rest: str) -> bool:
+    """「收款帳號」後面除了標點還有沒有字（「收款帳號？」＝只有指令）。"""
+    return bool(rest.strip(_TRAIL_PUNCT + " :"))
+
+
+def remit_reply(settings: Settings, group_id: str | None, pasted: bool = False) -> Reply:
+    """「@我 收款帳號」：一張小卡＋〔填我的收款帳號〕，開只有自己那塊的網頁（唯讀）。pasted：後面還有字（可能是帳號）
+    → 多一句不要貼在群組；他打的字不看、不存、不寫進結果。"""
+    from .. import flex
+    url = liff.repay_url(settings, group_id, mine=True) if group_id else None
+    if not url:
+        return Reply([REMIT_OFF], {"command": "remit", "liff": False})
+    note = flex.REMIT_PASTED if pasted else None
+    msg = flex.remit_message(url, note) if settings.settle_flex else None
+    text = "\n".join([*([note] if note else []), f"🏦 {flex.REMIT_BUTTON}：{url}", flex.REMIT_NOTE])
+    return Reply([text], {"command": "remit"}, messages=[msg] if msg else None)
 
 
 # ---- LIFF 記帳表單（M4c）----

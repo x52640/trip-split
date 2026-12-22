@@ -303,7 +303,7 @@ LIFF_URL = "https://liff.line.me/2001234567-AbCdEfGh?t=" + "Q2dyb3VwLWlkfDE3OTk5
 
 JOIN_URL = "https://liff.line.me/2001234567-AbCdEfGh/join?t=" + "Q2dyb3VwLWlkfDE3OTk5OTk5OTl8" * 4   # 加入網頁
 LEDGER_URL = "https://liff.line.me/2001234567-Ledger01?t=" + "Q2dyb3VwLWlkfDE3OTk5OTk5OTl8" * 4
-REPAY_URL = LIFF_URL.replace("?t=", "/repay?t=")   # 〔轉完錢了？登記還款〕（joint-settlement §5.5）
+REPAY_URL = LIFF_URL.replace("?t=", "/repay?t=")   # 〔匯款帳號・登記還款〕（joint-settlement §5.5）
 REPORT_URL = LEDGER_URL + "&a=report"          # 〔⬇️ 下載報告〕（settlement-report §5.6）
 # 結算卡〔固定 X 匯率〕最多 3 顆（FX-02）：最長的數字（IDR 這類小數多的）＋經美金換算的長分數
 FX_FIX_SAMPLE = [flex.fx_fix_button(c, "TWD", t, f"cmd=fx_set&c={c}&b=TWD&n={'9' * 30}&d={'7' * 30}")
@@ -457,8 +457,9 @@ def joint_cases() -> dict:
     everyone = list(TWELVE.values())
     return {
         "settle_joint": flex.settle_message(derivs, pending, TWELVE, who=who, ledger_url=LEDGER_URL, group_size=12,
-                                            report_url=REPORT_URL, repay_url=REPAY_URL),
-        "settle_joint_full": flex.settle_message(derivs, pending, TWELVE, who=who, repay_url=REPAY_URL),
+                                            report_url=REPORT_URL, repay_url=REPAY_URL, remit_hint=True),
+        "settle_joint_full": flex.settle_message(derivs, pending, TWELVE, who=who, repay_url=REPAY_URL,
+                                                 remit_hint=True),
         "settle_joint_detail": flex.detail_message(derivs, pending, TWELVE, {}, who=who, ledger_url=LEDGER_URL,
                                                    group_size=12),
         "settle_joint_detail_full": flex.detail_message(derivs, pending, TWELVE, {}, who=who),
@@ -627,6 +628,7 @@ def check_cases() -> dict:
         "help": flex.help_message("MYR", 10),
         "help_web": flex.help_card_message("MYR", HELP_URL),
         "menu": flex.menu_message(None),
+        "remit": flex.remit_message(REPAY_URL + "&mine=1"),
         "intro": flex.intro_message("MYR", register_hint=True),
         **{f"setup_{k}": setup_preview(k) for k in SETUP_KINDS},
         **{f"purge_{k}": purge_preview(k) for k in PURGE_KINDS},
@@ -675,7 +677,7 @@ def stress_cases() -> dict:
         "settle": flex.settle_message(derivs, pending, big),
         "settle_detail": flex.detail_message(derivs, pending, big, long_desc),
         "settle_fx": flex.settle_message(derivs, pending, big, ledger_url=LEDGER_URL, report_url=REPORT_URL,
-                                         fx_buttons=FX_FIX_SAMPLE, repay_url=REPAY_URL),
+                                         fx_buttons=FX_FIX_SAMPLE, repay_url=REPAY_URL, remit_hint=True),
         "settle_detail_fx": flex.detail_message(derivs, pending, big, long_desc, ledger_url=LEDGER_URL,
                                                 report_url=REPORT_URL, fx_buttons=FX_FIX_SAMPLE),
         "settle_detail_wide": wide_matrix(),
@@ -738,6 +740,7 @@ def stress_cases() -> dict:
                                            "看不懂這則指令。" * 5),
         "menu": flex.menu_message(None),
         "menu_liff": flex.menu_message(LIFF_URL * 3),
+        "remit": flex.remit_message(REPAY_URL * 3 + "&mine=1", flex.REMIT_PASTED),
         "intro": flex.intro_message("MYR", register_hint=True),
         "intro_liff": flex.intro_message("MYR", LIFF_URL * 3, bot_name="超級長的機器人名字二十個字以內的那種記帳小幫手",
                                          register_hint=True),

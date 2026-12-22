@@ -13,7 +13,8 @@ ROWS_PER_BUBBLE = 15
 MAX_PEOPLE_COLUMNS = 4
 WEB_NOTE = "帳目太多，完整逐筆表格請看網頁帳本（@我 帳本）"
 LEDGER_LABEL = "📒 網頁帳本（完整表格）"
-REPAY_LABEL = "轉完錢了？登記還款 ›"         # 只開登記還款網頁，不記帳（joint-settlement D6）
+REPAY_LABEL = "匯款帳號・登記還款 ›"         # 只開匯款與還款網頁，不記帳（joint-settlement D6；remittance-info §5.2）
+REMIT_HINT = "要收錢的人：按下面填收款帳號"     # 有收款方還沒有可顯示的帳號時，按鈕上方的小字（不點名）
 REPORT_LABEL = "⬇️ 下載報告"                  # 同 purge.REPORT_LABEL
 
 
@@ -239,18 +240,21 @@ def _with_report(bubbles: list[dict], report_url: str | None) -> list[dict]:
 
 
 def _repay_button(url: str) -> dict:
-    """〔轉完錢了？登記還款 ›〕：藍框白底，不用綠色實心（會被看成已經還了；擁有者 2026-12-22）。"""
+    """〔匯款帳號・登記還款 ›〕：藍框白底，不用綠色實心（會被看成已經還了；擁有者 2026-12-22）。"""
     return {"type": "box", "layout": "vertical", "borderColor": BLUE, "borderWidth": "medium", "cornerRadius": "8px",
             "paddingAll": "8px", "margin": "sm", "action": {"type": "uri", "label": REPAY_LABEL, "uri": url},
             "contents": [_t(REPAY_LABEL, "sm", color=BLUE, weight="bold", align="center")]}
 
 
-def _with_repay(bubbles: list[dict], derivs: list[Derivation], url: str | None) -> list[dict]:
-    """整則一顆，放在第一張有轉帳的卡、footer 其他按鈕上面；都沒有轉帳 → 不放。"""
+def _with_repay(bubbles: list[dict], derivs: list[Derivation], url: str | None,
+                hint: bool = False) -> list[dict]:
+    """整則一顆，放在第一張有轉帳的卡、footer 其他按鈕上面；都沒有轉帳 → 不放。hint：按鈕上方加一行 REMIT_HINT。"""
     if url:
         for d, b in zip(derivs, bubbles, strict=True):
             if d.transfers:
-                b["footer"]["contents"].insert(1, _repay_button(url))
+                b["footer"]["contents"][1:1] = [
+                    *([_t(REMIT_HINT, "xxs", color=GREY, wrap=True, align="center", margin="md")] if hint else []),
+                    _repay_button(url)]
                 break
     return bubbles
 
@@ -293,17 +297,19 @@ def settle_message(derivs: list[Derivation], pending: int, names: dict[int, str]
                    rate=None, ledger_url: str | None = None, note: str | None = None,
                    target: str | None = None, group_size: int | None = None,
                    report_url: str | None = None, who: dict[int, str] | None = None,
-                   fx_buttons: list[dict] | None = None, repay_url: str | None = None) -> dict | None:
+                   fx_buttons: list[dict] | None = None, repay_url: str | None = None,
+                   remit_hint: bool = False) -> dict | None:
     """note：例「台幣結算需要匯率…」（要台幣但沒有任何匯率，退回原幣分開時），放在每張卡的灰字說明最前面。
     group_size ≥ COMPACT_FROM 且有網頁帳本 → 精簡卡（只留轉帳＋開網頁）；沒有網頁帳本 → 照舊完整卡。
     who：轉帳行專用的名字（單位「阿明＋小美」、代加入的人「奶奶（阿明負責）」）；每人一列的表照舊用 names。
     fx_buttons：〔固定 X 匯率〕按鈕（FX-02，settle_fx.fix_buttons），放第一張卡的 footer。
-    repay_url：〔轉完錢了？登記還款〕開的網頁；加了這顆剛好超過大小上限 → 拿掉它，不讓整張卡退回純文字。"""
+    repay_url：〔匯款帳號・登記還款〕開的網頁；remit_hint：按鈕上方加「要收錢的人：按下面填收款帳號」。
+    加了這兩樣剛好超過大小上限 → 一起拿掉，不讓整張卡退回純文字。"""
     if not derivs:
         return None
     if repay_url:
         msg = _settle_message(derivs, pending, names, rate, ledger_url, note, target, group_size, report_url, who,
-                              fx_buttons, repay_url)
+                              fx_buttons, repay_url, remit_hint)
         if msg is not None:
             return msg
     return _settle_message(derivs, pending, names, rate, ledger_url, note, target, group_size, report_url, who,
@@ -311,14 +317,14 @@ def settle_message(derivs: list[Derivation], pending: int, names: dict[int, str]
 
 
 def _settle_message(derivs, pending, names, rate, ledger_url, note, target, group_size, report_url, who, fx_buttons,
-                    repay_url) -> dict | None:
+                    repay_url, remit_hint=False) -> dict | None:
     alt = (note + "｜" if note else "") + alt_text(derivs, names, rate, who)
     alt = alt if len(alt) <= MAX_ALT else alt[: MAX_ALT - 1] + "…"
     if compact(group_size) and ledger_url:
         bubbles = [compact_summary_bubble(d, names, rate, pending, ledger_url, note, who) for d in derivs]
-        return message(_with_report(_with_fx(_with_repay(bubbles, derivs, repay_url), fx_buttons), report_url), alt)
+        return message(_with_report(_with_fx(_with_repay(bubbles, derivs, repay_url, remit_hint), fx_buttons), report_url), alt)
     bubbles = [summary_bubble(d, names, rate, pending, note=note, target=target, who=who) for d in derivs]
-    return message(_with_ledger(_with_fx(_with_repay(bubbles, derivs, repay_url), fx_buttons), ledger_url, report_url),
+    return message(_with_ledger(_with_fx(_with_repay(bubbles, derivs, repay_url, remit_hint), fx_buttons), ledger_url, report_url),
                    alt)
 
 

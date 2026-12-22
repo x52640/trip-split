@@ -105,6 +105,7 @@ Commands (all exist; the user types "@bot" + the command). If the user wants one
   設定 — this group's settings card (read-only).
 - 表單 — open the expense form (填單、填表、用表單記、有表單可以填嗎).  分帳 — a bare 「分帳／來分帳吧」 with no amount
   (buttons for the form or the settlement).  帳本 — the web ledger page (網頁帳本、帳本連結、有完整的表格嗎).
+  收款帳號 — set the sender's own account for receiving transfers (我要填帳號、匯款資訊在哪設定); args null.
   後台 — the owner's admin page.  學到的 — (admin) list learned phrasings.  忘記 N — (admin) forget learned phrasing
   N; args = the number only, null if none.
 - 「結算」「明細」 typed alone are those commands. Other read-only commands take args null.

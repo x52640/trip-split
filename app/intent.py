@@ -167,7 +167,7 @@ def commit(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
                 conn, settings, ctx, plan.user_text, sender, usable))
     if ti.intent == "command" and ti.commands:
         names = {name for name, _ in ti.commands}
-        allowed = {"我是", "說明", "選單", "介紹", "加人", "加入", "加成員"} | ({"別名"} if "我是" in names else set())   # 「我是 X, 別名 R」：先登記再加
+        allowed = {"我是", "說明", "選單", "介紹", "加人", "加入", "加成員", "收款帳號"} | ({"別名"} if "我是" in names else set())   # 「我是 X, 別名 R」：先登記再加
         if commands._is_admin(settings, ctx):
             allowed |= {"別名", "學到的", "忘記", "匯率"}   # 管理員沒登記也能用（跟直接打指令一樣）
         if not registered and not names <= allowed:

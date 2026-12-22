@@ -450,7 +450,8 @@ def _commands(v: Any) -> list[tuple[str, str | None]]:
     for c in v:
         if not isinstance(c, dict) or c.get("name") not in COMMAND_NAMES:
             raise _bad("commands.name 不合法")
-        out.append((c["name"], _opt_text(c.get("args"), "commands.args")))
+        args = _opt_text(c.get("args"), "commands.args")
+        out.append((c["name"], None if c["name"] == "收款帳號" else args))    # 帳號不往下帶（remittance-info §5.2）
     return out
 
 

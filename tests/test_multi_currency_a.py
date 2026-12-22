@@ -414,9 +414,9 @@ def test_migration_v19_keeps_every_row_and_schema(tmp_path: Path):
         # v20 在 group_settings 尾端加了 suspended_at、suspend_prev_enabled（舊列都是 NULL）；
         # v21 再加 trip_started_at（＝enabled_at）、delete_extended（0）與 5 個 NULL 欄，groups 加 trip_ref（'legacy'）。
         # v22 在 members 尾端加 kind（'line'）、in_default（1）、caretaker_id（NULL）、settle_joint（0）、claim_info（NULL）；
-        # v23 再加 settle_group（NULL）、settle_rev（0）。
+        # v23 再加 settle_group（NULL）、settle_rev（0）；v24 再加 remit_bank、remit_account（NULL）。
         # 比對時去掉尾端（值另外驗）
-        v20 = {"group_settings": 9, "groups": 1, "members": 7}
+        v20 = {"group_settings": 9, "groups": 1, "members": 9}
         for t in _SAME_TABLES + ("expenses", "group_settings"):
             rows = _dump(c, t)
             if t == "group_settings":
@@ -426,7 +426,7 @@ def test_migration_v19_keeps_every_row_and_schema(tmp_path: Path):
             elif t == "groups":
                 assert all(r[-1] == "legacy" for r in rows)
             elif t == "members":
-                assert rows and all(r[-7:] == ("line", 1, None, 0, None, None, 0) for r in rows)
+                assert rows and all(r[-9:] == ("line", 1, None, 0, None, None, 0, None, None) for r in rows)
             if t in v20:
                 rows = [r[:-v20[t]] for r in rows]
             assert rows == before[t], t                                          # 逐列相同（含原 id）
