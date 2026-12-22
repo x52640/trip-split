@@ -132,7 +132,7 @@ def main() -> int:
     ap.add_argument("--entry", choices=["normal", "review", "multi", "delete", "custom"])
     ap.add_argument("--choice", choices=["list", "currency", "member", "clarify", "multi", "options", "foreign",
                                          "foreign_receipt", "quote_edit", "repay_confirm", "repay_options",
-                                         "repay_payee", "split_ask"])
+                                         "repay_payee", "split_ask", "web_ask"])
     ap.add_argument("--learned", action="store_true")
     ap.add_argument("--details", action="store_true")
     ap.add_argument("--rows", type=int)

@@ -633,3 +633,97 @@ def written_value(pool: str, text: str | None) -> Decimal | None:
     if not t or not SPECIAL_AMOUNT.search(_MONEY_AFFIX.sub("", t)) or find_written(pool, t) is None:
         return None
     return amount_value(t)
+
+
+# ---- 各付多少（MP-03）：「我付2000 阿明付1000」----
+
+@dataclass(frozen=True)
+class Payment:
+    who: Who
+    amount: Decimal
+    text: str | None = None            # 要換算的寫法（「兩千」「2k」）；純數字＝None
+
+
+@dataclass
+class Payments:
+    found: list[Payment]               # 看得懂的「人＋付＋數字」
+    rest: str                          # 去掉上面那些之後剩下的句子
+    clear: bool                        # 每個「付＋數字」都看得懂是誰付的
+    whole: bool                        # 有「某人付／刷卡／先墊」後面沒接數字：可能整筆都是他先付的
+
+
+_PAID = re.compile(r"(?:另外|[也再則又先])*(?:用?(?:現金|刷卡))?先?付(?:現金?|錢|款|的)?了?\s*")
+_NOT_PAID = re.compile(r"\s*(?:元|塊錢?)?\s*(?:給|[%％])")            # 「付1000給我」是還錢、「付70%」不是金額
+_ADVANCED = re.compile(r"(?:先?(?:刷卡|買單|結帳|代墊|墊)|先(?:刷|出))(?:錢|的)?了?\s*")      # 「阿明刷卡」「我先墊」
+_CARD_OF = re.compile(r"刷([^\s\d]{1,12}?)的卡")                     # 「刷我的卡」
+_THEN = re.compile(r"(?:然後|後來|接著|剩下|其餘|另外|還有|而)的?\s*$")   # 人前面可以多這種承接的字
+_PAID_MONEY = rf"(?:{_CUR}|\$|¥)?\s*"
+_PAID_CN = re.compile(rf"{_PAID_MONEY}(?P<num>[\d,.零〇一二兩两三四五六七八九十百千萬万]*[十百千萬万kK][\d零〇一二兩两三四五六七八九十百千萬万]*)"
+                      rf"(?![A-Za-z])(?:\s*(?:{_CUR}|元|塊錢?))?", re.I)
+_BEFORE_PAYER = re.compile(rf"(?:^|[\s,;:。!?()（）、]|\d|\d\s*(?:元|塊錢?|{_CUR}))$", re.I)   # 付款人前面可以緊貼的東西
+_NOT_ALONE = tuple("不是沒還幫替給讓叫請要被除") + _CONNECTORS       # 「幫我付」「跟阿明付」：不是這個人自己付
+
+
+def _person_at_end(text: str, names: list[str]) -> tuple[int, Who] | None:
+    """text 結尾的人（@提到的人、暱稱、別名、我）→（開始位置, 人）；names：長的在前。"""
+    if m := re.search(r"⟦(\d+)⟧$", text):
+        return m.start(), Who("mention", m[1])
+    for n in names:
+        i = len(text) - len(n)
+        if i >= 0 and text[i:].casefold() == n and _whole(text, i, len(n)):
+            return i, Who("name", text[i:])
+    return (len(text) - 1, Who("me", "")) if text.endswith("我") else None
+
+
+def read_payments(text: str, names: list[str], item: str = "") -> Payments:
+    """原文的「人（先）付（了）數字」（人緊貼在「付」前面；「出」「要付」是負擔，不算）。
+    names：已登記成員的正規化暱稱／別名；item：品名（「晚餐我付2000」的「晚餐」可以緊貼在人前面）。
+    看不準的（「幫我付」「我跟阿明付」「小阿明付」）不猜：留在 rest、clear＝False。"""
+    text = normalize(text)
+    names = sorted({n for n in names if n}, key=len, reverse=True)
+    found: list[Payment] = []
+    rest: list[str] = []
+    clear, whole, end = True, False, 0
+    for m in _PAID.finditer(text):
+        if m.start() < end:
+            continue
+        cn = _PAID_CN.match(text, m.end())
+        value = amount_value(cn["num"]) if cn else None
+        num = cn if value is not None else AMOUNT_RE.match(text, m.end())
+        said = text[:m.start()].rstrip()
+        person = _person_at_end(said, names)
+        alone = person is not None and person[0] >= end and _alone(text[end:person[0]], end > 0, names, normalize(item))
+        if num is not None and _NOT_PAID.match(text, num.end()):
+            clear = False
+            continue
+        if num is None:
+            whole = whole or alone
+            continue
+        if not alone:
+            clear = False
+            continue
+        rest += [_THEN.sub("", text[end:person[0]]), " "]
+        found.append(Payment(person[1], value if value is not None else Decimal(num["num"].replace(",", "")),
+                             cn["num"] if value is not None else None))
+        end = num.end()
+    return Payments(found, " ".join("".join([*rest, text[end:]]).split()), clear, whole or _advanced(text, names))
+
+
+def _advanced(text: str, names: list[str]) -> bool:
+    """有人先墊整筆、但不是用「付」寫的（「阿明刷卡」「刷我的卡」）；後面接「付」或數字（「我刷卡付2000」）不算。"""
+    return any(_person_at_end(m[1], names) for m in _CARD_OF.finditer(text)) or any(
+        _person_at_end(text[:m.start()].rstrip(), names) and not re.match(rf"付|{_PAID_MONEY}[\d一二兩三四五六七八九十百千萬]", text[m.end():])
+        for m in _ADVANCED.finditer(text))
+
+
+def _alone(before: str, after_payment: bool, names: list[str], item: str) -> bool:
+    """before：這個人前面的字（從上一段付款之後算起）→ 是不是他自己一個人付。"""
+    before = _THEN.sub("", before)
+    core = before.strip(_SEPARATORS + "。")
+    if after_payment and core in ("", *_CONNECTORS):
+        return True                               # 「我付2000、阿明付1000」「我付2000跟阿明付1000」
+    if core.endswith(_NOT_ALONE) or _person_at_end(core, names):
+        return False
+    if item and before.endswith(item):
+        before = before[:-len(item)]
+    return not before or bool(_BEFORE_PAYER.search(before))

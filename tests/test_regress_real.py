@@ -625,6 +625,56 @@ def test_option_full_list_accepts_any_reading():
     assert rr.validate_case({**case, "expect": {**want, "option_full": []}})
 
 
+MP_CASES = {c["id"]: c for c in rr.load_cases() if c["id"].startswith("mp-")}
+
+
+@pytest.mark.parametrize("cid, amount, payer, bad", [
+    ("mp-dinner-me-and-ming", "3000", "m1", True), ("mp-dinner-me-and-ming", "3000.00", "m3", True),
+    ("mp-dinner-me-and-ming", "3000", None, True),                # 沒寫付款人＝傳訊的人
+    ("mp-dinner-me-and-ming", "2000", "m1", False), ("mp-dinner-me-and-ming", None, "m1", False),
+    ("mp-taxi-subset", "600", "m3", True), ("mp-sum-mismatch", "12000", "m3", True),
+    ("mp-car-half-each", "6000", "m3", True), ("mp-car-half-each", "6000", None, False),   # 傳訊者先付也說得通
+])
+def test_whole_amount_to_one_payer_fails(cid, amount, payer, bad):
+    """多人一起付的句子：反問的按鈕把總額整筆算給一個人付 → 失敗（MP-03）。"""
+    act = {**OPT_ACT, "options": [_opt("只記一筆", "1"), {"label": "x", "resolved": {
+        "intent": "expense", "amount": amount, "payer": payer}}]}
+    assert bool(rr.whole_payer_problems(MP_CASES[cid], act)) is bad
+    assert rr.whole_payer_problems({**MP_CASES[cid], "id": "s8-1"}, act) == []
+
+
+def test_multi_payer_fixture_rules():
+    assert len(MP_CASES) == 5
+    asked = {"kind": "clarify", "clarify": "question"}
+    assert rr.compare(MP_CASES["mp-dinner-me-and-ming"]["expect"], asked)          # 寫清楚的句子：問就是失敗
+    assert rr.compare(MP_CASES["mp-sum-mismatch"]["expect"], {"kind": "clarify", "clarify": "web"}) == []
+    assert rr.validate_case({**MP_CASES["mp-car-half-each"], "whole_payer_ok": ["路人"]})
+
+
+@pytest.mark.parametrize("cid, ok", [("mp-dinner-me-and-ming", True), ("mp-taxi-subset", True), ("mp-sum-mismatch", True),
+                                     ("mp-car-half-each", False)])
+def test_wrong_payer_question_end_to_end(cid, ok):
+    """模型反問「記成誰付的」＋兩顆整筆的按鈕：整條流程跑完要過；程式沒接手的句子（各付一半）→ 新檢查抓得到。"""
+    case = MP_CASES[cid]
+    total, parts = {"mp-taxi-subset": ("600", ["m1", "m3", "m4"]), "mp-sum-mismatch": ("12000", None),
+                    "mp-car-half-each": ("6000", None)}.get(cid, ("3000", None))
+
+    class Asks:
+        async def extract_text(self, user_text, members, *a, **k):
+            from app.extractor import parse_text_intent
+            keys = {m.name.split("（")[0]: m.key for m in members}
+            ids = [keys[n] for n in ("Remus", "阿明", "小王")] if parts else None
+            return parse_text_intent({
+                "intent": "expense", "amount": total, "description": case["text"][:2], "payer": None, "participants": None,
+                "exclude": [], "date": None, "query": None, "needs_clarification": True, "settle_currency": None,
+                "clarification_reason": "一筆帳只能有一位付款人，要記成誰付的？", "detail": False,
+                "options": [{"label": f"{n}付 {total}", "resolved": {
+                    "intent": "expense", "amount": total, "payer": keys[n], "participants": ids,
+                    "description": case["text"][:2]}} for n in ("阿明", "小王")]})
+    out = asyncio.run(rr.run_case(case, rr.Config(offline=False), Asks()))
+    assert (out["status"] == "PASS") is ok, out["problems"]
+
+
 def test_slim_option_sum_cases_check_m_and_r():
     slim = {c["id"]: c for c in rr.load_cases(ROOT / "tests" / "fixtures" / "real_sentences_slim.json")}
     for cid in ("slim-opt-sum-sender-r", "slim-opt-sum-sender-other"):

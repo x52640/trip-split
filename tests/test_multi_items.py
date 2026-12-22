@@ -205,3 +205,104 @@ def test_multi_payers_different_split_rejected(ready, fake_extractor):
                   item("計程車", "200", ["m3", "m2", "m1"], payer="m1"),
                   text="計程車600 阿明付400 我付200 我跟阿明小王分", user="Uuser1")
     assert out.startswith("🧾 一次記 2 筆")                                # 順序不同仍是同一組人
+
+
+# ---- MP-02 名稱結尾的付款人加註「晚餐(我付)」：比對與記帳都去掉 ----
+
+DINNER = "晚餐3000 我付2000 阿明付1000"
+
+
+def dinner(bot, fake_extractor, mine, ming, payer="m1", text=DINNER):
+    return preview(bot, fake_extractor, item(mine, "2000", payer=payer), item(ming, "1000", payer="m2"),
+                   text=text, user="Uuser1")
+
+
+def assert_blocked(bot, out):
+    assert "金額跟你寫的數字對不上" in out and expenses(bot) == []
+    assert bot.rows("SELECT count(*) FROM pending_choices")[0][0] == 0
+
+
+@pytest.mark.parametrize("mine, ming, payer", [
+    ("晚餐（Remus付）", "晚餐（阿明付）", "m1"),
+    ("晚餐(我付)", "晚餐(阿明付)", "m1"),
+    ("晚餐(Remus付)", "晚餐(阿明付)", "m1"),
+    ("晚餐(我付)", "晚餐(阿明付)", None),            # 付款人沒寫＝傳訊的人
+    ("晚餐 (remus 付)", "晚餐", "m1"),               # 大小寫、空白；只有一筆加註
+    ("晚餐(R付)", "晚餐(明仔付)", "m1"),             # 別名
+    ("晚餐(m1付)", "晚餐(m2付)", "m1"),              # 代號
+])
+def test_payer_note_dropped(ready, fake_line, fake_extractor, mine, ming, payer):
+    ready.send("別名 R")
+    ready.send("別名 明仔", user="Uming")
+    out = dinner(ready, fake_extractor, mine, ming, payer)
+    assert out.startswith("🧾 一次記 2 筆（共 MYR 3,000.00）")
+    card = texts(fake_line.replies[-1])
+    assert card[1:3] == ["1. 晚餐", "MYR 2,000.00"] and card[4:6] == ["2. 晚餐", "MYR 1,000.00"]
+    assert expenses(ready) == []
+    tap(ready, choice_buttons(fake_line)["全部記下（2 筆）"])
+    rows = ready.rows("SELECT e.description, e.amount_minor, e.payer_member_id, "
+                      "(SELECT group_concat(member_id) FROM (SELECT member_id FROM expense_shares s "
+                      "WHERE s.expense_id=e.expense_id ORDER BY member_id)) FROM expenses e ORDER BY e.seq_no")
+    assert [tuple(r) for r in rows] == [("晚餐", 200000, 1, "1,2,3,4"), ("晚餐", 100000, 2, "1,2,3,4")]
+
+
+def test_payer_note_uses_whole_sentence_payer(ready, fake_extractor):
+    """那筆沒寫付款人 → 用整句的付款人比，不是傳訊的人。"""
+    for mine, ok in (("晚餐(小王付)", True), ("晚餐(我付)", False)):
+        out = preview(ready, fake_extractor, item(mine, "2000"), item("晚餐(阿明付)", "1000", payer="m2"),
+                      text="晚餐3000 小王付2000 阿明付1000", user="Uuser1", payer="m3")
+        assert out.startswith("🧾 一次記 2 筆") is ok
+        assert ("金額跟你寫的數字對不上" in out) is not ok
+
+
+@pytest.mark.parametrize("mine, ming", [
+    ("晚餐(阿明付)", "晚餐(Remus付)"),                # 括號的人跟那筆的付款人相反
+    ("晚餐(我付)", "晚餐(我付)"),                     # 「我」不是阿明那筆的付款人
+    ("晚餐(我付)", "晚餐(小王付)"),
+    ("晚餐(我付)", "晚餐(路人付)"),                   # 不在名單上
+    ("晚餐(我付)", "晚餐(飲料)"),
+    ("晚餐(第一攤)", "晚餐(第二攤)"),
+    ("晚餐(我)", "晚餐(阿明)"),                       # 沒有「付」
+    ("晚餐(我付)加點", "晚餐(阿明付)加點"),           # 不在結尾
+    ("晚餐(我付)", "午餐(阿明付)"),                   # 去掉後還是兩件事
+    ("(我付)", "(阿明付)"),                           # 去掉後沒有名稱 → 不動
+    (None, None),                                     # 兩筆都沒有名稱：看不出是同一筆消費
+])
+def test_other_notes_still_rejected(ready, fake_extractor, mine, ming):
+    assert_blocked(ready, dinner(ready, fake_extractor, mine, ming))
+
+
+def test_payer_note_keeps_other_guards(ready, fake_extractor):
+    """有付款人加註也不放寬 MP-01：漏記一筆、加總不符、付款人相同、分攤不同 → 照舊擋。"""
+    assert_blocked(ready, preview(ready, fake_extractor, item("午餐(我付)", "480"), item("酒(我付)", "1200"),
+                                  text="午餐 480 酒 1200 住宿 1680", user="Uuser1"))
+    assert_blocked(ready, preview(ready, fake_extractor, item("午餐(我付)", "480", payer="m1"),   # 付款人不同、品名不同
+                                  item("酒(阿明付)", "1200", payer="m2"),
+                                  text="午餐 480 我付 酒 1200 阿明付 住宿 1680", user="Uuser1"))
+    assert_blocked(ready, dinner(ready, fake_extractor, "晚餐(我付)", "晚餐(阿明付)",
+                                 text="晚餐3500 我付2000 阿明付1000"))
+    assert_blocked(ready, preview(ready, fake_extractor, item("晚餐(我付)", "2000", payer="m1"),
+                                  item("晚餐(我付)", "1000"), text="晚餐3000 我付2000 1000", user="Uuser1"))
+    assert_blocked(ready, preview(ready, fake_extractor, item("晚餐(我付)", "2000", ["m1"], payer="m1"),
+                                  item("晚餐(阿明付)", "1000", payer="m2"), text=DINNER, user="Uuser1"))
+
+
+def test_plain_items_and_single_keep_note(ready, fake_line, fake_extractor):
+    """沒用到總額例外的多筆、單筆：名稱一字不變。"""
+    preview(ready, fake_extractor, item("晚餐(我付)", "2000", payer="m1"), item("晚餐(阿明付)", "1000", payer="m2"),
+            text="晚餐 我付2000 阿明付1000", user="Uuser1")
+    tap(ready, choice_buttons(fake_line)["全部記下（2 筆）"])
+    fake_extractor.text_results = [intent("expense", amount="500", description="宵夜(我付)", payer="m1")]
+    ready.send("宵夜 500 我付", user="Uuser1")
+    names = [r[0] for r in ready.rows("SELECT description FROM expenses ORDER BY seq_no")]
+    assert names == ["晚餐(我付)", "晚餐(阿明付)", "宵夜(我付)"]
+
+
+@pytest.mark.parametrize("mine, ming", [("晚餐", "晚餐"), ("晚餐(我付)", "晚餐(阿明付)")])
+def test_unmatched_payer_never_becomes_sender(ready, fake_extractor, mine, ming):
+    """「明付1000」：模型對到阿明，但原文沒有他的暱稱或別名 → 請他寫清楚，不能記成傳訊的人付。"""
+    out = dinner(ready, fake_extractor, mine, ming, text="晚餐3000 我付2000 明付1000")
+    assert "第 2 筆「晚餐」看不出是誰付的" in out and expenses(ready) == []
+    assert ready.rows("SELECT count(*) FROM pending_choices")[0][0] == 0
+    ready.send("別名 明", user="Uming")
+    assert dinner(ready, fake_extractor, mine, ming, text="晚餐3000 我付2000 明付1000").startswith("🧾 一次記 2 筆")

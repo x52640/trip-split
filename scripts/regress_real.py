@@ -72,7 +72,10 @@ ROSTERS = {"eight": SEED_ORDER[:8], "twelve": SEED_ORDER[:12]}   # 具名的 ros
 KINDS = {"expense", "expense_preview", "repay", "command", "command_card", "query", "settle", "chat",
          "clarify", "unclear", "error", "ignored", "other", "new_person"}
 CASE_KEYS = {"id", "text", "sender", "quoted", "expect", "note", "mentions", "to_bot", "seed", "skip", "roster",
-             "category"}
+             "category", "whole_payer_ok"}
+# 多人一起付的句子（id 是 mp- 開頭）：反問的選項不能把總額整筆算給一個人付——按了一定記錯（MP-03）。
+# whole_payer_ok＝這句裡由他付整筆也說得通的人（例「租車 6000 阿明跟小王各付一半」的傳訊者先付）
+MULTI_PAYER_ID = "mp-"
 EXPECT_KEYS = {"kind", "amount", "currency", "payer", "participants", "description_contains", "count",
                "payee", "committed", "command", "error", "choice", "view", "intent", "shares", "items", "date",
                "args", "lines", "reply", "option_amounts", "option_members", "option_any", "option_full", "option_distinct",
@@ -209,6 +212,9 @@ def validate_case(c: dict) -> list[str]:
         used = {int(k) for k in PLACEHOLDER.findall(c["text"])}
         if used != set(range(len(mentions))):
             err.append("text 的 ⟦k⟧ 要剛好對應 mentions[k]")
+    ok = c.get("whole_payer_ok", [])
+    if not (isinstance(ok, list) and all(m in names for m in ok)):
+        err.append("whole_payer_ok 要是 roster 成員名字清單")
     if "to_bot" in c and not isinstance(c["to_bot"], bool):
         err.append("to_bot 要是 true/false")
     seed = c.get("seed", {})
@@ -989,6 +995,20 @@ def _option_problems(expect: dict, actual: dict) -> list[str]:
     return bad
 
 
+def whole_payer_problems(case: dict, actual: dict) -> list[str]:
+    """多人一起付（mp-*）反問的選項：金額＝句子裡最大的數字（總額）、付款人是一個人 → 按了會記錯，算失敗。"""
+    if not case["id"].startswith(MULTI_PAYER_ID):
+        return []
+    total = max((Decimal(n) for n in re.findall(r"\d+(?:\.\d+)?", case["text"])), default=None)
+    bad = []
+    for opt in actual.get("options") or []:
+        resolved = (opt or {}).get("resolved") or {}
+        payer = _option_payer(resolved, {**actual, "sender": case["sender"]})
+        if total is not None and _num(resolved.get("amount")) == total and payer not in case.get("whole_payer_ok", []):
+            bad.append(f"選項「{opt.get('label', '')}」把 {total} 整筆算給 {payer} 付")
+    return bad
+
+
 def _option_payer(resolved: dict | None, actual: dict) -> str | None:
     """選項的付款人名字：resolved 有寫 → 那個成員；沒寫 → 發話者（bot 入帳也是這樣）。"""
     key = (resolved or {}).get("payer")
@@ -1114,7 +1134,7 @@ async def run_case(case: dict, cfg: Config, extractor) -> dict:
             obs = observe(env.db, ev["webhookEventId"], env.fake.replies[before:])
             actual = classify(obs)
             actual["sender"] = case["sender"]        # 選項沒寫付款人＝發話者（option_full 比對付款人用）
-            bad = compare(case["expect"], actual, obs["active"])
+            bad = compare(case["expect"], actual, obs["active"]) + whole_payer_problems(case, actual)
             if env.fake.forbidden:
                 bad.append(f"呼叫了禁止的 LINE API：{env.fake.forbidden}")
         except Exception as exc:     # 腳本或流程本身出錯：當 FAIL

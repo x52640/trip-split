@@ -24,7 +24,7 @@ from functools import partial
 from datetime import date, timedelta
 from decimal import Decimal
 
-from . import choices, commands, entries, inline_add, joint, ledger, settle
+from . import choices, commands, entries, inline_add, joint, ledger, liff, settle
 from .config import Settings
 from .currency import format_amount, is_supported
 from .currency import ALIAS_RX as cur_alias_rx
@@ -32,10 +32,12 @@ from .currency import label as cur_label
 from .context import Ctx, Reply, local_date, respond
 from .db import Database
 from .entries import EntryError, IntentPlan, Pick, Roster, pick_currency
+from .entries.roster import resolve_split, who
 from .extractor import TextIntent
+from .extractor.base import TextItem
 from .ledger import AmountError, NewExpense
-from .text_parser import (AMOUNT_RE, PLACEHOLDER, find_written, norm_name, normalize, parse_entry,
-                          quantity_numbers, written_value)
+from .text_parser import (AMOUNT_RE, PLACEHOLDER, Parsed, find_written, norm_name, normalize, parse_entry,
+                          quantity_numbers, read_payments, written_value)
 
 UNCLEAR = "看不太懂。要記帳請寫：晚餐 120 全部分；查帳請寫：明細"
 BUSY_POLITE = "我剛剛有點忙，晚點再問我一次 🙏"
@@ -63,6 +65,7 @@ ASK_CARD_HINT = "也可以長按這則訊息「回覆」打字回答"
 ASK_HINT = "（長按這則訊息「回覆」就能回答，不用 @我）"
 RETYPE = "還是不太確定你的意思，麻煩把整句重打一次，例：@我 晚餐 120 阿明付 全部分"
 BUSY_FOLLOWUP = "我剛剛有點忙，晚點再長按那則問題回覆我一次 🙏"
+WEB_LABEL = "📝 用網頁填"          # 提問卡的連結鈕：開記帳網頁、先帶入看得懂的部分（MP-03）
 QUESTION_MAX = 200
 MAX_FOLLOWUPS = 2          # 同一句最多追問 2 次；第 3 次還不清楚 → 請整句重打
 MAX_ASK_OPTIONS = 4
@@ -209,6 +212,8 @@ def commit(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
     if err := _currency_error(plan):           # 混幣（§5.5）：回答也改不掉原句的矛盾 → 不問、直接擋
         return respond(db, settings, ctx, Reply([err], {"intent": "expense", "error": "guardrail"}))
     pick = _pick(settings, plan, ti)
+    if ti.needs_clarification and (both := _paid_together(ctx, plan, ti, roster)) is not None:
+        return _co_pay(db, settings, ctx, plan, ti, roster, both, pick, followup, confirmed)   # 多人一起付（MP-03）
     if ti.needs_clarification:                  # LLM 自己不確定：用它寫的問題問（它給了每種解讀的完整意圖 → 按鈕）
         return _clarify(db, settings, ctx, plan, ti.clarification_reason or ASK_DEFAULT,
                         _keep_top(ti.options, ti), followup, pick.code, confirmed)
@@ -703,10 +708,11 @@ def _llm_ids(ti: TextIntent, key, default: list[int], roster: Roster) -> list[in
 
 def _clarify(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, question: str,
              options: list[tuple[str, dict]], followup: FollowUp | None, currency: str | None = None,
-             confirmed: str | None = None) -> Reply:
+             confirmed: str | None = None, web: str | None = None) -> Reply:
     """options：每種解讀的完整記帳意圖（LLM 給的，或程式從原文列舉的金額／付款人）→ 按鈕；卡片內文列出
     每個答案算出來的每人金額。沒有按鈕 → 問題文字＋長按回覆。有按鈕的提問卡也能長按回覆打字回答
-    （按鈕和長按只會有一個生效）。分法的答案（有 portions）一個也出卡（＋取消）。"""
+    （按鈕和長按只會有一個生效）。分法的答案（有 portions）一個也出卡（＋取消）。
+    web：〔📝 用網頁填〕的連結（MP-03）；沒有選項時整張卡只有這一顆。"""
     history = followup.history if followup else []
     if len(history) >= MAX_FOLLOWUPS:            # 已經追問 2 次還不清楚：不再問，請整句重打
         return respond(db, settings, ctx, Reply([RETYPE], {"intent": "expense", "clarify": "retype"}))
@@ -723,15 +729,33 @@ def _clarify(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, quest
     split = any(_obj_special(obj) for _, obj in usable)
     if len(usable) >= (1 if split else 2) and plan.sender_id is not None:
         return commands.write(db, settings, ctx, lambda conn: ask_card(
-            conn, settings, ctx, plan, q, usable, pending, SPLIT_HINT if split else ASK_CARD_HINT, currency))
-    reply = Reply([f"❓ {q}\n{ASK_HINT}"], {"intent": "expense", "clarify": "question", "round": len(history) + 1})
+            conn, settings, ctx, plan, q, usable, pending, SPLIT_HINT if split else ASK_CARD_HINT, currency, web))
+    if web:
+        reply = web_card(settings, plan, q, web, len(history) + 1)
+    else:
+        reply = Reply([f"❓ {q}\n{ASK_HINT}"], {"intent": "expense", "clarify": "question", "round": len(history) + 1})
     reply.clarify = pending
     return respond(db, settings, ctx, reply)
 
 
+def web_card(settings: Settings, plan: IntentPlan, question: str, url: str, rounds: int) -> Reply:
+    """問題＋一顆〔📝 用網頁填〕（MP-03）；不支援 Flex → 文字附網址＋quick reply。"""
+    from .flex import choice_message
+    title, read = "❓ 想確認一下", [f"你說：{plan.user_text[:60]}"]
+    reply = Reply(["\n".join([title, *read, question, f"{WEB_LABEL}：{url}"])],
+                  {"intent": "expense", "clarify": "web", "round": rounds}, quick=[_web_action(url)])
+    if settings.settle_flex and (msg := choice_message(title, read, question, [], "", web=(WEB_LABEL, url))) is not None:
+        reply.messages = [msg]
+    return reply
+
+
+def _web_action(url: str) -> dict:
+    return {"type": "uri", "label": WEB_LABEL, "uri": url}
+
+
 def ask_card(conn, settings: Settings, ctx: Ctx, plan: IntentPlan, question: str,
              options: list[tuple[str, dict]], pending: dict | None = None, hint: str | None = None,
-             currency: str | None = None) -> Reply:
+             currency: str | None = None, web: str | None = None) -> Reply:
     """問題＋答案按鈕（＋取消）：按了用原句重跑一般記帳路徑，這個答案當 LLM 的理解，護欄照樣驗證後入帳。
     pending：這張卡也記進 clarify_messages，長按回覆打字也能回答（hint 是卡上的提示）。"""
     from .flex import choice_message, choice_quick
@@ -745,13 +769,14 @@ def ask_card(conn, settings: Settings, ctx: Ctx, plan: IntentPlan, question: str
     read = [f"你說：{plan.user_text[:60]}"] + [
         d for label, obj in options if (d := _option_detail(conn, ctx, plan.sender_id, label, obj, currency))]
     note = hint if pending else None
-    reply = Reply(["\n".join([title, *read, question, *[f"・{label}" for _, label in opts[:-1]], *([note] if note else [])])],
+    reply = Reply(["\n".join([title, *read, question, *[f"・{label}" for _, label in opts[:-1]],
+                             *([f"{WEB_LABEL}：{web}"] if web else []), *([note] if note else [])])],
                   {"intent": "expense", "clarify": "options", "choice": "ask", "choice_id": token},
-                  quick=choice_quick(token, opts))
+                  quick=[*choice_quick(token, opts), *([_web_action(web)] if web else [])])
     if pending:
         reply.clarify = pending
     if settings.settle_flex:
-        msg = choice_message(title, read, question, opts, token, note=note)
+        msg = choice_message(title, read, question, opts, token, note=note, web=(WEB_LABEL, web) if web else None)
         if msg is not None:
             reply.messages = [msg]
     return reply
@@ -856,13 +881,30 @@ def _fact_options(settings: Settings, plan: IntentPlan, ti: TextIntent, roster: 
 MULTI_MISMATCH = "這句有好幾筆，但我讀到的金額跟你寫的數字對不上；請拆開一筆一筆記，例：午餐 480 全部分"
 MULTI_SHARES = "一句有好幾筆時每筆只能平分；要指定某人出多少，請拆開一筆一筆記，例：臭豆腐 280 R 出 100"
 
+MULTI_PAYER = "第 {n} 筆「{name}」看不出是誰付的；請寫完整的暱稱或別名再記一次，例：晚餐 3000 我付 2000 阿明付 1000"
 
-def _multi_written(plan: IntentPlan, ti: TextIntent) -> bool:
-    """多筆的金額對得上原文（不多不少）：
+PAYER_NOTE = re.compile(r"(.*\S)\s*[（(]([^（）()]+)付[）)]", re.S)      # 名稱結尾的一個括號「晚餐(我付)」
+
+
+def _drop_payer_note(name: str, payer: str | None, sender: str | None, roster: Roster) -> str:
+    """名稱結尾的括號正好是「這一筆自己的付款人＋付」（MP-02）→ 去掉；寫的是別人或別的內容、去掉後沒有名稱 → 不動。
+    payer／sender：成員代號（m1）。"""
+    m = PAYER_NOTE.fullmatch(name)
+    if m is None:
+        return name
+    who = norm_name(m[2])
+    row = roster.by_name.get(who)                 # 暱稱或別名
+    own = who == payer or (who == "我" and payer == sender) or (row is not None and f"m{row['member_id']}" == payer)
+    return m[1] if own else name
+
+
+def _multi_written(plan: IntentPlan, ti: TextIntent, roster: Roster) -> list[str | None] | None:
+    """回各筆要記的名稱；金額對不上原文 → None。名稱照模型給的，只有多人一起付（下面的例外）會去掉付款人加註。
+    多筆的金額對得上原文（不多不少）：
     - 每筆是原文數字候選之一（同一個數字不重複用），或原文寫法（中文數字、k、算式）換算後相符；
     - 原文裡清楚寫的金額（規則解析的嚴格候選，扣掉被換算寫法用掉的那段文字）每個都要有一筆用到；
-      唯一例外＝多人一起付（MP-01）：各筆是同一筆消費（描述都一樣）、付款人都不同（沒寫＝整句的付款人，再沒有＝
-      傳訊的人，換成同一種代號再比），而且剩下沒用到的只有一個、正好等於各筆加總＝寫出來的總額（「住宿 12000 阿明付
+      唯一例外＝多人一起付（MP-01）：各筆是同一筆消費（描述去掉付款人加註後都一樣）、付款人都不同
+      （沒寫＝整句的付款人，再沒有＝傳訊的人，換成同一種代號再比），而且剩下沒用到的只有一個、正好等於各筆加總＝寫出來的總額（「住宿 12000 阿明付
       8000 小王付 4000」）。獨立的幾筆不放行：「午餐 480 酒 1200 住宿 1680」漏記住宿時 480＋1200 剛好＝1680，
       不能當成總額（Codex r1、r2）。"""
     pool = plan.parsed.amount_pool
@@ -876,19 +918,31 @@ def _multi_written(plan: IntentPlan, ti: TextIntent) -> bool:
         elif loose[value] > used[value]:
             used[value] += 1
         else:
-            return False
+            return None
     strict = Counter(Decimal(m["num"].replace(",", "")) for m in AMOUNT_RE.finditer(pool))
     left = strict - used
     if not left:
-        return True
+        return [it.description for it in ti.items]
     sender = f"m{plan.sender_id}" if plan.sender_id is not None else None
     payers = [it.payer_key or ti.payer_key or sender for it in ti.items]
-    descs = {(it.description or "").strip() for it in ti.items}
+    names = [_drop_payer_note((it.description or "").strip(), payer, sender, roster)
+             for it, payer in zip(ti.items, payers)]
     # 同一筆消費：分攤的人也要一樣（Codex r3：一筆讀成付款人自己負擔 → 每人應負擔就變了）
     splits = {(tuple(sorted(it.participant_keys)) if it.participant_keys is not None else None,
                tuple(sorted(it.exclude_keys)), tuple(sorted(it.include_keys))) for it in ti.items}
-    return (None not in payers and len(set(payers)) == len(payers) and len(descs) == 1 and "" not in descs
-            and len(splits) == 1 and left == Counter({sum(Decimal(it.amount) for it in ti.items): 1}))
+    together = (None not in payers and len(set(payers)) == len(payers) and len(set(names)) == 1 and "" not in names
+                and len(splits) == 1 and left == Counter({sum(Decimal(it.amount) for it in ti.items): 1}))
+    return names if together else None
+
+
+def _in_text(ctx: Ctx, plan: IntentPlan, roster: Roster, mid: int) -> bool:
+    """這個人是傳訊者、被 @ 的人，或句子裡寫到他的暱稱／別名。"""
+    if mid == plan.sender_id or mid in plan.named \
+            or any(u in roster.by_user and roster.by_user[u]["member_id"] == mid for u in ctx.mentions):
+        return True                              # named：記帳當下剛加入的人（§5.4-D 2）
+    row = roster.by_id[mid]
+    text = norm_name(plan.user_text)
+    return any(n and norm_name(n) in text for n in [row["nickname_norm"], *json.loads(row["aliases"] or "[]")])
 
 
 def _multi(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent) -> Reply:
@@ -897,7 +951,10 @@ def _multi(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
     parsed = plan.parsed
     if ti.portions or ti.rest_weights:           # 指定金額／份數只支援單筆（§8.4a）：不默默平分
         return respond(db, settings, ctx, Reply([MULTI_SHARES], {"intent": "expense", "error": "multi_shares"}))
-    if not _multi_written(plan, ti):
+    with db.read() as conn:
+        roster = Roster(conn, ctx.group_id)
+    names = _multi_written(plan, ti, roster)
+    if names is None:
         return respond(db, settings, ctx, Reply([MULTI_MISMATCH], {"intent": "expense", "error": "multi_amounts"}))
     if err := _currency_error(plan):              # 整句只用一個幣別：混幣擋下（§5.5）
         return respond(db, settings, ctx, Reply([err], {"intent": "expense", "error": "guardrail"}))
@@ -908,26 +965,16 @@ def _multi(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
                    for it in ti.items]
     except AmountError as exc:
         return respond(db, settings, ctx, Reply([exc.message], {"intent": "expense", "error": "amount"}))
-    with db.read() as conn:
-        roster = Roster(conn, ctx.group_id)
     active = {r["member_id"] for r in roster.active}
     everyone = [r["member_id"] for r in roster.default]   # 沒寫誰分、「全部扣掉某人」：預設名單（已照編號排序）
     max_split = roster.max_split(settings)
-    mentioned = {roster.by_user[u]["member_id"] for u in ctx.mentions if u in roster.by_user}
-    text = norm_name(plan.user_text)
 
     def member(key: str | None) -> int | None:
         """LLM 給的 key → 成員；必須是啟用成員，而且是傳訊者、被 @ 的人或句子裡寫到的名字。"""
         if key is None or not key.startswith("m") or not key[1:].isdigit():
             return None
         mid = int(key[1:])
-        if mid not in active:
-            return None
-        if mid == plan.sender_id or mid in mentioned or mid in plan.named:   # named：記帳當下剛加入的人（§5.4-D 2）
-            return mid
-        row = roster.by_id[mid]
-        names = [row["nickname_norm"], *json.loads(row["aliases"] or "[]")]
-        return mid if any(n and norm_name(n) in text for n in names) else None
+        return mid if mid in active and _in_text(ctx, plan, roster, mid) else None
 
     def split(parts, excl, incl=()) -> list[int] | None | str:
         """None＝沒指定；"?"＝指定了但對不上（要問）。名單＋排除 → 名單扣掉排除的人（同單筆 _llm_ids）。
@@ -956,18 +1003,21 @@ def _multi(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: Tex
     top_payer = member(ti.payer_key) if ti.payer_key else plan.sender_id
     occurred = _date(plan, ti)
     items, unresolved = [], []
-    for idx, (it, amount) in enumerate(zip(ti.items, amounts)):
+    for idx, (it, amount, name) in enumerate(zip(ti.items, amounts, names)):
         payer = member(it.payer_key) if it.payer_key else top_payer
+        if payer is None:                        # 付款人對不上原文的人（「明付1000」）：不能默默記成傳訊的人付
+            text = MULTI_PAYER.format(n=idx + 1, name=(name or "這筆")[:40])
+            return respond(db, settings, ctx, Reply([text], {"intent": "expense", "error": "multi_payer"}))
         ids = split(it.participant_keys, it.exclude_keys, it.include_keys)
         if ids is None:
             ids = default
-        if payer is None or ids == "?" or not 1 <= len(ids) <= max_split:
+        if ids == "?" or not 1 <= len(ids) <= max_split:
             unresolved.append(idx)
             ids = []
         items.append(NewExpense(
-            payer_member_id=payer or plan.sender_id, participant_ids=ids, amount_minor=amount, currency=currency or "",
+            payer_member_id=payer, participant_ids=ids, amount_minor=amount, currency=currency or "",
             occurred_on=occurred, source="text", source_item_index=idx,
-            description=(it.description or "")[:40] or None))
+            description=(name or "")[:40] or None))
     payload = {"items": [choices.item_dict(i, []) for i in items], "unresolved": unresolved,
                "sender": plan.sender_id}
     if pick.foreign:                             # 不支援的幣別：先按「全部記成 預設幣別／TWD」才往下（不換算）
@@ -1033,6 +1083,232 @@ def multi_preview(conn, settings: Settings, ctx: Ctx, payload: dict) -> Reply:
         if msg is not None:
             reply.messages = [msg]
     return reply
+
+
+# ---- 多人一起付，模型卻反問「記成誰付的」（MP-03）：原文寫清楚了就直接出預覽卡，不然不給會記錯的按鈕 ----
+
+ASK_PAID_SUM = "付的加起來 {paid}，跟總額 {total} 對不上，要改哪個？"
+ASK_PAID_EACH = "總額多少、每個人各付了多少？"
+ASK_PAID_SPLIT = "這筆 {total} 要怎麼分？"
+SPLIT_BY_HAND = "請一位付款人記一筆，例：{example}"            # 沒有網頁可填時
+# 去掉品名、金額、付款、分攤子句後還剩這些字 → 可能在講誰分、誰先墊，不能默默當成全部分
+SPLIT_HINT_RE = re.compile(r"[分出攤均半除只不沒請給幫替代墊還欠各每剩其人誰算付我你他她]")
+PLAIN_WORDS = re.compile(r"(?:總共|一共|合計|總額|總計|共|是|的|了|跟|和|與|及|昨晚|今晚|今天|早上|中午|下午|晚上|剛剛|剛才"
+                         r"|喔|哦|噢|囉|啦|耶|謝謝|謝啦|感謝|麻煩大家|麻煩)+")
+WORD_SEPS = re.compile(r"[\s,;:。.!?、()（）]+")
+
+
+@dataclass
+class PaidTogether:
+    paid: dict[int, Decimal]             # 成員 → 原文寫他付的（同一個人寫了幾次＝加起來）
+    payments: list[tuple[int, Decimal, str | None]]
+    clean: bool                          # 每一段都看得懂、沒有人寫兩次
+    total: Decimal | None                # 總額；看不準＝None
+    total_written: bool                  # 總額是原文寫的（不是程式加出來的）
+    rest: Parsed                         # 去掉「誰付多少」之後的句子
+    name: str | None                     # 品名
+
+    @property
+    def adds_up(self) -> bool:
+        return self.clean and self.total_written and self.total == sum(self.paid.values())
+
+
+def _paid_together(ctx: Ctx, plan: IntentPlan, ti: TextIntent, roster: Roster) -> PaidTogether | None:
+    """原文寫明至少兩個人各付多少 → 讀出來；不是（含有人「整筆先付」）→ None，照原本的反問。"""
+    name = _paid_name(ti)
+    text = normalize(ctx.text)
+    read = read_payments(text, roster.names(), name or "")
+    if read.whole:
+        return None
+    clean, payments = read.clear, []
+    for p in read.found:
+        try:
+            row = who(roster, ctx, roster.by_id.get(plan.sender_id), p.who)
+        except EntryError:                       # 沒登記、已停用
+            clean = False
+            continue
+        payments.append((row["member_id"], p.amount, p.text))
+    paid: dict[int, Decimal] = {}
+    for mid, amount, _ in payments:
+        paid[mid] = paid.get(mid, Decimal(0)) + amount
+    if len(paid) < 2 or _advanced_by_other(ctx, plan, ti, roster, paid):
+        return None
+    rest = parse_entry(re.sub(r"(?<=分)[喔哦噢囉啦耶吧]+", "", read.rest), roster.names(), plan.today)   # 「大家平分喔」
+    total, written = _paid_total(ti, rest)
+    if total is None and not written:            # 完全沒寫總額 → 各人付的加總
+        total = sum(paid.values())
+    return PaidTogether(paid, payments, clean and len(paid) == len(payments) and not rest.fact_error,
+                        total, written, rest, name or _only_word(rest.description))
+
+
+def _advanced_by_other(ctx: Ctx, plan: IntentPlan, ti: TextIntent, roster: Roster, paid: dict) -> bool:
+    """每個選項都說是同一個人付的，句子裡有寫到他、卻沒寫他付多少（「阿明刷卡12000 我付4000 小王付4000」）
+    → 整筆是他先墊，後面是各自負擔：模型讀對了，不接手。"""
+    payers = {_key_id(o["payer"]) if o.get("payer") else plan.sender_id for _, o in ti.options}
+    if len(payers) != 1 or (mid := payers.pop()) in paid or mid not in roster.by_id:
+        return False
+    return "我" in plan.user_text if mid == plan.sender_id else _in_text(ctx, plan, roster, mid)
+
+
+def _paid_name(ti: TextIntent) -> str | None:
+    """模型給的品名（頂層，沒有就用選項、多筆的），去掉結尾的付款人加註「(我付2000)」；整句抄進來的不算。"""
+    names = [ti.description, *(o.get("description") for _, o in ti.options), *(it.description for it in ti.items)]
+    return next((n for d in names if d and (n := re.sub(r"\s*[（(][^（）()]*付[^（）()]*[）)]\s*$", "", d).strip())
+                 and not re.search(r"付\D{0,3}\d", n)), None)
+
+
+def _only_word(text: str | None) -> str | None:
+    return text if text and not WORD_SEPS.search(text) and not SPLIT_HINT_RE.search(text) else None
+
+
+def _paid_total(ti: TextIntent, rest: Parsed) -> tuple[Decimal | None, bool]:
+    """（總額, 原文有沒有寫數字）：剩下的句子裡唯一的數字；中文數字、k → 模型抄的原文寫法換算後相符。看不準 → None。"""
+    pool = rest.amount_pool
+    for amount, text in [(ti.amount, ti.amount_text), *((o.get("amount"), o.get("amount_text")) for _, o in ti.options)]:
+        if amount is not None and written_value(pool, text) == Decimal(amount):
+            m = find_written(pool, text)
+            return None if re.search(r"\d", pool[:m.start()] + pool[m.end():]) else Decimal(amount), True
+    numbers = {Decimal(n) for n in (*rest.candidates, *rest.numbers)}
+    if len(numbers) == 1 and len(rest.candidates) == 1:
+        return numbers.pop(), True
+    return None, bool(numbers or rest.amount_hint or re.search(r"\d", pool))
+
+
+def _wrong_payer(obj: dict, both: PaidTogether, sender: int | None) -> bool:
+    """這個選項按了會把別人付的錢記到一個人頭上：一筆帳只有一位付款人，金額卻比原文寫他付的多。
+    指定每人金額的讀法（「我 2000、阿明 1000 分擔」）也一樣：付款人仍是一個人付整筆，跟原文的「付」矛盾。"""
+    if obj.get("amount") is None:
+        return False
+    amount = Decimal(obj["amount"])
+    try:
+        payer = _mid(obj["payer"]) if obj.get("payer") else sender
+    except ValueError:
+        return False
+    if payer in both.paid:
+        return amount > both.paid[payer]
+    return amount in (both.total, sum(both.paid.values()))     # 沒寫他付錢，整筆卻算他付的
+
+
+def _paid_as_share(obj: dict, both: PaidTogether) -> bool:
+    """模型把「付」讀成「負擔」的選項：每人負擔的剛好就是原文寫他付的 → 不是另一種分法，判斷誰分時不看它。"""
+    parts = obj.get("portions") or []
+    if any(len(p["members"]) != 1 or p.get("weights") for p in parts) or (obj.get("rest") or {}).get("weights"):
+        return False
+    return len(parts) == len(both.paid) and {_key_id(p["members"][0]): Decimal(p["amount"]) for p in parts} == both.paid
+
+
+def _paid_split(ctx: Ctx, plan: IntentPlan, ti: TextIntent, roster: Roster, both: PaidTogether) -> dict | str | None:
+    """誰分：None＝沒寫（全部分）；{"participant_keys"／"exclude_keys"／…}＝模型讀到、跟原文對得上；"?"＝不確定（要問）。"""
+    default = {r["member_id"] for r in roster.default}
+    sender = roster.by_id[plan.sender_id]
+    try:                                         # 原文的分攤子句（規則讀的）
+        written = set(resolve_split(roster, ctx, sender, both.rest, len(roster.active))[1]) \
+            if not both.rest.error and (both.rest.split is None or not both.rest.split.loose) else None
+    except EntryError:
+        written = None
+    if written == default and not _plain_rest(both, ti, roster):
+        written = None                           # 還有看不懂的字（「小王沒吃」）：不能當成全部分
+    said = []                                    # 模型的讀法：頂層有寫就算一種，每個選項各算一種
+    if ti.participant_keys or ti.exclude_keys or ti.include_keys:
+        base = {_key_id(k) for k in ti.participant_keys} if ti.participant_keys else default
+        said.append((base - {_key_id(k) for k in ti.exclude_keys}) | {_key_id(k) for k in ti.include_keys})
+    said += [{_key_id(k) for k in o["participants"]} if o.get("participants") else default
+             for _, o in ti.options if not _paid_as_share(o, both)]
+    model = said[0] if said else default
+    if any(ids != model for ids in said) or None in model or not model:
+        return "?"
+    if written is None and model == default or written is not None and written != model:
+        return "?"                               # 原文有寫、模型沒讀到，或兩邊讀的不一樣
+    if model == default:
+        return None
+    seen = {roster.by_user[u]["member_id"] for u in ctx.mentions if u in roster.by_user}
+    if seen - model - set(both.paid) - {_key_id(k) for k in ti.exclude_keys}:
+        return "?"                               # @ 到的人沒出現在答案裡
+    named = {r["member_id"] for r in roster.active if _in_text(ctx, plan, roster, r["member_id"])}
+    if model <= named:
+        return {"participant_keys": [f"m{i}" for i in sorted(model)]}
+    if default - model <= named and model - default <= named:
+        return {"exclude_keys": [f"m{i}" for i in sorted(default - model)],
+                "include_keys": [f"m{i}" for i in sorted(model - default)]}
+    return "?"
+
+
+def _key_id(key: str) -> int | None:
+    try:
+        return _mid(key)
+    except ValueError:
+        return None
+
+
+def _plain_rest(both: PaidTogether, ti: TextIntent, roster: Roster) -> bool:
+    """剩下的字只有品名（可以多幾個形容的字）→ 沒有別的意思。"""
+    text = both.rest.description or ""
+    if len(text) >= 40 or both.rest.payer is not None:   # parse_entry 只留 40 字；「小王不用付」會被它當成付款人拿掉
+        return False
+    for t in (ti.amount_text, *(o.get("amount_text") for _, o in ti.options)):
+        if m := find_written(text, t):
+            text = text[:m.start()] + " " + text[m.end():]
+    words = [w for w in WORD_SEPS.split(text) if w and not PLAIN_WORDS.fullmatch(w)]
+    name = norm_name(both.name or "")
+    for w in map(norm_name, words):
+        if name and w in name:
+            continue
+        extra = w.replace(name, "") if name else w
+        if (len(words) > 1 and extra == w) or SPLIT_HINT_RE.search(extra) or any(n in extra for n in roster.names()):
+            return False
+    return True
+
+
+def _co_pay(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent, roster: Roster,
+            both: PaidTogether, pick: Pick, followup: FollowUp | None, confirmed: str | None) -> Reply:
+    """各人付的加起來＝總額、誰分也清楚 → 一位付款人一筆，走一句多筆（所有護欄照過、先出預覽卡）。
+    不然照問，但拿掉會記錯付款人的選項，加〔📝 用網頁填〕；剩不到兩個選項 → 只留網頁。"""
+    split = _paid_split(ctx, plan, ti, roster, both)
+    special = bool(ti.portions or ti.rest_weights or any(_obj_special(o) and not _paid_as_share(o, both) for _, o in ti.options)
+                   or len({norm_name(_drop_note(it.description)) for it in ti.items}) > 1)
+    if both.adds_up and both.name and split != "?" and not special:
+        items = [TextItem(both.name, _plain(a), f"m{mid}", amount_text=t) for mid, a, t in both.payments]
+        return _multi(db, settings, ctx, plan, dataclasses.replace(
+            ti, items=items, payer_key=None, needs_clarification=False,
+            **{"participant_keys": None, "exclude_keys": [], "include_keys": [], **(split or {})}))
+    known = pick.code is not None                # 幣別還沒決定：網頁會預設群組幣別，金額先不帶，讓他自己填
+    url = liff.prefill_url(
+        settings, ctx.group_id, amount=_plain(both.total) if known and both.total else None, currency=pick.code,
+        payers=[(mid, _plain(a) if known and both.clean else None) for mid, a in both.paid.items()],
+        splitters=None if split is None else [] if split == "?" else _split_ids(split, roster),
+        occurred_on=_date(plan, ti), description=both.name)
+    options = [(label, o) for label, o in _keep_top(ti.options, ti) if not _wrong_payer(o, both, plan.sender_id)]
+    if len(options) >= 2:
+        return _clarify(db, settings, ctx, plan, ti.clarification_reason or ASK_DEFAULT, options, followup, pick.code,
+                        confirmed, web=url)
+    paid = sum(both.paid.values())
+    if not both.clean or both.total is None:
+        question = ASK_PAID_EACH
+    elif both.total != paid:
+        question = ASK_PAID_SUM.format(paid=_show(paid), total=_show(both.total))
+    else:
+        question = ASK_PAID_SPLIT.format(total=_show(both.total))
+    if url is None:
+        mid, amount, _ = both.payments[0]
+        payer = "我" if mid == plan.sender_id else roster.label(mid)
+        question += SPLIT_BY_HAND.format(example=f"{both.name or '晚餐'} {_plain(amount)} {payer}付")
+    return _clarify(db, settings, ctx, plan, question, [], followup, pick.code, confirmed, web=url)
+
+
+def _drop_note(name: str | None) -> str:
+    m = PAYER_NOTE.fullmatch(name or "")
+    return m[1] if m else name or ""
+
+
+def _show(value: Decimal) -> str:
+    return f"{value.normalize():,f}"
+
+
+def _split_ids(split: dict, roster: Roster) -> list[int]:
+    if split.get("participant_keys"):
+        return [_mid(k) for k in split["participant_keys"]]
+    out = {_mid(k) for k in split["exclude_keys"]}
+    return sorted({r["member_id"] for r in roster.default} - out | {_mid(k) for k in split["include_keys"]})
 
 
 def _member_id(plan: IntentPlan, key: str | None, registered: set[int] | None = None) -> int | None:

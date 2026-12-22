@@ -34,6 +34,19 @@ def custom_card(seq, amount, payer, ids, split, desc, names=None, **kw):
                 split_note=split_note(split, amount, lambda m: names[m], "MYR"))
 
 
+def web_ask_preview(big: bool = False):
+    """多人一起付、加不起來（MP-03）：一句問題＋〔📝 用網頁填〕；big＝還有兩個以上合理選項時多一顆。"""
+    from .intent import ASK_CARD_HINT, ASK_PAID_SUM, WEB_LABEL
+    opts, note = [], None
+    said, question = "住宿 12000 阿明付 8000 小王付 3000", ASK_PAID_SUM.format(paid="11,000", total="12,000")
+    if big:
+        said, question = LONG_SAID, "8000 和 3000 是各自付的，還是只記其中一筆就好，另外那筆已經有人記過了？"
+        opts = [("o1", "只記 Christopher 8000"), ("o2", "只記帥哥馬克付的 3000"), ("cancel", "取消")]
+        note = ASK_CARD_HINT
+    return flex.choice_message("❓ 想確認一下", [f"你說：{said[:60]}"], question, opts, "Tok3n_preview", note=note,
+                               web=(WEB_LABEL, LIFF_URL))
+
+
 def split_ask_preview(big: bool = False):
     """分法的提問卡（§8.4a）：模型給的每種解讀＝按鈕；內文列每個解讀算出來的每人金額；可長按回覆。"""
     from .intent import SPLIT_HINT
@@ -173,6 +186,8 @@ def choice_preview(kind: str):
         return repay_preview("M還了 601", 4, None, 60100)
     if kind == "split_ask":
         return split_ask_preview()
+    if kind == "web_ask":
+        return web_ask_preview()
     return flex.choice_message("❓ 需要確認", ["需要確認：目前只支援平分"], "請照這個格式重打一次",
                                [("cancel", "取消")], "Tok3n_preview", "例：@我 晚餐 120 全部分")
 
@@ -595,6 +610,7 @@ def check_cases() -> dict:
                                                             "rest": [1, 2, 3, 4]}, "河岸晚餐", names=REAL)],
                                            "記帳"),
         "choice_split_ask": split_ask_preview(),
+        "choice_web_ask": web_ask_preview(),
         "delete_confirm": flex.delete_confirm_message(12, f"河岸晚餐 {format_money('MYR', 4938000)} 帥哥馬克 付"),
         "members": flex.members_message("👥 成員（全部分 3 人／設定 4 人，名單已確認）", members, ["未登記：Jenny"], "成員"),
         "spending": summary_preview("spending", names=REAL, realistic=True),
@@ -741,6 +757,7 @@ def stress_cases() -> dict:
             names=BIG8, review=True, notes=["⚠ 驗算不符"]), edit_url=LIFF_URL + "&e=9999")],
             f"記帳：#9999 {format_money('MYR', 99999999)}"),
         "choice_split_ask": split_ask_preview(big=True),
+        "choice_web_ask": web_ask_preview(big=True),
         **{f"setup_{k}": setup_preview(k, big=True) for k in (*SETUP_KINDS, "summary_web", "summary_web_coadmin")},
         **{f"purge_{k}": purge_preview(k, big=True) for k in PURGE_KINDS},
         **{f"member_{k}": member_preview(k, big=True) for k in MEMBER_KINDS},

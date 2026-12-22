@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from .. import entries, ledger, liff
 from ..config import Settings
 from ..currency import is_supported
-from ..context import Ctx, Reply, local_date, respond
+from ..context import Ctx, Reply, close_job, ensure_open, local_date, respond
 from ..db import Database
 from .common import entry_card, write
 from .expenses import _editable, edited_reply
@@ -46,9 +46,44 @@ def _read_split(segments: tuple[str, ...], lookup, is_name, currency: str, setti
     return ids, ledger.person_split(ids, fixed, weights)
 
 
+def _read_payers(segments: tuple[str, ...], lookup, is_name, currency: str, total: int, settings: Settings
+                 ) -> list[tuple[int, int]]:
+    """不只一人付（MP-04）：「付：」的每人一段 → [(付款人, 他付的金額)]，照訊息的順序。
+    訊息內容不可信，全部重驗：每段都要有金額（大於 0、照幣別的小數）、不重複、加總＝總額。"""
+    paid: list[tuple[int, int]] = []
+    for seg in segments:
+        part = liff.read_part(seg, is_name)     # 同「分：」：整段是名字（「John 2000」）→ 不往下拆＝沒寫金額
+        mid = lookup(part.name)
+        if part.amount is None:
+            raise entries.EntryError(f"{part.name} 沒有寫付多少，請重新填表")
+        try:
+            paid.append((mid, ledger.parse_amount_minor(part.amount, currency, max_minor=settings.max_amount_minor)))
+        except ledger.AmountError as exc:
+            raise entries.EntryError(f"{part.name} 付的金額：{exc.message}，請重新填表") from None
+    if len({m for m, _ in paid}) != len(paid):
+        raise entries.EntryError("付款人重複，請重新填表")
+    if (got := sum(v for _, v in paid)) != total:
+        raise entries.EntryError(f"每個人付的加起來 {ledger.format_amount(currency, got)}，"
+                                 f"跟總額 {ledger.format_amount(currency, total)} 不同，請重新填表")
+    return paid
+
+
+def _commit_payers(db: Database, settings: Settings, ctx: Ctx, items: list[ledger.NewExpense]) -> Reply:
+    """一位付款人一筆，同一個交易：任何一筆不過 → 全部不記，回錯誤卡。重送：ensure_open 擋（同 commit_text）。"""
+    try:
+        with db.write() as conn:
+            ensure_open(conn, ctx, settings)
+            reply = entries.items_reply(settings, *entries.commit_items(conn, settings, ctx, [(i, []) for i in items]))
+            close_job(conn, ctx, reply)
+            return reply
+    except entries._Abort as exc:
+        return _liff_error(settings, ctx, f"{exc}，請重新填表", "liff_entry")
+
+
 def liff_entry(db: Database, settings: Settings, ctx: Ctx, raw: str) -> Reply:
     """表單送出的「📝 記帳：…」（不用 @）：嚴格解析、成員照名字精確比對、不呼叫 LLM；
-    寫入跟文字記帳同一條路（entries.commit_text：同驗證、同交易、audit、webhook 重送不重複）。"""
+    寫入跟文字記帳同一條路（entries.commit_text：同驗證、同交易、audit、webhook 重送不重複）。
+    不只一人付（MP-04）→ 一位付款人記一筆，其他欄位都相同（_commit_payers）。"""
     try:
         e = liff.parse_message(raw)
     except liff.FormatError as exc:
@@ -66,7 +101,7 @@ def liff_entry(db: Database, settings: Settings, ctx: Ctx, raw: str) -> Reply:
             if row is None:
                 raise entries.EntryError(f"找不到啟用中的成員「{name}」，請重新填表")
             return row["member_id"]
-        payer = member(e.payer)
+        payer = member(e.payer) if not e.payers else None
         if not is_supported(e.currency):               # 支援清單（多幣別 §5.8）；指定金額要照幣別驗，先看
             raise entries.EntryError(f"不支援的幣別 {e.currency}，請重新填表")
         split = None
@@ -86,18 +121,27 @@ def liff_entry(db: Database, settings: Settings, ctx: Ctx, raw: str) -> Reply:
         if not today - timedelta(days=entries.DATE_PAST_DAYS) <= day <= today + timedelta(days=1):
             raise entries.EntryError(f"日期 {e.date} 太早或在未來（只能記 {entries.DATE_PAST_DAYS} 天內）")
         amount = ledger.parse_amount_minor(e.amount, e.currency, max_minor=settings.max_amount_minor)
-        ledger.check_split(amount, ids, split, e.currency)        # 共用分法驗證（§5.0）：錯誤照表單錯誤卡回
+        if e.payers:
+            if split and split["portions"]:
+                raise entries.EntryError("不只一人付的時候只能平分或照份數分，請重新填表")
+            paid = _read_payers(e.payers, member, lambda n: n in by_label, e.currency, amount, settings)
+        else:
+            paid = [(payer, amount)]
+        for _, part in paid:
+            ledger.check_split(part, ids, split, e.currency)      # 共用分法驗證（§5.0）：錯誤照表單錯誤卡回
     except entries.EntryError as exc:
         return respond(db, settings, ctx, _liff_error(settings, ctx, str(exc), "liff_entry"))
     except ledger.AmountError as exc:
         return respond(db, settings, ctx, _liff_error(settings, ctx, exc.message, "amount"))
     except ledger.LedgerError as exc:
         return respond(db, settings, ctx, _liff_error(settings, ctx, f"{exc}，請重新填表", "liff_split"))
-    item = ledger.NewExpense(
-        payer_member_id=payer, participant_ids=ids, amount_minor=amount, currency=e.currency,
-        occurred_on=day.isoformat(), source="text", source_item_index=0,
-        description=e.description or liff.DEFAULT_DESCRIPTION, split=split)
-    return respond(db, settings, ctx, entries.commit_text(db, settings, ctx, roster, item))
+    items = [ledger.NewExpense(
+        payer_member_id=mid, participant_ids=ids, amount_minor=part, currency=e.currency,
+        occurred_on=day.isoformat(), source="text", source_item_index=i,
+        description=e.description or liff.DEFAULT_DESCRIPTION, split=split) for i, (mid, part) in enumerate(paid)]
+    reply = (_commit_payers(db, settings, ctx, items) if e.payers
+             else entries.commit_text(db, settings, ctx, roster, items[0]))
+    return respond(db, settings, ctx, reply)
 
 
 def liff_edit(db: Database, settings: Settings, ctx: Ctx, raw: str) -> Reply:
