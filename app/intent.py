@@ -1093,6 +1093,7 @@ ASK_PAID_SPLIT = "這筆 {total} 要怎麼分？"
 SPLIT_BY_HAND = "請一位付款人記一筆，例：{example}"            # 沒有網頁可填時
 # 去掉品名、金額、付款、分攤子句後還剩這些字 → 可能在講誰分、誰先墊，不能默默當成全部分
 SPLIT_HINT_RE = re.compile(r"[分出攤均半除只不沒請給幫替代墊還欠各每剩其人誰算付我你他她]")
+NOT_SHARING = re.compile(r"[沒没不除]")                        # 有這些字就可能在講誰不分，寫在品名裡也要問
 PLAIN_WORDS = re.compile(r"(?:總共|一共|合計|總額|總計|共|是|的|了|跟|和|與|及|昨晚|今晚|今天|早上|中午|下午|晚上|剛剛|剛才"
                          r"|喔|哦|噢|囉|啦|耶|謝謝|謝啦|感謝|麻煩大家|麻煩)+")
 WORD_SEPS = re.compile(r"[\s,;:。.!?、()（）]+")
@@ -1249,6 +1250,12 @@ def _plain_rest(both: PaidTogether, ti: TextIntent, roster: Roster) -> bool:
         if m := find_written(text, t):
             text = text[:m.start()] + " " + text[m.end():]
     words = [w for w in WORD_SEPS.split(text) if w and not PLAIN_WORDS.fullmatch(w)]
+    # 模型可能把「小王沒吃」寫進品名：在不在品名裡都要看（MP-05）；成員名字本身的字不算（「不二」）
+    said = bare = " ".join(map(norm_name, words))
+    for n in sorted(roster.names(), key=len, reverse=True):
+        bare = bare.replace(n, " ")
+    if NOT_SHARING.search(bare) or (bare != said and SPLIT_HINT_RE.search(bare)):
+        return False
     name = norm_name(both.name or "")
     for w in map(norm_name, words):
         if name and w in name:

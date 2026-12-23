@@ -156,6 +156,42 @@ def test_name_note_date_currency_and_three_payers(ready, fake_line, fake_extract
     assert {(r["currency"], r["occurred_on"]) for r in expenses(ready)} == {("JPY", "2023-11-14")}
 
 
+@pytest.mark.parametrize("item, desc", [
+    ("公司晚餐 晚餐很棒", "晚餐"),                       # 品名前後多了形容的字
+    ("海底撈", "火鍋"),                                 # 模型換了說法，剩下的只有一個詞
+    ("分享餐", "分享餐"),                               # 品名本身有「分」
+    ("豪華分享餐", "分享餐"),
+    ("晚餐" + "好吃" * 18 + "喔", "晚餐"),              # 39 個字：沒有被截掉，看得完
+])
+def test_item_name_is_not_a_split_hint(ready, fake_line, fake_extractor, item, desc):
+    ask(ready, fake_extractor, item + "3000 我付2000 阿明付1000", description=desc)
+    assert confirm(ready, fake_line) == [(desc, 2000, 1, EVERYONE), (desc, 1000, 2, EVERYONE)]
+
+
+@pytest.mark.parametrize("names", [("晚餐", "晚餐"), ("晚餐(我付)", "晚餐(阿明付)")])
+def test_model_split_one_meal_into_items(ready, fake_line, fake_extractor, names):
+    """模型已經照付款人拆成兩筆、又反問：同一個品名（含付款人加註）＝同一筆消費，直接出預覽卡。"""
+    ask(ready, fake_extractor, DINNER, items=[
+        {"description": d, "amount": a, "payer": p, "participants": None, "exclude": []}
+        for d, a, p in zip(names, ("2000", "1000"), ("m1", "m2"))])
+    assert confirm(ready, fake_line) == DINNER_BILLS
+
+
+def test_payers_do_not_share(ready, fake_line, fake_extractor):
+    """付錢的兩個人都不分：剩下的小王、阿傑原文沒寫到，但拿掉的人都有寫 → 看得懂。"""
+    ask(ready, fake_extractor, DINNER + " 除了我跟阿明", exclude=["m1", "m2"])
+    assert confirm(ready, fake_line) == [("晚餐", 2000, 1, "3,4"), ("晚餐", 1000, 2, "3,4")]
+
+
+def test_payers_outside_default_list_are_added_back(ready, fake_line, fake_extractor):
+    """付錢的兩個人平常不在「全部分」裡，這次模型讀到大家都有：加回來的人原文都有寫 → 看得懂。"""
+    with ready.db() as conn:
+        conn.execute("UPDATE members SET in_default=0 WHERE member_id IN (1, 2)")
+        conn.commit()
+    ask(ready, fake_extractor, DINNER + " 大家都有吃", participants=["m1", "m2", "m3", "m4"])
+    assert confirm(ready, fake_line) == DINNER_BILLS
+
+
 def test_ambiguous_currency_still_asked_first(ready, fake_line, fake_extractor):
     ask(ready, fake_extractor, "晚餐$3000 我付2000 阿明付1000", *whole("3000", 1, 2))
     btns = choice_buttons(fake_line)
@@ -238,6 +274,9 @@ SPLIT_Q = "這筆 3,000 要怎麼分？"
     (DINNER + " 備註" + "很好吃" * 15 + "小王沒吃", [], {}, SPLIT_Q, "0"),                                   # 太長看不完
     (DINNER + " @Ujie", [], {}, SPLIT_Q, "0"),                                                              # @ 到的人
     (DINNER + " @Ujie", [], {"participants": ["m1", "m2"]}, SPLIT_Q, "0"),
+    (DINNER + " 有人沒吃", [], {"participants": ["m1", "m2", "m3"]}, SPLIT_Q, "0"),                         # 拿掉的阿傑原文沒寫到
+    (DINNER + " @Ustranger 沒吃", [], {"exclude": ["m3"]}, SPLIT_Q, "0"),                                   # @ 了沒登記的人，模型當成小王
+    (DINNER + " 除了我阿明小王阿傑", [], {"exclude": ["m1", "m2", "m3", "m4"]}, SPLIT_Q, "0"),              # 一個人都不剩
     (DINNER, [], {"extra": {"rest": {"members": ["m1", "m2"], "weights": [{"member": "m1", "weight": 2}]}}}, SPLIT_Q, None),
     (DINNER, [], {"items": [{"description": d, "amount": a, "payer": p, "participants": None, "exclude": []}
                             for d, a, p in (("晚餐", "2000", "m1"), ("酒", "1000", "m2"))]}, SPLIT_Q, None),
@@ -255,12 +294,67 @@ def test_unsure_split_goes_to_web(ready, fake_line, fake_extractor, text, option
     ("晚餐3000 我付2000 阿明付1000 路人付500", "1_2", None),                 # 有人對不到
     ("晚餐3000 服務費300 我付2300 阿明付1000", "1-2300_2-1000", None),        # 總額看不準
     ("晚餐三千 服務費300 我付2000 阿明付1000", "1-2000_2-1000", None),
+    ("晚餐3000 M300 我付2000 阿明付1000", "1-2000_2-1000", None),
 ])
 def test_unclear_amounts(ready, fake_line, fake_extractor, text, p, a):
     ask(ready, fake_extractor, text, *whole("3000", 1, 2), amount="3000", extra={"amount_text": "三千"})
     got = web(fake_line)
     assert got["labels"] == [WEB] and (got["q"]["p"], got["q"].get("a")) == (p, a)
     assert "總額多少、每個人各付了多少？" in texts(fake_line.replies[-1])
+
+
+def test_total_in_chinese_the_model_did_not_copy(ready, fake_line, fake_extractor):
+    """有寫總額「三千」、模型沒抄原文寫法：不能把各人付的加總 2900 當成總額帶進網頁。"""
+    ask(ready, fake_extractor, "晚餐三千 我付2000 阿明付900", *whole("3000", 1, 2), amount="3000")
+    only_web(ready, fake_line, "總額多少、每個人各付了多少？", p="1-2000_2-900", c="MYR", d="晚餐")
+
+
+@pytest.mark.parametrize("text", ["3000 我付2000 阿明付1000 小王沒吃", "晚餐 好吃 3000 我付2000 阿明付1000"])
+def test_leftover_words_are_not_the_name(ready, fake_line, fake_extractor, text):
+    """模型沒給品名：剩下的字不只是一個品名 → 不當品名，更不能因此當成全部分。"""
+    ask(ready, fake_extractor, text, description=None)
+    only_web(ready, fake_line, SPLIT_Q, p="1-2000_2-1000", s="0", c="MYR", a="3000")
+
+
+@pytest.mark.parametrize("text, desc", [
+    (DINNER + " 小王沒吃", "晚餐 小王沒吃"),
+    (DINNER + " 小王沒吃", "晚餐(小王沒吃)"),
+    (DINNER + " 小王没吃", "晚餐 小王没吃"),
+    ("晚餐小王沒吃3000 我付2000 阿明付1000", "晚餐小王沒吃"),
+    ("小王沒吃晚餐好吃3000 我付2000 阿明付1000", "小王沒吃晚餐"),        # 品名外還有別的字
+    ("3000 我付2000 阿明付1000 小王沒吃", "小王沒吃"),
+    (DINNER + " 有人不吃", "晚餐 有人不吃"),                             # 沒寫是誰
+    (DINNER + " 壽星除外", "晚餐 壽星除外"),
+    (DINNER + " 不二沒吃", "晚餐 不二沒吃"),
+    (DINNER + " 小王請客", "晚餐 小王請客"),                             # 名字＋分攤的字
+    (DINNER + " XiaoWang請客", "晚餐 XiaoWang請客"),                     # 英文名字不分大小寫
+    (DINNER + " 小王 出一半", "晚餐 小王 出一半"),                       # 分成兩個詞
+])
+def test_who_shares_written_into_the_name_still_asks(ready, fake_line, fake_extractor, text, desc):
+    """模型把「小王沒吃」寫進品名、又沒標出要排除誰 → 問怎麼分，不能默默把小王算進去（MP-05）。"""
+    ready.send("別名 不二", user="Uwang")
+    ready.send("別名 XiaoWang", user="Uwang")
+    ask(ready, fake_extractor, text, *whole("3000", 1, 2, description=desc), description=desc)
+    got = web(fake_line)
+    assert got["labels"] == [WEB] and got["q"]["s"] == "0" and SPLIT_Q in texts(fake_line.replies[-1])
+    assert expenses(ready) == []
+
+
+def test_who_shares_in_the_name_and_read_by_the_model(ready, fake_line, fake_extractor):
+    """品名裡有「小王沒吃」，模型也讀出是哪三個人分 → 照模型的分法出預覽卡，不多問。"""
+    desc = "晚餐 小王沒吃"
+    ask(ready, fake_extractor, DINNER + " 小王沒吃",
+        *whole("3000", 1, 2, description=desc, participants=["m1", "m2", "m4"]), description=desc)
+    assert confirm(ready, fake_line) == [(desc, 2000, 1, "1,2,4"), (desc, 1000, 2, "1,2,4")]
+
+
+@pytest.mark.parametrize("desc", ["阿明生日晚餐", "不二生日晚餐"])
+def test_member_name_in_the_item_name_is_fine(ready, fake_line, fake_extractor, desc):
+    """名字本身的「不」不算（長的名字先比，不會只認到「二」）。"""
+    for alias in ("二", "不二"):
+        ready.send("別名 " + alias, user="Uwang")
+    ask(ready, fake_extractor, desc + "3000 我付2000 阿明付1000", description=desc)
+    assert confirm(ready, fake_line) == [(desc, 2000, 1, EVERYONE), (desc, 1000, 2, EVERYONE)]
 
 
 def test_undecided_currency_leaves_amounts_blank(ready, fake_line, fake_extractor):
@@ -311,6 +405,19 @@ def test_option_without_payer_is_sender(ready, fake_line, fake_extractor):
     assert web(fake_line)["labels"] == ["我的 2000", "阿明的 900", WEB, "取消"]
 
 
+@pytest.mark.parametrize("amount, payers", [(None, ("m2", "m3")), ("12000", ("阿明", "小王"))],
+                         ids=["no_amount", "bad_payer"])
+def test_incomplete_options_are_kept_but_never_booked(ready, fake_line, fake_extractor, amount, payers):
+    """選項沒寫金額、付款人代號不合法：看不出會記錯誰 → 照留；按了再問，不會直接記。"""
+    ask(ready, fake_extractor, MISMATCH, opt("記阿明的", amount, payers[0]), opt("記小王的", amount, payers[1]),
+        description="住宿")
+    assert web(fake_line)["labels"] == ["記阿明的", "記小王的", WEB, "取消"]
+    acts = {b["action"]["label"]: b["action"].get("data") for b in buttons(fake_line.replies[-1]["messages"][0])}
+    n = len(fake_line.replies)
+    tap(ready, acts["記阿明的"])
+    assert len(fake_line.replies) == n + 1 and "❓" in fake_line.texts()[-1] and expenses(ready) == []
+
+
 def test_mentioned_people(ready, fake_line, fake_extractor):
     ask(ready, fake_extractor, DINNER + " @Ujie", participants=["m1", "m2", "m4"])          # 模型讀到 @ 的人
     assert confirm(ready, fake_line)[0] == ("晚餐", 2000, 1, "1,2,4")
@@ -321,9 +428,11 @@ def test_mentioned_people(ready, fake_line, fake_extractor):
     assert web(fake_line)["q"]["s"] == "0"
 
 
-def test_inactive_among_payers(ready, fake_line, fake_extractor):
+@pytest.mark.parametrize("text", ["晚餐3000 我付2000 小王付1000 阿明付500",
+                                  "晚餐3000 我付1500 阿明付500 小王付1000"])      # 停用的人夾在中間：後面的小王不能漏
+def test_inactive_among_payers(ready, fake_line, fake_extractor, text):
     ready.send("成員停用 阿明", user=ADMIN)
-    ask(ready, fake_extractor, "晚餐3000 我付2000 小王付1000 阿明付500", *whole("3000", 1, 3))
+    ask(ready, fake_extractor, text, *whole("3000", 1, 3))
     assert web(fake_line)["q"]["p"] == "1_3" and expenses(ready) == []
 
 
@@ -343,6 +452,7 @@ def test_plain_text_mode_has_link(ready, fake_line, fake_extractor):
 def test_plain_text_mode_with_options(ready, fake_line, fake_extractor):
     out = ask(ready, fake_extractor, MISMATCH, opt("阿明的 8000", "8000", "m2"), opt("小王的 3000", "3000", "m3"))
     assert f"{WEB}：https://liff.line.me/" in out and "・阿明的 8000" in out
+    assert out.splitlines()[-1] == intent_mod.ASK_CARD_HINT
     quick = [i["action"]["type"] for i in fake_line.replies[-1]["messages"][-1]["quickReply"]["items"]]
     assert quick == ["postback", "postback", "postback", "uri"]
 
@@ -448,6 +558,9 @@ def test_mixed_currency_and_unregistered(ready, fake_extractor):
     ("晚餐3000R付2000", [], False, False),                        # 英數名字要整個詞
     ("晚餐3000 幫 我付2000", [], False, False),
     ("晚餐 小明仔付2000", [("name", "2000")], True, False),       # 名字長的先比
+    ("我付2000付1000", [("me", "2000")], False, False),           # 第二個「付」緊接著、沒寫是誰
+    ("跟我付2000", [], False, False),                             # 句首的「跟」：不是我自己付
+    ("阿明付30% 我付2000 明仔付1000", [("me", "2000"), ("name", "1000")], False, False),   # 看不懂的在最前面：後面照讀
 ])
 def test_read_payments(text, found, clear, whole_):
     p = read_payments(text, ["明仔", "阿明", "小明仔", "r"], "晚餐")
@@ -472,6 +585,14 @@ def test_link_fits_line_limit(settings):
     assert len(q["p"][0].split("_")) == 12 and "a" in q and "d" not in q
     huge = link(settings, payers=[(10 ** 8 + i, "99999999.99") for i in range(60)])
     assert "&p=" not in huge and "&a=" not in huge                    # 付款人放不下 → 總額也不帶
+
+
+def test_link_uses_all_of_line_limit(settings):
+    """LINE 按鈕連結最多 1000 個字：剛好 1000 要帶得完整，1001 就少帶最後一項。"""
+    pad = 1000 - len(link(settings, payers=[(1, "1")]))
+    exact, over = (link(settings, payers=[(1, "1" * (1 + pad + n))]) for n in (0, 1))
+    assert len(exact) == 1000 and parse_qs(urlsplit(exact).query)["d"] == ["晚餐"]
+    assert len(over) < 1000 and "&on=" in over and "&d=" not in over
 
 
 def test_link_off(settings):
