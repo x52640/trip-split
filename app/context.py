@@ -44,6 +44,9 @@ class Ctx:
     # 「「奶奶」是一起分的人嗎？」按下後的重跑（RD-02）：卡片寫的「這筆由誰分」是規則算的 → 重跑也只用規則，
     # 不交給剛好恢復的模型（它可能又把這個詞當成新的人再問一次，或算出跟卡片不同的分法）
     rules_only: bool = False
+    # @ 引用機器人記帳卡：那張卡的帳號（quoted_id 只給被引用的圖片用）。改帳的句子 → entries.QuotedEntry；
+    # 判斷完不是要改這筆，worker 清掉它再走一次一般路由（QE-01）
+    quoted_seqs: tuple[int, ...] = ()
 
 
 @dataclass
@@ -97,6 +100,7 @@ def ensure_open(conn, ctx: Ctx, settings: Settings, check_budget: bool = True) -
 RESUME_CLOSED_BY = "closed_by_event"     # 舊版：「接著記這筆」被本事件出的下一題關掉時記在它 payload 的事件編號
 RESUME_NEXT_BY = "next_by_event"         # 「接著記這筆」底下本事件出了下一題（choices.create 記；close_job 看）
 RESUME_NEXT_CHOICE = "next_choice"       # 那題的編號（重跑時 restart_resume 作廢它）
+RESUME_ASKED = "asked"                   # 規則卡片按下、沒有加人（RD-04）：原本那張卡的 payload（inline_add.reopened）
 
 
 def restart_resume(conn, resume: str, event_id: str) -> None:
@@ -140,18 +144,22 @@ def close_job(conn, ctx: Ctx, reply: Reply) -> None:
 def resume_settled(conn, ctx: Ctx, result: dict | None) -> bool:
     """「接著記這筆」可以關了嗎——看事實，不只看有沒有 error：真的入帳（seq_nos／登記了還款），或這個事件出了
     下一題（按鈕題：choices.create 記的 next_by_event——第二段開始時 restart_resume 已清掉上一次嘗試的記號，
-    所以只會是這一次出的；打字回答的提問：result.clarify）。"""
+    所以只會是這一次出的；打字回答的提問：result.clarify）。
+    沒有加人的（RESUME_ASKED）：回覆不帶〔接著記這筆〕→ 這個事件有了結果就關，不留一張還能按的題。"""
     import json
     result = result or {}
+    row = conn.execute("SELECT payload FROM pending_choices WHERE choice_id=?", (ctx.resume,)).fetchone()
+    try:
+        go = json.loads(row["payload"]) if row is not None else {}
+    except (TypeError, ValueError):
+        go = {}
+    if RESUME_ASKED in go:
+        return True
     if "error" in result:
         return False
     if result.get("seq_nos") or (result.get("command") == "repay" and result.get("seq_no")) or result.get("clarify"):
         return True
-    row = conn.execute("SELECT payload FROM pending_choices WHERE choice_id=?", (ctx.resume,)).fetchone()
-    try:
-        return row is not None and json.loads(row["payload"]).get(RESUME_NEXT_BY) == ctx.event_id
-    except (TypeError, ValueError):
-        return False
+    return go.get(RESUME_NEXT_BY) == ctx.event_id
 
 
 def respond(db: Database, settings: Settings, ctx: Ctx, reply: Reply, check_budget: bool = False) -> Reply:

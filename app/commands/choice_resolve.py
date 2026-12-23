@@ -13,10 +13,14 @@ from .command_lines import run_lines
 from . import family
 
 
-def typed_choice(db: Database, settings: Settings, ctx: Ctx, text: str) -> Reply | Ctx | None:
+def typed_choice(db: Database, settings: Settings, ctx: Ctx, text: str):
     from .. import choices
     with db.read() as conn:
-        row = choices.latest_open(conn, ctx.group_id, ctx.user_id or "")
+        # 第二段重跑的原句（ctx.resume）不是在回答，不接續
+        going = inline_add.interrupted(conn, ctx) if ctx.resume is None else None
+        row = inline_add.reopened(conn, choices.latest_open(conn, ctx.group_id, ctx.user_id or ""))
+    if going is not None:
+        return resolve_choice(db, settings, ctx, going, inline_add.OPT_GO)
     if row is None:
         return None
     opt = choices.typed_option(row, text)
@@ -26,8 +30,8 @@ def typed_choice(db: Database, settings: Settings, ctx: Ctx, text: str) -> Reply
 
 
 def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: str):
-    """選了之後：取消／合併／分開／幣別 → 交易內記帳並結束事件；成員（規則路徑的新增卡）→ 回傳要重跑的 Ctx
-    （是名單上的某某、照現在的名單記這筆）或 inline_add.RuleRerun（加入之後重跑原句）；模型路徑 → learn.Resolved。"""
+    """選了之後：取消／合併／分開／幣別 → 交易內記帳並結束事件；成員（規則路徑的新增卡）→
+    inline_add.RuleRerun（重跑原句）；模型路徑 → learn.Resolved。"""
     import dataclasses
     import json
     from .. import choices
@@ -37,6 +41,9 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
         with db.write() as conn:
             ensure_open(conn, ctx, settings)
             row = choices.get(conn, ctx.group_id, token)
+            if (card := inline_add.reopened(conn, row)) is not row:     # 上次按下沒記到：照原本那張卡再按一次
+                inline_add.drop_next(conn, json.loads(row["payload"]))
+                row = card
             if row is not None and row["kind"] == inline_add.GO_KIND:
                 # 「接著記這筆」（記帳當下加人的第二段；含第一段做完就重啟、同一個按鈕事件重新排到）
                 out = inline_add.go_press(conn, settings, ctx, row, opt)

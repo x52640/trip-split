@@ -15,7 +15,11 @@ _MESSAGE_ID_RE = re.compile(r"^[0-9A-Za-z_-]{1,64}$")
 BUSY_TEXT = "目前處理中，請稍後再試，或改打文字記帳"
 TIMEOUT_TEXT = "處理逾時，請稍後再試"
 EXTRACT_FAILED_TEXT = "讀圖失敗，請稍後再試，或改打文字記帳"
+# 接在上面三句後面，只有讀收據記帳用（image_flow._retry_hint）；換匯收據、文字記帳不加
+RETRY_IMAGE_HINT = "\n長按那張收據照片按回覆，@我 再打一次"
+RETRY_RECENT_HINT = "\n照片不用重傳，照原句 @我 再打一次"      # 記最近 N 張：引用一張只會記那一張
 MIN_EXTRACT_SEC = 3       # 剩餘工作時間少於此值就不呼叫 LLM
+RULES_RESERVE_SEC = 2     # 文字理解逾時後，至少留給規則備援（或引用改帳退回一般路由）的秒數
 MIN_RETRY_SEC = 8         # 解析失敗重試需要的最少剩餘時間
 DOWNLOAD_WAIT_RESERVE = 10  # 等圖片下載時，至少留給 LLM 的秒數
 CLEANUP_INTERVAL_SEC = 60

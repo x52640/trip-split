@@ -14,7 +14,8 @@
   （settlement-report §5.1）。
 - 不寫 audit、不呼叫 LLM、不連網。合併結算（`merged`：base、每幣別的匯率來源、推演）的匯率同 LINE（choose_rates）：
   管理員匯率 → 換匯收據平均 → bot 最近一次查到的兆豐牌價（fx_live_quotes，標查詢時間）；有幣別選不到 → 只有原幣，
-  `fx_missing`／`fx_missing_codes` 提示設定匯率；換算後超過 2^53 → 只有原幣＋`fx_unsafe`。
+  `fx_missing`／`fx_missing_codes`，`fx_hint`＝頁面照著顯示的提示（教怎麼設；報告不用這欄）；
+  換算後超過 2^53 → 只有原幣＋`fx_unsafe`。
 - 群組結算幣別是幣別碼時 `settle_currency`＝那個代碼，頁面把合併結算放最前面；原幣分開設定時有匯率才附一份合併台幣。
 - 零小數幣別（`zero_decimal`）頁面不顯示小數。
 """
@@ -238,7 +239,8 @@ def build(conn, gs: Settings, group_id: str, me_id: int | None, now: datetime | 
     me_id：看的人（網頁帳本）；None＝不以任何人為視角（最終報告，settlement-report §5.6）。
     receipt_files＝True（只給報告用，不能送進 JSON 回應）：收據不簽網址，改在每筆帳多帶 `receipt_files`
     ＝[(驗過的檔案路徑, MIME)]，由報告在交易外轉檔內嵌；呼叫端已比對過旅程記號。"""
-    from .commands.settle_fx import TOO_BIG, lead_of, settle_rates, target_code   # 網頁不連網：兆豐只用 bot 最近查到的
+    from .commands.settle_fx import (   # 網頁不連網：兆豐只用 bot 最近查到的
+        TOO_BIG, lead_of, settle_rates, target_code, web_fx_hint)
     now = now or datetime.now(UTC)
     tzinfo = tz(gs)
     names = ledger.all_names(conn, group_id)
@@ -370,6 +372,7 @@ def build(conn, gs: Settings, group_id: str, me_id: int | None, now: datetime | 
         "settle_currency": setting or "original",
         "fx_missing": bool(fx_missing),
         "fx_missing_codes": fx_missing,
+        "fx_hint": web_fx_hint(conn, group_id, setting, fx_missing) if fx_missing else None,
         "fx_unsafe": unsafe_note,
         "zero_decimal": [c.code for c in currency.TABLE.values() if c.unit == 100],
         "expenses": expenses,

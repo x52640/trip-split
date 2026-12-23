@@ -36,8 +36,12 @@ NO_FX_NOTE_OTHER = ("{name}結算需要匯率（缺 {codes}）：要固定匯率
                     "或引用換匯收據照片 @我 匯率；下面先用原幣分開結算")
 NO_FX_CARD_OTHER = "⚠ {name}結算缺 {codes} 匯率（先把結算幣別改成 {base} 再設），先用原幣分開"
 # 沒有兆豐牌價的幣別（印度盧比等）缺「美金↔當地幣」那一段：任何成員都能提，管理員確認後生效
-NO_USD_NOTE = ("{code} 還沒有匯率，結算會換不成 {base}。請引用美金換{name}的換匯收據 @我 匯率，"
+NO_USD_NOTE = ("{code} 還沒有匯率，結算會換不成 {base}。請{where}引用美金換{name}的換匯收據 @我 匯率，"
                "或打：@我 匯率 1 USD = {example} {typed}（管理員確認後生效）")
+# 網頁帳本的提示（人不在聊天室，寫明「在群組」）；前面可能還有 NO_USD_NOTE 的句子，結尾 NO_FX_WEB_END 自己一行
+NO_FX_WEB = ("結算成 {base} 需要匯率（缺 {codes}）：管理員在群組 @我 匯率 {code} 數字（1 {code} = ? {base}），"
+             "或引用換匯收據照片 @我 匯率。")
+NO_FX_WEB_END = "下面先用原幣分開結算。"
 FIX_OTHER = "要固定請先把群組結算幣別改成 {base}，再請管理員設定匯率"
 
 
@@ -255,9 +259,10 @@ def needs_live(conn, settings: Settings, group_id: str, target=None) -> bool:
     return False
 
 
-def no_usd_text(code: str, base: str) -> str:
+def no_usd_text(code: str, base: str, where: str = "") -> str:
     c = cur.get(code)
-    return NO_USD_NOTE.format(code=code, base=base, name=c.name, example=c.usd_example, typed=cur.typed(code))
+    return NO_USD_NOTE.format(code=code, base=base, name=c.name, example=c.usd_example, typed=cur.typed(code),
+                              where=where)
 
 
 def no_usd_note(conn, settings: Settings, group_id: str, code: str) -> str | None:
@@ -291,6 +296,15 @@ def no_fx_note(base: str, missing: list[str], short: bool = False, group_base: s
     else:
         tpl = NO_FX_CARD if short else NO_FX_NOTE
     return tpl.format(name=cur.name(base), codes="、".join(missing), code=missing[0], base=base)
+
+
+def web_fx_hint(conn, group_id: str, base: str, missing: list[str]) -> str:
+    """網頁帳本缺匯率的提示：缺「美金↔當地幣」的幣別各一句、其他缺的合成一句、最後一句結尾，每句一行。"""
+    rest, no_usd = split_missing(conn, group_id, missing)
+    lines = [no_usd_text(c, base, where="在群組") + "。" for c in no_usd]
+    if rest:
+        lines.append(NO_FX_WEB.format(base=base, codes="、".join(rest), code=rest[0]))
+    return "\n".join([*lines, NO_FX_WEB_END])
 
 
 def settle_rates(conn, settings: Settings, group_id: str, exps, target=None, live=None):

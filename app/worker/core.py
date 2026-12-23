@@ -344,7 +344,7 @@ class CoreMixin:
         finally:
             inline_add.RULE_RESUME.reset(token)
 
-    async def _expire(self, job, payload: dict) -> None:
+    async def _expire(self, job, payload: dict, hint: str = "") -> None:
         def expire() -> bool:
             with self.db.write() as conn:
                 row = conn.execute("SELECT state FROM event_jobs WHERE webhook_event_id=?",
@@ -355,7 +355,7 @@ class CoreMixin:
                 return True
 
         if await asyncio.to_thread(expire):
-            await self._deliver(job, payload, Reply([TIMEOUT_TEXT]))
+            await self._deliver(job, payload, Reply([TIMEOUT_TEXT + hint]))
 
     # ---- LLM 名額 ----
 

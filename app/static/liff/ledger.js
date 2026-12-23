@@ -216,12 +216,12 @@ function repayCard(snap) {
   return own.find((d) => d.transfers.length) || null;
 }
 
+/* 缺匯率的提示：文字由伺服器組好（settle_fx.web_fx_hint，幣別規則只在那裡）；快照沒有 fx_hint → 只說缺什麼、不教指令。 */
 function noFxText(snap) {
   if (snap.fx_unsafe) return snap.fx_unsafe + "。";
+  if (snap.fx_hint) return snap.fx_hint;
   const codes = snap.fx_missing_codes && snap.fx_missing_codes.length ? snap.fx_missing_codes : ["外幣"];
-  const base = snap.settle_currency;
-  return "結算成 " + base + " 需要匯率（缺 " + codes.join("、") + "）：管理員在群組 @我 匯率 " + codes[0] + " 數字（1 " +
-    codes[0] + " = ? " + base + "），或引用換匯收據照片 @我 匯率。下面先用原幣分開結算。";
+  return "結算成 " + snap.settle_currency + " 需要匯率（缺 " + codes.join("、") + "），下面先用原幣分開結算。";
 }
 
 function noFxHint(snap) {

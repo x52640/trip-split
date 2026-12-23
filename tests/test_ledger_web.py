@@ -465,15 +465,20 @@ def test_js_sections_order():
               " L.sectionsInOrder({settle_currency: 'original', fx_missing: true}, [], O, '原幣'),"
               " [L.rateLine, L.rateNote].map((f) => f({rates: [{label: '匯率 X', note: 'N'}]})),"
               " [L.rateLine, L.rateNote].map((f) => f({rates: [{label: 'X', note: null}, {label: 'Y', note: 'N'}]})),"
-              " L.sectionsInOrder({settle_currency: 'JPY', fx_missing: true, fx_missing_codes: ['KRW']}, [], O, '原幣'),"
+              " L.sectionsInOrder({settle_currency: 'JPY', fx_missing: true, fx_missing_codes: ['KRW'],"
+              "  fx_hint: '甲\\n乙'}, [], O, '原幣'),"
               " L.transferEmpty({currency: 'TWD', offset: true}), L.transferEmpty({currency: 'TWD', offset: false}),"
-              " [L.fmt(120000, 'JPY'), L.fmt(120050, 'JPY'), L.fmt(120000, 'TWD'), L.fmt(-125000000000, 'IDR')]]))")
+              " [L.fmt(120000, 'JPY'), L.fmt(120050, 'JPY'), L.fmt(120000, 'TWD'), L.fmt(-125000000000, 'IDR')],"
+              " L.noFxText({settle_currency: 'JPY', fx_missing: true, fx_missing_codes: ['KRW']}),"
+              " L.noFxText({settle_currency: 'JPY', fx_unsafe: '過大', fx_hint: '甲'})]))")
     out = json.loads(subprocess.run(["node", "-e", script, str(JS)], capture_output=True, text=True,
                                     check=True).stdout)
     assert out[0] == ["T", "原幣", "O"]
     assert out[1][0].startswith("結算成 TWD 需要匯率") and out[1][1:] == ["O"]
     assert out[2] == ["O", "T"] and out[3] == ["O"]
     assert out[4] == ["用的匯率：X", "N"] and out[5] == ["用的匯率：X；Y", "N"]
-    assert out[6][0].startswith("結算成 JPY 需要匯率（缺 KRW）：管理員在群組 @我 匯率 KRW 數字") and out[6][1:] == ["O"]
+    assert out[6] == ["甲\n乙", "O"]                                                     # 伺服器組好的字照著顯示
+    assert out[10] == "結算成 JPY 需要匯率（缺 KRW），下面先用原幣分開結算。"                 # 快照沒有 fx_hint 也不壞
+    assert out[11] == "過大。"
     assert out[7] == "換算成 TWD 後不用轉帳" and out[8] == "已結清 🎉"                    # §5.4（LINE 與網頁同措辭）
     assert out[9] == ["1,200", "1,200.50", "1,200.00", "−1,250,000,000"]                  # 零小數幣別不顯示小數

@@ -5,11 +5,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .. import currency, entries, group_conf, learn, liff
+from .. import currency, entries, group_conf, learn, ledger, liff
 from ..config import Settings
 from ..context import Ctx, Reply, respond
 from ..db import Database
-from ..entries import EntryPlan
+from ..entries import EntryPlan, QuotedEntry
 from ..text_parser import normalize
 
 from .common import (
@@ -37,6 +37,9 @@ from . import family, joint_settle, member_card, readd
 HELP_WORDS = {"", "說明", "help", "幫助", "用法", "?"}
 SETUP_WORDS = {"設定", "群組設定", "設置", "settings", "setting"}
 LEARNED_WORDS = {"學到的", "學到什麼", "學到的說法"}
+# 句子自己寫了編號：任何位置的 #N，或「改 5 金額 390」「刪 5」（# 可省略的固定格式）→ 引用的帳不算
+HAS_SEQ = re.compile(r"#\s*\d|^(?:改|修改)\s*\d+\s+(?:金額|幣別|日期|付款人|收款人|分|說明)|^(?:刪|刪除)\s*\d+$")
+BARE_SEQ = re.compile(r"^(?:改|修改)\s*(\d{1,9})$")
 # 新增打字指令時，也要在 llm_coverage.py 登記 LLM 的對應（tests/test_llm_coverage.py 會檢查）
 
 
@@ -115,6 +118,9 @@ def run(db: Database, settings: Settings, ctx: Ctx, llm: bool = True) -> Reply |
         return respond(db, settings, ctx, card_check_reply())
     if text in ("卡片檢查 12人", "卡片檢查 12", "卡片檢查12人", "卡片檢查12") and _is_global_owner(settings, ctx):  # 12 人版
         return respond(db, settings, ctx, card_check12_reply())
+    if llm and EDIT_RE.match(text) and not HAS_SEQ.search(text) and (seqs := _quoted_entries(db, ctx, text)):
+        # @ 引用記帳卡或已記帳的收據打「改 …」沒寫 #N ＝改引用的那筆（QE-01）；收據照舊由記帳規劃先擋沒登記的人
+        return QuotedEntry(seqs) if ctx.quoted_seqs else free_text(db, settings, ctx, quote_entry=True)
     if llm and ctx.user_id and not ctx.quoted_id and defers(db, ctx, text):
         return free_text(db, settings, ctx)       # 固定指令開頭但參數是口語（「我是 Remus, 別名 R」）→ 交給 LLM
     if text == "別名" or text.startswith("別名 "):
@@ -163,6 +169,16 @@ def run(db: Database, settings: Settings, ctx: Ctx, llm: bool = True) -> Reply |
     return free_text(db, settings, ctx, quote_entry=llm)
 
 
+def _quoted_entries(db: Database, ctx: Ctx, text: str) -> list[int]:
+    """引用的記帳卡，或已記帳（沒刪除）的收據是哪幾筆；都不是、或「改 2」而裡面有 #2（照編號開那筆）→ []。"""
+    seqs = list(ctx.quoted_seqs)
+    if not seqs and ctx.quoted_id:
+        with db.read() as conn:
+            seqs = ledger.image_seqs(conn, ctx.group_id, ctx.quoted_id)
+    bare = BARE_SEQ.match(text)
+    return [] if bare and int(bare[1]) in seqs else seqs
+
+
 def _quotes_image(db: Database, ctx: Ctx) -> bool:
     """引用的是收據照片：「分開算」說的是那張收據，不是一起結算。（引用機器人的提問在 worker 就先當回答處理了。）"""
     if not ctx.quoted_id:
@@ -176,7 +192,11 @@ def _quotes_image(db: Database, ctx: Ctx) -> bool:
 
 def free_text(db: Database, settings: Settings, ctx: Ctx, quote_entry: bool = False):
     """不是固定指令：記帳規劃／交給 LLM 理解（IntentPlan）。
-    quote_entry：@ 引用已記帳的收據 → entries.QuotedEntry（worker 走引用記帳卡改帳；image-custom-split §5.2）。"""
+    quote_entry：@ 引用記帳卡（剛好一筆）、已記帳的收據 → entries.QuotedEntry（worker 走引用記帳卡改帳；
+    image-custom-split §5.2、QE-01）。"""
+    text = normalize(ctx.text)
+    if quote_entry and len(ctx.quoted_seqs) == 1 and not HAS_SEQ.search(text) and not entries.RECENT_N.fullmatch(text):
+        return QuotedEntry(list(ctx.quoted_seqs))
     outcome = entries.plan(db, settings, ctx, quote_entry=quote_entry)
     if isinstance(outcome, Reply):
         return respond(db, settings, ctx, outcome)
