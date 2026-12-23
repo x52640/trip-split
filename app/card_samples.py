@@ -176,6 +176,8 @@ def choice_preview(kind: str):
         return flex.choice_message("👤 找不到成員「阿名」", ["你剛剛說：晚餐 120 阿名付 全部分"], "你是指誰？",
                                    [("m2", "阿明"), ("m4", "阿傑"), ("cancel", "取消")], "Tok3n_preview",
                                    "也可以直接打名字，例：@我 阿明")
+    if kind == "maybe_name":
+        return maybe_name_preview()
     if kind == "options":
         return options_preview("錢的事怎樣了", ["看我要付/收多少", "看大家花了多少", "看結算"])
     if kind == "repay_confirm":
@@ -190,6 +192,18 @@ def choice_preview(kind: str):
         return web_ask_preview()
     return flex.choice_message("❓ 需要確認", ["需要確認：目前只支援平分"], "請照這個格式重打一次",
                                [("cancel", "取消")], "Tok3n_preview", "例：@我 晚餐 120 全部分")
+
+
+def maybe_name_preview(big: bool = False):
+    """「晚餐 400 奶奶 分」奶奶不在名單上（RD-02；跟 inline_add.rule_card 同一份內容）；big＝長名字、三個相近的人。"""
+    from .inline_add import maybe_view
+    if big:
+        view = maybe_view("Chri", LONG_SAID[:60], 12, [(1, "Christopher Alexander"), (2, "Christina Wong"),
+                                                       (3, "超級長的暱稱二十個字以內的人")], [])
+    else:
+        view = maybe_view("奶奶", "晚餐 400 奶奶 分", 4, [], [])
+    title, read, question, options, note = view
+    return flex.choice_message(title, read, question, options, "Tok3n_preview", note=note, stack=True)
 
 
 def foreign_preview(code: str, desc: str, amounts: list[int], payer: str = "Mark", split: str = "全部 4 人",
@@ -617,8 +631,8 @@ def check_cases() -> dict:
         "spending": summary_preview("spending", names=REAL, realistic=True),
         "personal": summary_preview("personal", names=REAL, realistic=True),
         "pending": summary_preview("pending", names=REAL, realistic=True),
-        **{f"choice_{k}": choice_preview(k) for k in ("list", "multi", "member", "options", "foreign_receipt",
-                                                       "quote_edit")},
+        **{f"choice_{k}": choice_preview(k) for k in ("list", "multi", "member", "maybe_name", "options",
+                                                       "foreign_receipt", "quote_edit")},
         "choice_repay_confirm": repay_preview("Remy Hsiung 給了阿明同學 12345", 2, 3, 1234500, names=REAL),
         "choice_repay_options": repay_preview("Remy Hsiung 幫阿明同學付了 12345", 2, 3, 1234500, True, names=REAL),
         "learned": flex.learned_message(learned_items(3), "🧠 學到的說法"),
@@ -698,6 +712,7 @@ def stress_cases() -> dict:
                                              "你是指誰？", [("m1", "Christopher Alexander"), ("m2", "Christina"),
                                                          ("m3", "Chris"), ("m4", "Christoph"), ("cancel", "取消")],
                                              "Tok3n_stress"),
+        "choice_maybe_name": maybe_name_preview(big=True),
         "choice_foreign": foreign_preview("MXN", "超級豪華海鮮大餐含龍蝦帝王蟹與香檳塔", [99999999],
                                           "Christopher", "帥哥馬克、Christopher、阿明"),
         "choice_foreign_receipt": foreign_preview("OTHER", "Restoran Nasi Kandar Pelita Jalan Ampang", [99999999]),

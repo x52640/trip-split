@@ -13,6 +13,8 @@
   （題目 kind 仍是 `member`，存原句、原句時間、出卡前選定的圖片訊息編號）。按加入 → `rule_press()` 建人、題目換成
   「接著記這筆」（`vm_go`，payload 標 `rule`）→ 回 `RuleRerun` 讓 worker 照一般路由重跑原句（`Ctx.resume`、
   `Ctx.images`）；`RULE_RESUME` 讓送出前照第二段的三種結果組回覆（`finish()`）。
+  「晚餐 400 奶奶 分」不確定奶奶是不是人名（`plan._ask_maybe`；RD-02）→ 同一種題目、另一個長相（`maybe_view()`），多一顆
+  〔不是，全部分〕；按下哪一顆都只用規則重跑（`Ctx.rules_only`），跟卡片寫的「這筆由誰分」才會一致。
 
 對使用者不說「虛擬成員」「代加入」（§5.0）；不知道性別，句子用名字本身（同 VM-04）。
 """
@@ -32,13 +34,14 @@ from .config import Settings
 from .context import RESUME_NEXT_CHOICE, Ctx, Reply
 from .db import utc_iso
 from .extractor.base import ALSO, MAX_NEW_PEOPLE, TEMP_KEY_RE
-from .text_parser import norm_name
+from .text_parser import norm_name, normalize
 
 KIND = "vm_new"                 # pending_choices.kind：新增卡（含「一個一個問」的那張）
 GO_KIND = "vm_go"               # pending_choices.kind：接著記這筆
 TEMP = re.compile(TEMP_KEY_RE)
 OPT_ALL, OPT_NAMED, OPT_NEW, OPT_GO = "all", "named", "new", "go"
 RULE_KIND = "member"            # pending_choices.kind：規則路徑的新增卡（沿用「你是指誰？」的題目種類）
+OPT_NOT = "not"                 # 〔不是，全部分〕（「「奶奶」是一起分的人嗎？」；RD-02）
 OPT_NOW = "now"                 # 〔照現在的名單記這筆〕（按下時名字已被別人先加）
 GO_OPTIONS = [(OPT_GO, "接著記這筆"), ("cancel", "取消這筆")]
 ONLY_ASKER = "只有記這筆的人能按（按的人會負責這位的帳款）"
@@ -627,6 +630,33 @@ def _rule_line(info: dict, name: str) -> str:
     return f"這筆寫的是全部分。{name}也一起分嗎？"
 
 
+def _maybe(pl: dict) -> dict | None:
+    """「「奶奶」是一起分的人嗎？」這種題目（plan._ask_maybe）的資料；一般的新增卡 → None。"""
+    info = pl.get("split") or {}
+    return info if info.get("row") == "maybe" else None
+
+
+def maybe_view(name: str, shown: str, n: int, cands: list[tuple[int, str]], reasons: list[str]):
+    """「晚餐 400 奶奶 分」的卡（RD-02）→（標題, 內文, 問句, 按鈕, 說明）。reasons：不能加入的原因（有就不出加入按鈕）；
+    〔不是，全部分〕一定在：名單滿了、名字不能用時，這個詞本來就可能只是說明。"""
+    options: list[tuple[str, str]] = []
+    if not reasons:
+        options += [(OPT_ALL, _fit(f"是，加入{name}（之後全部分也算）", "是，加入（之後全部分也算）")),
+                    (OPT_NAMED, _fit(f"是，加入{name}（只在指定時才算）", "是，加入（只在指定時才算）"))]
+    read = [f"你說：{shown}", *reasons]
+    if options:
+        read.append(f"選「是」＝這筆只有{name}分")
+    if cands:
+        read.append("選「是名單上的…」＝這筆只有那位分")
+    read.append(f"選「不是」＝這筆全部分（現在 {n} 人），「{name}」當說明")
+    options += [(f"m{mid}", _fit(f"是名單上的「{c}」", f"是「{c}」")) for mid, c in cands]
+    options += [(OPT_NOT, "不是，全部分"), ("cancel", "取消")]
+    note = "只有記這筆的人能按"
+    if not reasons:
+        note += f"；加入後由你負責（幫{name}處理帳款，不代表替{name}付錢）"
+    return f"「{name}」是一起分的人嗎？", read, "這筆要怎麼分？", options, note
+
+
 def rule_card(conn, settings: Settings, ctx: Ctx, pl: dict) -> Reply:
     """規則路徑的新增卡（§5.4-F；同模型路徑那張卡的長相）。分法對到 B 表的列（plan.split_info）決定第三行與加入按鈕：
     N 人分只出人數對得上的那一顆，對不上就不出加入按鈕（有相近名字照舊只問「你是指誰？」，沒有回「對不上」那句）。
@@ -651,6 +681,7 @@ def rule_card(conn, settings: Settings, ctx: Ctx, pl: dict) -> Reply:
         if settings.settle_flex and (msg := choice_message(title, read, question, options, token, note=note)):
             reply.messages = [msg]
         return reply
+    maybe = _maybe(pl) is not None
     roster = Roster(conn, ctx.group_id)
     reasons = []
     if bad := _bad_nickname(name):
@@ -679,16 +710,20 @@ def rule_card(conn, settings: Settings, ctx: Ctx, pl: dict) -> Reply:
         question = "你是指名單上的人嗎？"
         note = "只有記這筆的人能按"
     options += [(f"m{mid}", _fit(f"是名單上的「{n}」", f"是「{n}」")) for mid, n in cands]
-    if not options:                     # 不能加、也沒有候選：不出題目，講原因＋按鈕
+    if maybe:
+        title, read, question, options, note = maybe_view(name, pl["shown"], info["n"], cands, reasons)
+    elif not options:                   # 不能加、也沒有候選：不出題目，講原因＋按鈕
         actions = [MEMBERS_BUTTON] if full else [family_action(settings, ctx.group_id)]
         return with_action(settings, Reply(["\n".join([title, *read])], {"intent": "expense", "error": "cannot_add"}),
                            actions, "orange")
-    options.append(("cancel", "取消"))
+    else:
+        options.append(("cancel", "取消"))
     token = choices.create(conn, ctx, RULE_KIND, pl, options)
     text = "\n".join([title, *read, question, *[f"・{label}" for opt, label in options if opt != "cancel"]])
     reply = Reply([text], {"choice": RULE_KIND, "choice_id": token, "new_people": [name]},
                   quick=choice_quick(token, options))
-    if settings.settle_flex and (msg := choice_message(title, read, question, options, token, note=note)):
+    if settings.settle_flex and (msg := choice_message(title, read, question, options, token, note=note,
+                                                       stack=maybe)):
         reply.messages = [msg]
     if reasons:                         # 不能加但有候選：卡片之外再附一顆按鈕（名字問題／12 人滿了）
         extra = with_action(settings, Reply(["要加新的人：" + ("先看成員名單" if full else "換一個名字")], {}),
@@ -719,6 +754,7 @@ def _rerun_ctx(ctx: Ctx, user_id: str, pl: dict, text: str, resume: str | None =
     images = pl.get("images")
     return dataclasses.replace(ctx, text=text, user_id=user_id, mentions=list(pl["mentions"]), quoted_id=pl["quoted"],
                                images=tuple(images) if images is not None else None, resume=resume,
+                               rules_only=_maybe(pl) is not None,
                                **({"event_at": said, "said_at": said} if said else {}))
 
 
@@ -730,14 +766,21 @@ def rule_rerun(ctx: Ctx, token: str, user_id: str, go: dict, first: bool) -> Rul
 
 def rule_press(conn, settings: Settings, ctx: Ctx, row, payload: dict, opt: str):
     """規則路徑的新增卡按下（choice_resolve 已確認是發問的人、題目開著、選項存在）。
-    加入 → 第一段（建人、題目換成「接著記這筆」）→ RuleRerun；是名單上的某某／照現在的名單記這筆 → 關題、重跑原句
-    （Ctx）。名字已被別人先加 → 不套用、不重跑，改出〔照現在的名單記這筆〕〔取消〕。回 Reply 時呼叫端結束事件。"""
+    加入 → 第一段（建人、題目換成「接著記這筆」）→ RuleRerun；是名單上的某某／照現在的名單記這筆／不是，全部分 → 關題、
+    重跑原句（Ctx）。名字已被別人先加 → 不套用、不重跑，改出〔照現在的名單記這筆〕〔取消〕。回 Reply 時呼叫端結束事件。"""
     if opt in (OPT_ALL, OPT_NAMED):
         return _rule_join(conn, settings, ctx, row, payload, opt == OPT_ALL)
     if not choices.close(conn, row, "done"):
         return Reply([DONE], {"error": "choice"})
     text = payload["text"]
-    if opt != OPT_NOW:
+    if opt == OPT_NOT:
+        text = _maybe(payload)["no_text"]
+    elif opt != OPT_NOW and (maybe := _maybe(payload)):     # 只換緊貼「分」的那一處（說明裡可能有同一個詞）
+        name = next(c["name"] for c in payload["candidates"] if f"m{c['id']}" == opt)
+        words = normalize(text).split(" ")
+        words[maybe["at"]] = words[maybe["at"]].replace(payload["name"], name, 1)
+        text = " ".join(words)
+    elif opt != OPT_NOW:
         name = next(c["name"] for c in payload["candidates"] if f"m{c['id']}" == opt)
         text = text.replace(payload["name"], name, 1)
     return _rerun_ctx(ctx, row["user_id"], payload, text)
@@ -761,6 +804,7 @@ def _rule_join(conn, settings: Settings, ctx: Ctx, row, payload: dict, together:
         return added.error
     go = {"rule": True, "text": payload["text"], "mentions": payload["mentions"], "quoted": payload["quoted"],
           "said_at": payload.get("said_at"), "images": payload.get("images"), "by_event": ctx.event_id,
+          "split": payload.get("split"),
           "added": _notice(conn, gid, added, [], together, {}), "options": GO_OPTIONS}
     now = datetime.now(UTC)
     hit = conn.execute("UPDATE pending_choices SET kind=?, payload=?, expires_at=? WHERE choice_id=? AND state='open'",
@@ -780,6 +824,8 @@ def _taken_card(conn, settings: Settings, ctx: Ctx, payload: dict, owner) -> Rep
     who = ledger.label(by) if by is not None else "別人"
     title = f"{name}剛剛已經由{who}加入（之後全部分{'算' if owner['in_default'] else '不算'}{name}）。"
     read = [f"你說：{payload['shown']}"]
+    if _maybe(payload):                 # 這種題目問的是「這筆誰分」：重跑原句＝只有他，跟算不算進全部分無關
+        read.append(f"照現在的名單記＝這筆只有{payload['name']}分")
     question = "這筆要照現在的名單記嗎？"
     options = [(OPT_NOW, "照現在的名單記這筆"), ("cancel", "取消")]
     token = choices.create(conn, ctx, RULE_KIND, {**payload, "taken": owner["member_id"]}, options)

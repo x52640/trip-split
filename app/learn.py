@@ -50,6 +50,7 @@ class Resolved:
     said_at: str | None = None
     named: tuple[int, ...] = ()
     added: dict | None = None
+    answer: str = ""               # 按下的按鈕字（IntentPlan.answer）
 
 
 # ---- 正規化與相似度 ----

@@ -155,7 +155,8 @@ def currency_choice(db: Database, settings: Settings, ctx: Ctx, item: NewExpense
 def member_choice(db: Database, settings: Settings, ctx: Ctx, exc: UnknownMember, info: dict | None = None,
                   images: list[str] | None = None) -> Reply:
     """名單上沒有這個名字（規則路徑；virtual-members §5.4-F）：出新增卡（加入／是名單上的某某／取消）。
-    info：分法對到 §5.4-B 的哪一列（plan.split_info）；images：出卡前選定的圖片訊息編號（重跑只用這幾張）。
+    info：分法對到 §5.4-B 的哪一列（plan.split_info），或「可能是人名」的題目（plan._ask_maybe）；
+    images：出卡前選定的圖片訊息編號（重跑只用這幾張）。
     按了之後用原句（或換成選的名字）照一般路由重跑；「今天」照原句那則訊息的時間。"""
     from ..inline_add import MAX_CANDIDATES
     if not ctx.user_id:

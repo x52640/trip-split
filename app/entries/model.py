@@ -81,6 +81,7 @@ class EntryPlan:
     text_fallback: IntentPlan | None = None
     # 使用者除了選圖（引用、「記最近 N 張」）之外有沒有寫字（@提及也算）：有寫 → 模型的疑問可能是分法，一律先問（IS-04）
     wrote: bool = False
+    answer: str = ""                  # 按下的按鈕字（見 IntentPlan.answer）
 
     def constraints(self) -> CommandConstraints:
         """給讀圖模型的 fixed：只剩原文明寫的幣別（付款人、分攤者、金額、描述都交給模型；§5.2）。"""
@@ -98,6 +99,7 @@ class IntentPlan:
     # 記帳當下剛加入（或按「是名單上的某某」換上去）的成員：視同句子裡有寫到（virtual-members §5.4-D 2；
     # 用 label 加入的人名字不在原句，否則過不了多筆的「有被提到」護欄）
     named: frozenset[int] = frozenset()
+    answer: str = ""                  # 按下的按鈕字：等於使用者自己打的回答，名單沒確認時一起比對名字（RD-01）
     # 傳完圖直接打字（image-custom-split §5.2 Q5）：可以先問「剛才傳的收據要用這組分法嗎？」。
     # plan(lookback=False)（按了題目的答案、學到的說法第二段、〔另記一筆〕）→ False，不再問
     recent_image: bool = True
