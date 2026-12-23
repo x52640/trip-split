@@ -162,7 +162,7 @@ def test_use_receipt_goes_quote_path(ready, fake_extractor):
     assert len(fake_extractor.calls) == 1 and fake_extractor.calls[0]["text"] == "R 230 M 160"   # 重新讀圖、原句
     assert linked(ready) == {"501": 1} and len(expenses(ready)) == 1
     assert shares(ready) == {"Remus": 23000, "阿明": 16000}
-    assert ready.rows("SELECT state FROM pending_choices WHERE kind=?", (KIND,))[0][0] == "done"
+    assert ready.rows("SELECT state FROM pending_choices WHERE choice_id=?", (token,))[0][0] == "done"
 
 
 def test_use_receipt_waits_for_download(ready, fake_extractor):

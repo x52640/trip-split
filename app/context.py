@@ -100,7 +100,7 @@ def ensure_open(conn, ctx: Ctx, settings: Settings, check_budget: bool = True) -
 RESUME_CLOSED_BY = "closed_by_event"     # 舊版：「接著記這筆」被本事件出的下一題關掉時記在它 payload 的事件編號
 RESUME_NEXT_BY = "next_by_event"         # 「接著記這筆」底下本事件出了下一題（choices.create 記；close_job 看）
 RESUME_NEXT_CHOICE = "next_choice"       # 那題的編號（重跑時 restart_resume 作廢它）
-RESUME_ASKED = "asked"                   # 規則卡片按下、沒有加人（RD-04）：原本那張卡的 payload（inline_add.reopened）
+RESUME_ASKED = "asked"                   # 沒有加人的卡按下（RD-04、RD-05）：原本那張卡的 payload（inline_add.reopened）
 
 
 def restart_resume(conn, resume: str, event_id: str) -> None:

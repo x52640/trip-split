@@ -34,8 +34,9 @@ def _done() -> Reply:
 
 def _retry_hint(ctx: Ctx, plan: EntryPlan) -> str:
     """讀收據記帳忙碌、逾時、失敗時接在回覆後面：怎麼再試一次（圖還在暫存，不用重傳）。
-    沒有圖的記帳不加；按卡片按鈕接著記的（ctx.resume）也不加——回覆已經附〔接著記這筆〕。"""
-    if plan.mode == "text_llm" or ctx.resume is not None:
+    沒有圖的記帳不加；加人後接著記的（RULE_RESUME）也不加——回覆已經附〔接著記這筆〕。"""
+    from .. import inline_add
+    if plan.mode == "text_llm" or inline_add.RULE_RESUME.get() is not None:
         return ""
     # 看 mode 不只看張數：引用一張又寫「記最近 2 張」＝只記引用那張
     return RETRY_RECENT_HINT if plan.mode == "recent" and plan.count > 1 else RETRY_IMAGE_HINT

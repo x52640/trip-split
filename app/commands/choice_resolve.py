@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .. import inline_add, learn, ledger
+from .. import clarify, inline_add, learn, ledger
 from ..config import Settings
 from ..context import Ctx, Reply, close_job, ensure_open, respond
 from ..db import Database
@@ -31,12 +31,12 @@ def typed_choice(db: Database, settings: Settings, ctx: Ctx, text: str):
 
 def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: str):
     """選了之後：取消／合併／分開／幣別 → 交易內記帳並結束事件；成員（規則路徑的新增卡）→
-    inline_add.RuleRerun（重跑原句）；模型路徑 → learn.Resolved。"""
+    inline_add.RuleRerun（重跑原句）；模型出的卡 → learn.Resolved 或 UseReceipt（題目換成「接著記這筆」）。
+    其他種類關題與寫入都在這一個交易。"""
     import dataclasses
     import json
     from .. import choices
-    from ..entries import (Ask, _Abort, ask_reply, commit_items, image_queue, items_reply, receipt_ask, recent_pick,
-                          recent_receipt)
+    from ..entries import Ask, _Abort, ask_reply, commit_items, image_queue, items_reply, receipt_ask, recent_pick
     try:
         with db.write() as conn:
             ensure_open(conn, ctx, settings)
@@ -100,12 +100,16 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 reply = Reply([block], {"choice": kind, "error": "merge_too_large"})   # 不關題：還能選「分開記」
                 close_job(conn, ctx, reply)
                 return reply
+            if kind in inline_add.MODEL_KINDS:            # 要離開交易才做得完：不先關題，重啟後同一個事件接著做（RD-05）
+                if kind == "options":
+                    _learn_choice(conn, settings, ctx, row, payload, opt)
+                elif kind == "ask":                       # 記帳提問的答案按鈕（§7.5）：不學習
+                    clarify.forget_text(conn, ctx.group_id, row["user_id"], payload["text"])
+                return inline_add.model_go(conn, ctx, row, payload, opt)
             if not choices.close(conn, row, "done"):
                 reply = Reply(["這題已經處理過了"], {"choice": kind, "error": "choice"})
                 close_job(conn, ctx, reply)
                 return reply
-            if kind == recent_receipt.KIND:               # 傳完圖直接打字的卡（Q5）：引用那張圖重跑原句，或照文字意圖記
-                return recent_receipt.press(ctx, row, payload, opt)
             if kind == "multi":
                 return _resolve_multi(conn, settings, ctx, row, payload, opt)
             if kind == recent_pick.KIND:                  # 記最近 N 張＋每人金額／總額：照這句記選的那一張（Q3）
@@ -129,25 +133,6 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 reply = _resolve_repay(conn, settings, ctx, row, payload, opt)
                 close_job(conn, ctx, reply)
                 return reply
-            if kind == "options":                         # 語義不明的選項：記住（發問者本人選的才記）→ 照一般意圖跑
-                full = payload["resolved"][opt]
-                label = dict(payload["options"])[opt]
-                learned = None
-                if ctx.user_id == row["user_id"]:
-                    learned = learn.learn(conn, settings, ctx, payload["llm_text"], payload["sender"], full,
-                                          payload["choices"])
-                learn.log_event(settings, "chosen", text=payload["llm_text"], choice=label,
-                                resolved=learn.describe(full), learned=learned is not None)
-                return learn.Resolved(learn.resolved_ctx(ctx, payload["text"], row["user_id"], payload["mentions"]),
-                                      full, said_at=payload.get("said_at"))
-            if kind == "ask":                             # 記帳提問的答案按鈕（§7.5）：用原句跑一般記帳路徑（不學習）
-                from .. import clarify
-                clarify.forget_text(conn, ctx.group_id, row["user_id"], payload["text"])
-                return learn.Resolved(learn.resolved_ctx(ctx, payload["text"], row["user_id"], payload["mentions"]),
-                                      payload["resolved"][opt],
-                                      amount_confirmed=opt in (payload.get("confirmed") or []),
-                                      said_at=payload.get("said_at"),
-                                      answer=dict(payload["options"])[opt])
             if kind == "command":                         # 執行：用發問者身分、同一套指令函式（權限、驗證照舊）
                 as_creator = dataclasses.replace(ctx, user_id=row["user_id"], mentions=payload["mentions"],
                                                  quoted_id=None)
@@ -186,6 +171,16 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
             return reply
     except _Abort as exc:
         return respond(db, settings, ctx, Reply([str(exc)], {"error": "ledger"}))
+
+
+def _learn_choice(conn, settings: Settings, ctx: Ctx, row, payload: dict, opt: str) -> None:
+    """語義不明的選項：記住（發問者本人選的才記）。跟換題目同一個交易，重啟後接著做時不再學一次。"""
+    full = payload["resolved"][opt]
+    learned = None
+    if ctx.user_id == row["user_id"]:
+        learned = learn.learn(conn, settings, ctx, payload["llm_text"], payload["sender"], full, payload["choices"])
+    learn.log_event(settings, "chosen", text=payload["llm_text"], choice=dict(payload["options"])[opt],
+                    resolved=learn.describe(full), learned=learned is not None)
 
 
 def _image_of(kind: str, payload: dict) -> str | None:

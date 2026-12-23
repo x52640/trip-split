@@ -59,7 +59,7 @@ def card(conn, settings: Settings, ctx: Ctx, user_text: str, obj: dict, image: t
 
 
 def press(ctx: Ctx, row, payload: dict, opt: str):
-    """choice_resolve 已確認題目開著、選項存在、按的人可以選，並已關題（取消另外處理）。
+    """choice_resolve 已確認題目開著、選項存在、按的人可以選，題目已換成「接著記這筆」（取消另外處理）。
     〔用剛才的收據〕→ UseReceipt（原句＋引用那張圖，用發問者身分、「今天」照原句時間）；其他 → learn.Resolved。"""
     from .. import learn
     said = payload["said_at"]
