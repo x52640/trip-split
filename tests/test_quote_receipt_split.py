@@ -12,6 +12,7 @@ import pytest
 
 from app.extractor import ExtractorError
 from app.worker import TIMEOUT_TEXT
+from app.worker.events import RETRY_IMAGE_HINT
 
 from .conftest import GROUP, image_at, post_events, receipt, result
 
@@ -246,7 +247,7 @@ def test_model_unavailable_no_rule_fallback(ready, fake_extractor):
     upload(ready)
     fake_extractor.results = [ExtractorError("timeout"), ExtractorError("timeout")]
     out = ready.send("R 100, M 80", quoted="501")
-    assert out == TIMEOUT_TEXT and expenses(ready) == [] and "金額寫了不只一個" not in out
+    assert out == TIMEOUT_TEXT + RETRY_IMAGE_HINT and expenses(ready) == [] and "金額寫了不只一個" not in out
 
 
 def test_roster_not_ready_only_when_expanding_default(bot, fake_extractor):

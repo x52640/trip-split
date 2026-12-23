@@ -10,6 +10,7 @@ from app import intent as intent_mod
 from app import worker as worker_mod
 from app.entries import NO_SIGNAL
 from app.extractor import ExtractorError
+from app.worker.events import RETRY_IMAGE_HINT
 
 from .conftest import ADMIN, cmd_event, image_at, intent, post_events, receipt, result
 
@@ -269,7 +270,7 @@ def test_slot_pool_of_three(ready, fake_extractor):
     assert len(fake_extractor.text_calls) == 3
     post_events(ready.client, [cmd_event("P4", "全部分", quoted="500")])
     ready.client.portal.call(worker.process_available)
-    assert ready.line.texts()[-1] == worker_mod.BUSY_TEXT   # 池滿：讀圖回忙碌
+    assert ready.line.texts()[-1] == worker_mod.BUSY_TEXT + RETRY_IMAGE_HINT   # 池滿：讀圖回忙碌
     assert len(ready.line.replies) == before + 2
     fake_extractor.text_gate.set()
     ready.drain()

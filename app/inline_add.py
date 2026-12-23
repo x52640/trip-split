@@ -13,6 +13,10 @@
   （題目 kind 仍是 `member`，存原句、原句時間、出卡前選定的圖片訊息編號）。按加入 → `rule_press()` 建人、題目換成
   「接著記這筆」（`vm_go`，payload 標 `rule`）→ 回 `RuleRerun` 讓 worker 照一般路由重跑原句（`Ctx.resume`、
   `Ctx.images`）；`RULE_RESUME` 讓送出前照第二段的三種結果組回覆（`finish()`）。
+  沒有加人的三種按鈕（是名單上的某某、不是，全部分、照現在的名單記這筆；RD-04）也換成 `vm_go`，存**換好名字的那句**，
+  所以按下後重啟，同一個事件會接著記完。差別是 payload 帶 `asked`（原本那張卡）：回覆照一般記帳（不經 `RULE_RESUME`，
+  不會說「已加入」，也不出〔接著記這筆〕）；這個事件一有結果就關題；事件沒有結果就結束（逾時、出錯）→ `reopened()`
+  讓原本那張卡可以再按。
   「晚餐 400 奶奶 分」不確定奶奶是不是人名（`plan._ask_maybe`；RD-02）→ 同一種題目、另一個長相（`maybe_view()`），多一顆
   〔不是，全部分〕；按下哪一顆都只用規則重跑（`Ctx.rules_only`），跟卡片寫的「這筆由誰分」才會一致。
 
@@ -31,7 +35,7 @@ from datetime import UTC, datetime, timedelta
 
 from . import choices, ledger, virtual
 from .config import Settings
-from .context import RESUME_NEXT_CHOICE, Ctx, Reply
+from .context import RESUME_ASKED, RESUME_NEXT_CHOICE, Ctx, Reply
 from .db import utc_iso
 from .extractor.base import ALSO, MAX_NEW_PEOPLE, TEMP_KEY_RE
 from .text_parser import norm_name, normalize
@@ -599,18 +603,23 @@ def go_press(conn, settings: Settings, ctx: Ctx, row, opt: str):
         return again(ctx, row["choice_id"], row["user_id"], payload, first=True)   # 不回「已經處理過了」
     if row["user_id"] != (ctx.user_id or ""):
         return Reply([ONLY_ASKER], {"choice": GO_KIND, "error": "choice"})
-    if opt not in (OPT_GO, "cancel"):           # 原本新增卡上的按鈕又被按（第一段已經做過）
+    if opt not in (OPT_GO, "cancel") or RESUME_ASKED in payload:    # 原本新增卡上的按鈕又被按（第一段已經做過）
         return Reply([DONE], {"choice": GO_KIND, "error": "choice"})
     if err := choices.check(row, settings, ctx, opt):
         return Reply([err], {"choice": GO_KIND, "error": "choice"})
     if opt == "cancel":
         choices.close(conn, row, "cancelled")
-        if nxt := payload.get(RESUME_NEXT_CHOICE):   # 第二段出了但沒送出的下一題（〔接著記這筆〕還開著＝沒送出）
-            conn.execute("UPDATE pending_choices SET state='cancelled', resolved_at=? WHERE choice_id=? AND state='open'",
-                         (choices.now_iso(), nxt))
+        drop_next(conn, payload)
         head = (payload.get("added") or {}).get("head")
         return Reply(["好，這筆不記了" + (f"（{head}，名單上照樣有）" if head else "")], {"choice": GO_KIND, "opt": opt})
     return again(ctx, row["choice_id"], row["user_id"], payload, first=False)
+
+
+def drop_next(conn, go: dict) -> None:
+    """第二段出了但沒送出的下一題（「接著記這筆」還開著＝沒送出）→ 作廢，不然打字回答還會對到它、再記一筆。"""
+    if nxt := go.get(RESUME_NEXT_CHOICE):
+        conn.execute("UPDATE pending_choices SET state='cancelled', resolved_at=? WHERE choice_id=? AND state='open'",
+                     (choices.now_iso(), nxt))
 
 
 # ---- F：規則路徑 ----
@@ -737,23 +746,24 @@ def rule_card(conn, settings: Settings, ctx: Ctx, pl: dict) -> Reply:
 
 @dataclass
 class RuleRerun:
-    """規則路徑按下後要重跑的原句（worker 照一般路由跑 ctx）。resume＝「接著記這筆」題目編號（加入之後才有）；
-    added＝加入通知（finish() 用；第一次才有完整的，之後只有記不成時的開頭）。"""
+    """規則路徑按下後要重跑的原句（worker 照一般路由跑 ctx）。resume＝「接著記這筆」題目編號；
+    added＝加入通知（finish() 用；第一次才有完整的，之後只有記不成時的開頭）；None＝沒有加人，回覆照一般記帳。"""
     ctx: Ctx
     resume: str | None = None
     added: dict | None = None
 
 
-# 規則路徑第二段（重跑原句）進行中：worker 送出回覆前照第二段的三種結果組回覆（delivery._deliver → finish）
+# 規則路徑加人之後的第二段（重跑原句）進行中：worker 送出回覆前照第二段的三種結果組回覆（delivery._deliver → finish）
 RULE_RESUME: contextvars.ContextVar[RuleRerun | None] = contextvars.ContextVar("rule_resume", default=None)
 
 
 def _rerun_ctx(ctx: Ctx, user_id: str, pl: dict, text: str, resume: str | None = None) -> Ctx:
-    """原句（或換好名字的原句）用發問者身分重跑：「今天」照原句時間、只用題目存的圖片。"""
+    """原句（或換好名字的原句）用發問者身分重跑：「今天」照原句時間、只用題目存的圖片；
+    打字回答時引用的記帳卡（quoted_seqs）跟這句無關，不帶過去。"""
     said = pl.get("said_at")
     images = pl.get("images")
     return dataclasses.replace(ctx, text=text, user_id=user_id, mentions=list(pl["mentions"]), quoted_id=pl["quoted"],
-                               images=tuple(images) if images is not None else None, resume=resume,
+                               quoted_seqs=(), images=tuple(images) if images is not None else None, resume=resume,
                                rules_only=_maybe(pl) is not None,
                                **({"event_at": said, "said_at": said} if said else {}))
 
@@ -766,12 +776,10 @@ def rule_rerun(ctx: Ctx, token: str, user_id: str, go: dict, first: bool) -> Rul
 
 def rule_press(conn, settings: Settings, ctx: Ctx, row, payload: dict, opt: str):
     """規則路徑的新增卡按下（choice_resolve 已確認是發問的人、題目開著、選項存在）。
-    加入 → 第一段（建人、題目換成「接著記這筆」）→ RuleRerun；是名單上的某某／照現在的名單記這筆／不是，全部分 → 關題、
-    重跑原句（Ctx）。名字已被別人先加 → 不套用、不重跑，改出〔照現在的名單記這筆〕〔取消〕。回 Reply 時呼叫端結束事件。"""
+    加入 → 第一段（建人、題目換成「接著記這筆」）→ RuleRerun；是名單上的某某／照現在的名單記這筆／不是，全部分 → 不建人，
+    其他一樣（存換好名字的那句）。名字已被別人先加 → 不套用、不重跑，改出〔照現在的名單記這筆〕〔取消〕。回 Reply 時呼叫端結束事件。"""
     if opt in (OPT_ALL, OPT_NAMED):
         return _rule_join(conn, settings, ctx, row, payload, opt == OPT_ALL)
-    if not choices.close(conn, row, "done"):
-        return Reply([DONE], {"error": "choice"})
     text = payload["text"]
     if opt == OPT_NOT:
         text = _maybe(payload)["no_text"]
@@ -783,7 +791,7 @@ def rule_press(conn, settings: Settings, ctx: Ctx, row, payload: dict, opt: str)
     elif opt != OPT_NOW:
         name = next(c["name"] for c in payload["candidates"] if f"m{c['id']}" == opt)
         text = text.replace(payload["name"], name, 1)
-    return _rerun_ctx(ctx, row["user_id"], payload, text)
+    return _rule_go(conn, ctx, row, payload, text, {RESUME_ASKED: payload, "options": []})
 
 
 def _rule_join(conn, settings: Settings, ctx: Ctx, row, payload: dict, together: bool):
@@ -802,10 +810,15 @@ def _rule_join(conn, settings: Settings, ctx: Ctx, row, payload: dict, together:
     if added.error is not None:
         choices.close(conn, row, "done")
         return added.error
-    go = {"rule": True, "text": payload["text"], "mentions": payload["mentions"], "quoted": payload["quoted"],
+    return _rule_go(conn, ctx, row, payload, payload["text"],
+                    {"added": _notice(conn, gid, added, [], together, {}), "options": GO_OPTIONS})
+
+
+def _rule_go(conn, ctx: Ctx, row, payload: dict, text: str, extra: dict) -> RuleRerun:
+    """題目換成「接著記這筆」（同 _to_go，但存的是要重跑的那句）→ 第二段。"""
+    go = {"rule": True, "text": text, "mentions": payload["mentions"], "quoted": payload["quoted"],
           "said_at": payload.get("said_at"), "images": payload.get("images"), "by_event": ctx.event_id,
-          "split": payload.get("split"),
-          "added": _notice(conn, gid, added, [], together, {}), "options": GO_OPTIONS}
+          "split": payload.get("split"), **extra}
     now = datetime.now(UTC)
     hit = conn.execute("UPDATE pending_choices SET kind=?, payload=?, expires_at=? WHERE choice_id=? AND state='open'",
                        (GO_KIND, json.dumps(go, ensure_ascii=False), utc_iso(now + timedelta(minutes=choices.EXPIRE_MIN)),
@@ -813,6 +826,27 @@ def _rule_join(conn, settings: Settings, ctx: Ctx, row, payload: dict, together:
     if hit != 1:
         raise _Gone()
     return rule_rerun(ctx, row["choice_id"], row["user_id"], go, first=True)
+
+
+def interrupted(conn, ctx: Ctx) -> str | None:
+    """這個事件上次做完第一段就重啟 → 它的「接著記這筆」題目編號（打字回答「阿明」重新排到時用；按鈕自己帶編號）。"""
+    row = conn.execute("SELECT choice_id FROM pending_choices WHERE group_id=? AND kind=? AND state='open' "
+                       "AND json_extract(payload, '$.by_event')=?", (ctx.group_id, GO_KIND, ctx.event_id)).fetchone()
+    return row["choice_id"] if row is not None else None
+
+
+def reopened(conn, row):
+    """沒有加人的「接著記這筆」，按下的那個事件已經結束、題目卻沒有關成 done＝這筆沒記到（重啟太久而過期、逾時、出錯）
+    → 當成原本那張卡（還開著就每顆按鈕照舊能按），不回「已經處理過了」。其他（含那個事件還在處理、就是這個事件）→ 原樣。"""
+    if row is None or row["kind"] != GO_KIND or row["state"] == "done":
+        return row
+    go = json.loads(row["payload"])
+    if RESUME_ASKED not in go:
+        return row
+    job = conn.execute("SELECT state FROM event_jobs WHERE webhook_event_id=?", (go["by_event"],)).fetchone()
+    if job is not None and job["state"] in ("queued", "processing"):
+        return row
+    return {**dict(row), "kind": RULE_KIND, "payload": json.dumps(go[RESUME_ASKED], ensure_ascii=False)}
 
 
 def _taken_card(conn, settings: Settings, ctx: Ctx, payload: dict, owner) -> Reply:

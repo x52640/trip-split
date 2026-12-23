@@ -4,11 +4,16 @@
 from __future__ import annotations
 
 import dataclasses
+import json
+import re
+import shutil
+import subprocess
 from fractions import Fraction
+from pathlib import Path
 
 import pytest
 
-from app import currency, fx_rates, group_conf, ledger, setup
+from app import currency, fx_rates, group_conf, ledger, report, setup
 from app import fx_receipt as fr
 from app import settle as st
 from app.commands import settle_fx
@@ -395,6 +400,69 @@ def test_missing_note_on_card_and_personal(ready, monkeypatch):
         s = gs(ready, ready.client.app_state.settings)
         note = settle_fx.settle_rate(conn, s, GROUP, ledger.settle_expenses(conn, GROUP))[2]
     assert note == ASK + "；下面先用原幣分開結算"
+
+
+# ---- 網頁帳本的缺匯率提示 ----
+
+LEDGER_JS = Path(__file__).resolve().parent.parent / "app" / "static" / "liff" / "ledger.js"
+WEB_INR = ("INR 還沒有匯率，結算會換不成 TWD。請在群組引用美金換印度盧比的換匯收據 @我 匯率，"
+           "或打：@我 匯率 1 USD = 83 INR（管理員確認後生效）。")
+WEB_TRY = ("TRY 還沒有匯率，結算會換不成 TWD。請在群組引用美金換土耳其里拉的換匯收據 @我 匯率，"
+           "或打：@我 匯率 1 USD = 50 土耳其里拉（管理員確認後生效）。")
+WEB_JPY = ("結算成 TWD 需要匯率（缺 JPY）：管理員在群組 @我 匯率 JPY 數字（1 JPY = ? TWD），"
+           "或引用換匯收據照片 @我 匯率。")
+WEB_USD = WEB_JPY.replace("JPY", "USD")
+WEB_END = "下面先用原幣分開結算。"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="沒有 node")
+@pytest.mark.parametrize("codes,leg,want", [
+    (["INR"], None, [WEB_INR]), (["TRY"], None, [WEB_TRY]), (["INR", "JPY"], None, [WEB_INR, WEB_JPY]),
+    (["JPY"], None, [WEB_JPY]), (["INR"], ("INR", "USD", "1", "83"), [WEB_USD]),
+    (["TRY", "JPY", "KRW", "INR"], None,
+     [WEB_INR, WEB_TRY, WEB_JPY.replace("缺 JPY", "缺 JPY、KRW")])])
+def test_web_hint(ready, settings, codes, leg, want):
+    """頁面實際顯示的字（快照丟給 ledger.js）；報告不教指令。"""
+    for c in codes:
+        add(ready, c, 50000, "Remus", ["Remus", "阿明"])
+    if leg:
+        set_pair(ready, *leg)
+    s = snap(ready, settings)
+    script = ("const L = require(process.argv[1]);"
+              "console.log(JSON.stringify(L.sectionsInOrder(JSON.parse(process.argv[2]), [], ['O'], '')))")
+    out = json.loads(subprocess.run(["node", "-e", script, str(LEDGER_JS), json.dumps(s)], capture_output=True,
+                                    text=True, check=True).stdout)
+    assert out == ["\n".join([*want, WEB_END]), "O"]
+    assert s["fx_missing_codes"] == sorted(codes)
+    assert report.no_fx_text(s) == f"結算成 TWD 需要匯率（缺 {'、'.join(sorted(codes))}），下面用原幣分開結算。"
+
+
+def test_web_hint_absent(ready, settings):
+    """原幣分開、或匯率都有 → 沒有提示。"""
+    add(ready, "INR", 50000, "Remus", ["Remus", "阿明"])
+    set_group(ready, settle_currency="original")
+    s = snap(ready, settings)
+    assert s["fx_hint"] is None and s["fx_missing"] is False
+    set_group(ready, settle_currency="TWD")
+    set_pair(ready, "INR", "TWD", "0.4")
+    s = snap(ready, settings)
+    assert s["fx_hint"] is None and s["merged"] is not None
+
+
+@pytest.mark.parametrize("code", ["INR", "TRY"])
+def test_web_hint_command_works(ready, settings, monkeypatch, code):
+    """照網頁提示的字打：一般成員提、管理員確認後，合併結算算得出來。"""
+    add(ready, code, 50000, "Remus", ["Remus", "阿明"])
+    store_quotes(ready, USD)
+    flex_on(ready, monkeypatch)
+    cmd = re.search(r"或打：@我 (.+?)（管理員確認後生效）", snap(ready, settings)["fx_hint"])[1]
+    ready.send(cmd)
+    assert saved(ready) == [] and snap(ready, settings)["merged"] is None
+    assert "✅ 匯率設為 " in tap(ready, force_data(ready), user=ADMIN)
+    s = snap(ready, settings)
+    assert s["merged"]["base"] == "TWD" and s["fx_hint"] is None
+    (t,) = s["merged"]["settlements"][0]["transfers"]
+    assert t["amount"] == {"INR": 9599, "TRY": 15935}[code]                # 500 ÷ 83（50）× 31.87＝191.99（318.70）；零頭 1 分歸付款人
 
 
 def test_fx_query_text(ready, fake_fx):

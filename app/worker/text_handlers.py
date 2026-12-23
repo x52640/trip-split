@@ -12,7 +12,7 @@ from ..context import BudgetExceeded, Ctx, JobClosed, Reply
 from ..entries import EntryPlan, IntentPlan, QuotedEntry
 from ..extractor import ExtractorError
 from ..text_parser import normalize
-from .events import STALE_BUTTON, postback_command, replace_mentions, stale_postback, strip_self_mentions
+from .events import RULES_RESERVE_SEC, STALE_BUTTON, postback_command, replace_mentions, stale_postback, strip_self_mentions
 
 # work_left、MIN_EXTRACT_SEC 執行時才從套件（app.worker）取：測試 monkeypatch 套件上的名稱，這裡才看得到
 from .. import worker as _pkg
@@ -173,8 +173,8 @@ class TextHandlersMixin:
                 await self._start_followup(job, payload, dataclasses.replace(ctx, quoted_id=None), asked)
                 return
             if seqs:
-                # 引用的是機器人訊息、不是圖片：當一般文字處理（不要去找被引用的圖片）
-                ctx = dataclasses.replace(ctx, quoted_id=None)
+                # 引用的是機器人訊息、不是圖片：不要去找被引用的圖片；@ 的一般路由要知道引用的是哪幾筆（QE-01）
+                ctx = dataclasses.replace(ctx, quoted_id=None, quoted_seqs=tuple(seqs))
             if mentioned and quoted and not seqs:
                 # @ 引用已記帳（沒刪除）的收據＝引用那筆記帳卡（image-custom-split §5.2）：固定格式照 quote_form（同記帳卡，
                 # 在一般指令路由之前）；其他文字走一般路由，到了記帳規劃才轉引用記帳卡改帳（entries.QuotedEntry）
@@ -221,9 +221,9 @@ class TextHandlersMixin:
         # join、未 @ 的文字、不認得的 postback、其他事件：不回覆
         await asyncio.to_thread(self._finish, eid, "completed", "skipped", ignored=True)
 
-    async def _start_quote_edit(self, job, payload: dict, ctx: Ctx, seq: int, card: bool = False) -> None:
-        """引用回覆記帳卡的自然語言：LLM 判斷「改這筆」→ 確認卡；閒聊、LLM 不可用、名額滿 → 照舊不回。
-        card=True（@ 引用已記帳的收據；image-custom-split §5.2）：有 @ 就是在叫機器人 → 不回的情況改回這筆的記帳卡。"""
+    async def _start_quote_edit(self, job, payload: dict, ctx: Ctx, seq: int, other: str = "skip") -> None:
+        """引用回覆記帳卡的自然語言：LLM 判斷「改這筆」→ 確認卡。
+        other：不是要改這筆、LLM 不可用、名額滿時怎麼辦（_not_quote_edit）。"""
         try:
             qp = None
             if self.extractor is not None and self._remaining(job) > self.settings.reply_reserve_sec:
@@ -232,12 +232,25 @@ class TextHandlersMixin:
         except JobClosed:
             return
         if not reserved:
-            if card:
-                await self._quoted_receipt_card(job, payload, ctx, seq)
-                return
-            await asyncio.to_thread(self._skip_open, ctx.event_id, True)   # 沒 @ 的引用回覆、不是改帳：不留原文
+            await self._not_quote_edit(job, payload, ctx, seq, other)
             return
-        self._spawn(self._run_quote_edit(job, payload, ctx, qp, card))
+        self._spawn(self._run_quote_edit(job, payload, ctx, qp, other))
+
+    async def _not_quote_edit(self, job, payload: dict, ctx: Ctx, seq: int, other: str, model: bool = True) -> None:
+        """引用回覆不是要改這筆，或模型不能用。other：
+        - skip（沒 @）：不回、不留原文。
+        - card（@ 引用已記帳的收據；image-custom-split §5.2）：有 @ 就是在叫機器人 → 回這筆的記帳卡。
+        - route（@ 引用記帳卡；QE-01）：可能是新的一筆帳或別的指令 → 當作沒引用，走一般路由。
+        model=False：模型剛失敗 → 一般路由不再問一次，直接用規則備援（不然時間用完，連規則都來不及記）。"""
+        if other == "card":
+            await self._quoted_receipt_card(job, payload, ctx, seq)
+        elif other == "route":
+            if self._remaining(job) <= self.settings.reply_reserve_sec:
+                await self._expire(job, payload)
+                return
+            await self._handle_command(job, payload, dataclasses.replace(ctx, quoted_seqs=()), model)
+        else:
+            await asyncio.to_thread(self._skip_open, ctx.event_id, True)
 
     async def _quoted_receipt_card(self, job, payload: dict, ctx: Ctx, seq: int) -> None:
         """@ 引用已記帳的收據、沒說要改什麼 → 這筆的記帳卡（含〔✏️ 修改〕；送出後長按也能改這筆）。"""
@@ -256,18 +269,18 @@ class TextHandlersMixin:
         with self.db.read() as conn:
             return ledger.image_seqs(conn, group_id, message_id)
 
-    async def _run_quote_edit(self, job, payload: dict, ctx: Ctx, qp, card: bool = False) -> None:
+    async def _run_quote_edit(self, job, payload: dict, ctx: Ctx, qp, other: str = "skip") -> None:
         reply: Reply | None = None
+        ti = None
         try:
-            left = _pkg.work_left(self.settings, ctx.deadline_at)
+            left = _pkg.work_left(self.settings, ctx.deadline_at) - RULES_RESERVE_SEC
             if left > _pkg.MIN_EXTRACT_SEC:
                 try:
                     ti = await self.extractor.extract_text(
                         qp.plan.user_text, qp.plan.members, f"m{qp.plan.sender_id}", qp.plan.today.isoformat(),
                         timeout=min(self.settings.extract_text_timeout_sec, left), quoted_entry=qp.entry)
                 except ExtractorError as exc:
-                    log.warning("引用改帳判斷失敗（沒 @ 不回；@ 引用收據回記帳卡） event=%s code=%s", ctx.event_id, exc.code)
-                    ti = None
+                    log.warning("引用改帳判斷失敗（other=%s） event=%s code=%s", other, ctx.event_id, exc.code)
                 if ti is not None:
                     reply = await asyncio.to_thread(intent.quote_commit, self.db, self.settings, ctx, qp, ti)
         except JobClosed:
@@ -279,12 +292,14 @@ class TextHandlersMixin:
             reply = None
         finally:
             await asyncio.to_thread(self._release_slot, ctx.event_id)
-        if reply is None and card:
-            await self._quoted_receipt_card(job, payload, ctx, qp.seq)
-        elif reply is None:
-            await asyncio.to_thread(self._skip_open, ctx.event_id, True)   # 沒 @ 的引用回覆、不是改帳：不留原文
-        else:
+        if reply is not None:
             await self._deliver(job, payload, reply)
+            return
+        try:
+            await self._not_quote_edit(job, payload, ctx, qp.seq, other, model=ti is not None)
+        except Exception:                 # 背景工作：沒有主迴圈接著處理
+            log.exception("引用改帳退回處理失敗 event=%s", ctx.event_id)
+            await self._fail_open(job, payload, "internal_error", "處理失敗，請稍後再試")
 
     def _quoted_clarify(self, group_id: str, message_id: str, user_id: str | None) -> dict | None:
         with self.db.read() as conn:
@@ -315,10 +330,10 @@ class TextHandlersMixin:
         except BudgetExceeded:
             await self._expire(job, payload)
             return
-        if isinstance(reply, Ctx):      # 選了正確的成員名字 → 用新內容當一般指令重跑
+        if isinstance(reply, Ctx):      # 用新內容當一般指令重跑
             await self._handle_command(job, payload, reply)
             return
-        if isinstance(reply, inline_add.RuleRerun):   # 規則路徑的新增卡按了加入 → 重跑原句（第二段）
+        if isinstance(reply, inline_add.RuleRerun):   # 規則路徑的新增卡按了 → 重跑原句（第二段）
             await self._run_rule_rerun(job, payload, reply)
             return
         if isinstance(reply, learn.Resolved):   # 選了「語義不明」的某個選項 → 照一般意圖路徑
@@ -349,7 +364,7 @@ class TextHandlersMixin:
             return
         await self._deliver(job, payload, reply)
 
-    async def _handle_command(self, job, payload: dict, ctx: Ctx) -> None:
+    async def _handle_command(self, job, payload: dict, ctx: Ctx, model: bool = True) -> None:
         if self._remaining(job) <= self.settings.reply_reserve_sec:
             if (rr := inline_add.RULE_RESUME.get()) is not None:
                 # 規則路徑第二段：人已經加入（第一段已提交）→ 照逾時回「X已加入；這筆還沒記：處理逾時」＋〔接著記這筆〕
@@ -364,26 +379,24 @@ class TextHandlersMixin:
         except BudgetExceeded:
             await self._expire(job, payload)
             return
-        if isinstance(outcome, Ctx):            # 打字回答了「成員是誰」→ 用換好名字的內容重跑
-            await self._handle_command(job, payload, outcome)
-            return
-        if isinstance(outcome, inline_add.RuleRerun):
+        if isinstance(outcome, inline_add.RuleRerun):     # 打字回答了「成員是誰」→ 用換好名字的內容重跑
             await self._run_rule_rerun(job, payload, outcome)
             return
         if isinstance(outcome, learn.Resolved):
             await self._run_resolved(job, payload, outcome)
             return
         if isinstance(outcome, IntentPlan):
-            await self._start_intent(job, payload, ctx, outcome)
+            await self._start_intent(job, payload, ctx, outcome, model)
             return
         if isinstance(outcome, EntryPlan):
             await self._start_llm(job, payload, ctx, outcome)
             return
-        if isinstance(outcome, QuotedEntry):     # @ 引用已記帳的收據＝引用那筆記帳卡（image-custom-split §5.2）
+        if isinstance(outcome, QuotedEntry):     # @ 引用記帳卡（QE-01）；已記帳的收據＝引用那筆記帳卡（image-custom-split §5.2）
             plain = dataclasses.replace(ctx, quoted_id=None)
             if len(outcome.seqs) == 1:
-                await self._start_quote_edit(job, payload, plain, outcome.seqs[0], card=True)
-            else:                                # 分開記成多筆：不猜哪一筆，請他指定編號（同引用多筆記帳卡的固定格式）
+                await self._start_quote_edit(job, payload, plain, outcome.seqs[0],
+                                             other="route" if ctx.quoted_seqs else "card")
+            else:                                # 好幾筆：不猜哪一筆，請他指定編號（同引用多筆記帳卡的固定格式）
                 from ..context import respond
                 await self._handle_quick(job, payload, lambda: respond(
                     self.db, self.settings, plain, commands.ambiguous_reply(outcome.seqs)))
@@ -403,7 +416,8 @@ class TextHandlersMixin:
         """規則路徑的第二段（virtual-members §5.4-F）：原句照一般路由重跑（模型可用就用）。
         - 群組設定重新載入（第一段改了名單與人數）；「今天」與圖片照題目存的（rr.ctx 已換好）；
         - Ctx.resume：寫帳與關掉「接著記這筆」在同一個交易（重按、重送只記一筆）；
-        - RULE_RESUME：這個事件（含背景的模型／讀圖工作）送出回覆前照三種結果組回覆（_deliver）。"""
+        - RULE_RESUME：這個事件（含背景的模型／讀圖工作）送出回覆前照三種結果組回覆（_deliver）；
+          沒有加人的按鈕不設，成功、逾時、出錯都照一般記帳回（RD-04）。"""
         from .. import group_conf
         from ..context import ResumeGone, respond
         from .events import _GROUP_SETTINGS
@@ -413,7 +427,7 @@ class TextHandlersMixin:
                 await asyncio.to_thread(self._restart_resume, rr.resume, rr.ctx.event_id)
                 gs = await asyncio.to_thread(group_conf.for_group, self.db, self._settings, rr.ctx.group_id)
                 token = _GROUP_SETTINGS.set(gs)
-            rule = inline_add.RULE_RESUME.set(rr if rr.resume is not None else None)
+            rule = inline_add.RULE_RESUME.set(rr if rr.added else None)
             try:
                 await self._handle_command(job, payload, rr.ctx)
             except ResumeGone:            # 別的按鈕事件已經記好或關掉

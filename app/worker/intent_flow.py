@@ -10,7 +10,7 @@ from .. import clarify, commands, entries, inline_add, intent, learn
 from ..context import BudgetExceeded, Ctx, JobClosed, Reply, ResumeGone, respond
 from ..entries import IntentPlan
 from ..extractor import ExtractorError
-from .events import card_messages
+from .events import RULES_RESERVE_SEC, card_messages
 
 # work_left、MIN_EXTRACT_SEC 執行時才從套件（app.worker）取：測試 monkeypatch 套件上的名稱，這裡才看得到
 from .. import worker as _pkg
@@ -21,7 +21,8 @@ log = logging.getLogger(__package__)       # 與拆檔前同名（app.worker）
 class IntentFlowMixin:
     # ---- 自由文字：LLM 意圖優先、規則護欄與備援 ----
 
-    async def _start_intent(self, job, payload: dict, ctx: Ctx, plan: IntentPlan) -> None:
+    async def _start_intent(self, job, payload: dict, ctx: Ctx, plan: IntentPlan, model: bool = True) -> None:
+        """model=False：這則訊息的模型呼叫剛失敗過（引用改帳判斷）→ 不再問一次，直接走規則備援。"""
         try:
             hit = await asyncio.to_thread(self._learned_hit, ctx, plan)
         except JobClosed:
@@ -30,9 +31,9 @@ class IntentFlowMixin:
             await self._run_resolved(job, payload, hit, plan)
             return
         try:
-            reserved = self.extractor is not None and \
+            reserved = model and self.extractor is not None and \
                 await asyncio.to_thread(self._reserve_slot, ctx, False)
-            if not reserved:  # 名額滿或未設定 LLM：不拒絕，立即走規則路徑
+            if not reserved:  # 名額滿、未設定 LLM 或剛失敗過：不拒絕，立即走規則路徑
                 reply = await asyncio.to_thread(intent.fallback, self.db, self.settings, ctx)
                 await self._deliver(job, payload, reply)
                 return
@@ -47,7 +48,7 @@ class IntentFlowMixin:
         reply: Reply | None = None
         try:
             ti = None
-            left = _pkg.work_left(self.settings, ctx.deadline_at)
+            left = _pkg.work_left(self.settings, ctx.deadline_at) - RULES_RESERVE_SEC
             if left > _pkg.MIN_EXTRACT_SEC:
                 try:
                     sender_key = f"m{plan.sender_id}" if plan.sender_id is not None else "unregistered"

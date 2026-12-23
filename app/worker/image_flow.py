@@ -12,7 +12,7 @@ from ..entries import PENDING, EntryPlan, IntentPlan
 from ..extractor import ExtractorError
 from ..line_client import DownloadError
 from .events import (_MESSAGE_ID_RE, BUSY_TEXT, DOWNLOAD_WAIT_RESERVE, EXTRACT_FAILED_TEXT, MIN_RETRY_SEC,
-                     TIMEOUT_TEXT)
+                     RETRY_IMAGE_HINT, RETRY_RECENT_HINT, TIMEOUT_TEXT)
 
 # work_left、MIN_EXTRACT_SEC 執行時才從套件（app.worker）取：測試 monkeypatch 套件上的名稱，這裡才看得到
 from .. import worker as _pkg
@@ -32,6 +32,15 @@ def _done() -> Reply:
     return Reply([inline_add.DONE], {"choice": inline_add.GO_KIND, "error": "choice"})
 
 
+def _retry_hint(ctx: Ctx, plan: EntryPlan) -> str:
+    """讀收據記帳忙碌、逾時、失敗時接在回覆後面：怎麼再試一次（圖還在暫存，不用重傳）。
+    沒有圖的記帳不加；按卡片按鈕接著記的（ctx.resume）也不加——回覆已經附〔接著記這筆〕。"""
+    if plan.mode == "text_llm" or ctx.resume is not None:
+        return ""
+    # 看 mode 不只看張數：引用一張又寫「記最近 2 張」＝只記引用那張
+    return RETRY_RECENT_HINT if plan.mode == "recent" and plan.count > 1 else RETRY_IMAGE_HINT
+
+
 class ImageFlowMixin:
     async def _start_llm(self, job, payload: dict, ctx: Ctx, plan: EntryPlan) -> None:
         if self.extractor is None:
@@ -48,7 +57,7 @@ class ImageFlowMixin:
         except JobClosed:
             return
         if not reserved:
-            await self._deliver(job, payload, Reply([BUSY_TEXT]))
+            await self._deliver(job, payload, Reply([BUSY_TEXT + _retry_hint(ctx, plan)]))
             return
         # 背景執行，讓不需 LLM 的指令與圖片下載繼續被處理
         self._spawn(self._run_llm(job, payload, ctx, plan))
@@ -66,7 +75,7 @@ class ImageFlowMixin:
             except ExtractorError as exc:
                 log.warning("抽取失敗 event=%s code=%s", ctx.event_id, exc.code)
                 text = TIMEOUT_TEXT if exc.code == "timeout" else EXTRACT_FAILED_TEXT
-                reply = Reply([text], {"error": f"extract_{exc.code}"}, state="failed",
+                reply = Reply([text + _retry_hint(ctx, plan)], {"error": f"extract_{exc.code}"}, state="failed",
                               error_code=f"extract_{exc.code}")
                 reply = await asyncio.to_thread(respond, self.db, self.settings, ctx, reply)
         except JobClosed:
@@ -81,7 +90,7 @@ class ImageFlowMixin:
         if isinstance(reply, IntentPlan):           # 等下載後才確定找不到圖：改當文字記帳（名額已還，重新排）
             await self._start_intent(job, payload, ctx, reply)
         elif reply is None:
-            await self._expire(job, payload)
+            await self._expire(job, payload, _retry_hint(ctx, plan))
         else:
             await self._deliver(job, payload, reply)
 

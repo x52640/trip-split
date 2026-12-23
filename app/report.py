@@ -218,7 +218,7 @@ def rate_times(rate: dict) -> str:
 
 
 def no_fx_text(snap: dict) -> str:
-    """同 ledger.js noFxText（報告裡不叫人去群組操作：快照已固定）。"""
+    """缺匯率的提示（不用快照的 fx_hint：報告裡不叫人去群組操作，快照已固定）。"""
     if snap.get("fx_unsafe"):
         return snap["fx_unsafe"] + "。"
     codes = snap.get("fx_missing_codes") or ["外幣"]

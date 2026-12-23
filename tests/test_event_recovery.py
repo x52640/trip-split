@@ -20,6 +20,7 @@ from app.db import connect, migrate, utc_iso
 from app.extractor import ExtractorError
 from app.line_client import LineClient
 from app.main import create_app
+from app.worker.events import RETRY_IMAGE_HINT
 
 from .conftest import GROUP, Bot, cmd_event, image_at, post_events, receipt, result
 
@@ -143,7 +144,7 @@ def _busy_scenario(bot, fake_extractor):
                              image_at("I3", "503")])
     bot.client.portal.call(worker.process_available)
     texts = bot.line.texts()
-    assert texts[-2] == worker_mod.BUSY_TEXT
+    assert texts[-2] == worker_mod.BUSY_TEXT + RETRY_IMAGE_HINT
     assert texts[-1].startswith("✅ #1 晚餐")                 # 名額滿：文字改走規則，立即入帳
     assert fake_extractor.text_calls == []
     assert job(bot, "B")["state"] == "rejected"
@@ -166,7 +167,7 @@ def test_extract_timeout_releases_slot(bot, fake_extractor):
     post_events(bot.client, [image_at("I1", "501")])
     bot.drain()
     fake_extractor.results = [ExtractorError("timeout")]
-    assert bot.send("全部分", quoted="501") == worker_mod.TIMEOUT_TEXT
+    assert bot.send("全部分", quoted="501") == worker_mod.TIMEOUT_TEXT + RETRY_IMAGE_HINT
     assert count(bot) == 0
     assert count(bot, "SELECT COUNT(*) FROM llm_slots") == 0
     assert bot.rows("SELECT expense_id FROM images")[0][0] is None   # 未入帳圖片仍可重試
@@ -181,7 +182,7 @@ def test_schema_error_retried_once(bot, fake_extractor):
     assert bot.send("全部分", quoted="501").startswith("✅ #1")
     assert len(fake_extractor.calls) == 2
     fake_extractor.results = [ExtractorError("schema"), ExtractorError("schema")]
-    assert bot.send("全部分", quoted="502") == worker_mod.EXTRACT_FAILED_TEXT
+    assert bot.send("全部分", quoted="502") == worker_mod.EXTRACT_FAILED_TEXT + RETRY_IMAGE_HINT
     assert len(fake_extractor.calls) == 4
 
 
@@ -211,7 +212,7 @@ def test_budget_exhausted_during_llm_no_write(settings, fake_line, fake_extracto
 
         fake_extractor.results = [slow]
         out = bot.send("全部分", quoted="501", eid="TIGHT")
-        assert out == worker_mod.TIMEOUT_TEXT
+        assert out == worker_mod.TIMEOUT_TEXT + RETRY_IMAGE_HINT
         assert count(bot) == 0
         row = job(bot, "TIGHT")
         assert (row["state"], row["error_code"]) == ("expired", "budget_exceeded")

@@ -48,9 +48,9 @@ class ImageRef:
 
 @dataclass
 class QuotedEntry:
-    """@ 引用一張已記帳（沒刪除）的收據＝引用那筆的記帳卡（image-custom-split §5.2）：worker 走引用記帳卡改帳那條路
-    （模型判斷改這筆 → 確認卡；空句子、閒聊、模型不能用 → 回這筆的記帳卡）。
-    seqs：這張圖記出來、還沒刪除的帳（ledger.image_seqs）；分開記成多筆 → 請他指定編號（同引用多筆的記帳卡）。"""
+    """@ 引用記帳卡（QE-01），或已記帳、沒刪除的收據（image-custom-split §5.2）：worker 走引用記帳卡改帳那條路
+    （模型判斷改這筆 → 確認卡；不是、或模型不能用 → 記帳卡走一般路由，收據回這筆的記帳卡）。
+    seqs：那張卡的帳（Ctx.quoted_seqs），或這張圖記出來、還沒刪除的帳（ledger.image_seqs）；好幾筆 → 請他指定編號。"""
     seqs: list[int]
 
 
