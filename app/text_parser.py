@@ -213,6 +213,10 @@ class Parsed:
     numbers: list[str] = field(default_factory=list)   # 原文數字候選（寬鬆版，LLM 路徑事實檢查用；去千分位）
     amount_pool: str = ""              # 找金額的那段文字（已去掉日期、時間、#帳號、付款人／分攤子句）
     amount_hint: bool = False          # 有像金額的東西（數字、中文數字、k、算式）→ 不走「找之前的圖片」
+    # 「晚餐 400 奶奶 分」：緊貼「分」的那個詞可能是名單上沒有的人（RD-02）。只是附加資訊：split、description 照舊
+    # 當說明、全部分；規則備援的文字記帳看到才先問。maybe_at＝那個詞是 normalize(text) 用空白切開後的第幾個
+    maybe_name: str | None = None
+    maybe_at: int | None = None
 
     @property
     def needs_llm(self) -> bool:
@@ -301,6 +305,42 @@ def _amount_like(word: str) -> bool:
     return bool(_CN_AMOUNT.search(word) or _CN_NUM_HINT.search(word) or amount_value(word) is not None)
 
 
+# 「…分」前面這些詞不是人名（RD-02 不問「是一起分的人嗎？」）。寧可漏列（多問一次），不要列進可能是名字的詞。
+NOT_NAMES = {
+    # 時間（組合寫法在 _NOT_NAME_RX）
+    "現在", "剛剛", "剛才", "上次", "這次", "週末", "周末", "平日", "假日",
+    # 代稱與整群
+    "你", "妳", "您", "他", "她", "它", "誰", "人", "自己", "本人", "別人", "各位", "眾人", "全家", "全家人", "一家", "一家人", "們",
+    # 方式
+    "aa", "aa制", "對半", "一半", "各半", "分別", "五五", "均攤", "平攤", "分攤", "平均", "公平", "一樣",
+    # 金額寫法（幣別代碼與別名查 currency 的表）
+    "元", "塊", "塊錢", "圓", "錢", "金額", "總共", "一共", "總計", "合計", "總額", "大約", "大概", "左右",
+    *(w.casefold() for w in _NOT_PAYER),
+}
+_NOT_NAME_RX = re.compile(
+    r"(?:(?:大前|今|昨|前|明|後|當|那)[天日晚早夜])?的?(?:早上|上午|中午|下午|傍晚|晚上|半夜|凌晨|深夜|清晨)?"   # 昨晚、昨天中午
+    r"|[上這下]?個?(?:週|周|禮拜|星期)[一二三四五六日天末]"                                        # 週五、上禮拜六
+    r"|[一二三四五六七八九十]+(?:月份?|[日號]|[點点]半?)"                                          # 十月、三號、八點半
+    r"|(?:我們|你們|妳們|您們|他們|她們|咱們|大家|大夥|大伙|全部|全員|全體|全團|所有|其他|其餘|剩下|每個?人|每位"
+    r"|各自|各付|一起|平均|一人).*"                                                              # 他們兩個、大家都
+    r"|(?:另外?)?[一二兩三四五六七八九十幾]+(?:個人?|[位人])"                                                 # 四個人、兩位
+    rf"|{_UNITS}")                                                                            # 「7 點」「3 份」拆開的單位
+
+
+def _not_name(word: str) -> bool:
+    w = word.casefold()
+    return (w in NOT_NAMES or bool(_NOT_NAME_RX.fullmatch(w)) or bool(_PAY_VERB.fullmatch(w))
+            or bool(cur.from_alias(w) or cur.unsupported_alias(w)) or not any(c.isalpha() for c in w))
+
+
+def _maybe_name(word: str, names: list[str]) -> str | None:
+    """「…分」前面那個詞剛好是一個名單上沒有的短名字（「奶奶」「跟奶奶」）→ 那個名字；不像人名 → None。"""
+    people = _people(word, names)
+    if len(people) != 1 or people[0].kind != "name" or _known(people, names) or not _short_names(people, names):
+        return None
+    return None if _not_name(word) or _not_name(people[0].value) else people[0].value
+
+
 def _names_before(tokens: list[str], used: list[bool], i: int, names: list[str]) -> list[tuple[int, list[Who]]]:
     """「X Y Z 分」：分攤子句前面連續的名字詞（由近到遠）。ISS-0002：一串名字裡夾了名單上沒有的短名字
     （「Remus 阿明 路人 分」）→ 從最遠的一個已知名字到子句之間都算人（對不上的之後報「名單上沒有」），
@@ -309,7 +349,11 @@ def _names_before(tokens: list[str], used: list[bool], i: int, names: list[str])
     j = i - 1
     while j >= 0 and not used[j] and not re.search(r"\d", PLACEHOLDER.sub("", tokens[j])):
         more = _people(tokens[j], names)
-        known = _known(more, names)
+        # 「我跟奶奶 分」：用跟／和連著已知的人 → 整個詞都是人（同黏在一起的「我跟奶奶分」；RD-03）
+        # （「我跟大家 分」「我跟你們 分」「我們跟阿明 分」照舊是全部分）
+        known = _known(more, names) or (any(_known([w], names) for w in more) and _short_names(more, names)
+                                        and _is_clause(tokens[j], more, names)
+                                        and not any(_not_name(w.value) for w in more if not _known([w], names)))
         if not known and not _short_names(more, names):
             break
         run.append((j, more, known))
@@ -387,8 +431,10 @@ def parse_entry(text: str, names: list[str], today: date) -> Parsed:
     p = Parsed()
     names = sorted({n for n in names if n}, key=len, reverse=True)
     tokens = normalize(text).split(" ") if text.strip() else []
+    words = list(tokens)               # 原本的詞（tokens 之後會挖掉 mention）
     used = [False] * len(tokens)
     splits: list[Split] = []
+    maybe: tuple[str, int] | None = None
 
     # 1. 付款人
     for i, tok in enumerate(tokens):
@@ -471,6 +517,9 @@ def parse_entry(text: str, names: list[str], today: date) -> Parsed:
                 people = more + people
                 used[j] = True
             splits.append(Split("list", people=people) if people else Split("default"))
+            if not people and tok in DEFAULT_SPLIT_WORDS and i > 0 and not used[i - 1] \
+                    and (name := _maybe_name(tokens[i - 1], names)):
+                maybe = (name, i - 1)
 
     # 3. 未被付款人／分攤子句用掉的 mention → 分攤者
     loose: list[Who] = []
@@ -510,6 +559,11 @@ def parse_entry(text: str, names: list[str], today: date) -> Parsed:
     # 6. 描述
     desc = " ".join(rest.split()).strip(" :：,-")
     p.description = desc[:40] or None
+    if maybe and p.split is not None:
+        # 拿掉這個詞還有別的說明才算（「400 奶奶 分」的奶奶只能是說明）；兩個詞一起拿掉，不會再判斷到前一個詞
+        others = " ".join(w for k, w in enumerate(words) if k not in (maybe[1], maybe[1] + 1))
+        if parse_entry(others, names, today).description:
+            p.maybe_name, p.maybe_at = maybe
     return p
 
 

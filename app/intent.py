@@ -628,6 +628,16 @@ def _expense(settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent, ros
         description=(ti.description or parsed.description or "")[:40] or None, split=split)
 
 
+# 名單沒確認時用：講的是整群來分，還沒加入的人也算。要連著「分、出、付」才算：
+# 「每人 1000」「全部 3000」「大家晚安」「其餘我跟馬克分」「全部分給我跟馬克」「給大家的伴手禮」都不算
+_SHARE = r"\s*(?:都|一起|再|來|去)*\s*(?:(?:平均|平|均)?[分攤](?!攤?給|享|我[跟和與])|AA)"
+_GROUP = r"(?:大家|全員|所有人|每個人|其他的?人?|其餘的?人?)"
+EVERYONE = re.compile(
+    rf"{_GROUP}{_SHARE}|{_GROUP}\s*(?:都|一起|再|來)*\s*[出付](?![去門國])"
+    rf"|(?:全部的?人?|剩下的?[人錢]?\s*[\d,.]*){_SHARE}|每人\s*(?:平均|平|均)[分攤]"
+    r"|給\s*(?:大家|全員|所有人|每個人|其他人)(?!的)|全部加(?![起總一])")
+
+
 def resolve_people(settings: Settings, ctx: Ctx, plan, ti, roster: Roster, amount: int, currency: str | None,
                    before_default=None) -> tuple[int, list[int], dict | None]:
     """付款人、分攤者、分攤規格的事實檢查（文字記帳與引用收據共用；image-custom-split §5.0、§5.2）。
@@ -659,6 +669,10 @@ def resolve_people(settings: Settings, ctx: Ctx, plan, ti, roster: Roster, amoun
         raise NeedsAnswer(ASK_SPLIT, "split")
     if len(ids) > (max_split := roster.max_split(settings)):
         raise EntryError(f"每筆最多 {max_split} 人平分")
+    alone = {key(ks[0]) for _, ks in ti.portions if len(ks) == 1}      # 自己一份指定金額＝句子裡有單獨寫到他
+    if not roster.ready and (not all(i in alone or _traced(ctx, plan, roster, i) for i in ids)
+                             or set(default) <= set(ids) and EVERYONE.search(_said(ctx, plan))):
+        raise EntryError(entries.ROSTER_NOT_READY)     # 模型把「其他大家」展開成目前的人：還沒加入的會漏掉（ISS-0004）
     _check_mentions(roster, ctx, payer, ids, {key(k) for k in ti.exclude_keys})
     return payer, ids, split
 
@@ -937,12 +951,28 @@ def _multi_written(plan: IntentPlan, ti: TextIntent, roster: Roster) -> list[str
 
 def _in_text(ctx: Ctx, plan: IntentPlan, roster: Roster, mid: int) -> bool:
     """這個人是傳訊者、被 @ 的人，或句子裡寫到他的暱稱／別名。"""
-    if mid == plan.sender_id or mid in plan.named \
+    if mid == plan.sender_id or mid in getattr(plan, "named", ()) \
             or any(u in roster.by_user and roster.by_user[u]["member_id"] == mid for u in ctx.mentions):
         return True                              # named：記帳當下剛加入的人（§5.4-D 2）
     row = roster.by_id[mid]
     text = norm_name(plan.user_text)
     return any(n and norm_name(n) in text for n in [row["nickname_norm"], *json.loads(row["aliases"] or "[]")])
+
+
+def _said(ctx: Ctx, plan) -> str:
+    """使用者說過的話：原句＋打字的回答（引用收據的回答只在 ctx.text）＋按下的按鈕字。"""
+    return f"{plan.user_text} {ctx.text} {plan.answer}"
+
+
+def _traced(ctx: Ctx, plan, roster: Roster, mid: int) -> bool:
+    """同 _in_text，但寬一點：只寫了暱稱的一部分也算（「馬克」＝帥哥馬克；中文連續兩個字，英文不拆）。"""
+    if _in_text(ctx, plan, roster, mid):
+        return True
+    row = roster.by_id[mid]
+    text = norm_name(_said(ctx, plan))
+    names = [norm_name(n) for n in [row["nickname_norm"], *json.loads(row["aliases"] or "[]")] if n]
+    return any(n in text for n in names) or any(
+        not n[i:i + 2].isascii() and n[i:i + 2] in text for n in names for i in range(len(n) - 1))
 
 
 def _multi(db: Database, settings: Settings, ctx: Ctx, plan: IntentPlan, ti: TextIntent) -> Reply:

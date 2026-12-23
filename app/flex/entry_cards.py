@@ -189,9 +189,11 @@ def details_message(rows: list[dict], heading: str, page: int, totals: str, summ
 # ---- 待選擇的問題（按鈕回答；只放 cmd=choice&id=…&opt=…）----
 
 def choice_message(title: str, read: list[str], question: str, options: list[tuple[str, str]],
-                   token: str, note: str | None = None, web: tuple[str, str] | None = None) -> dict | None:
+                   token: str, note: str | None = None, web: tuple[str, str] | None = None,
+                   stack: bool = False) -> dict | None:
     """options：[(opt, 按鈕文字)]；opt＝cancel（或排隊時的 skip）的按鈕放最後、灰色。
-    web：（按鈕文字, 網址）→ 多一顆開網頁的連結鈕，排在取消前面。"""
+    web：（按鈕文字, 網址）→ 多一顆開網頁的連結鈕，排在取消前面。
+    stack：一列一顆（預設超過三顆就一列兩顆；字長、前半又一樣的按鈕會被切到分不出來）。"""
     body = _text_lines(read)
     body.append(_sep())
     body.append(_t(question, "sm", weight="bold", wrap=True, margin="md"))
@@ -206,6 +208,6 @@ def choice_message(title: str, read: list[str], question: str, options: list[tup
                   _t(title, "md", weight="bold", color=ORANGE, wrap=True)]},
               "body": {"type": "box", "layout": "vertical", "spacing": "none", "contents": body},
               "footer": {"type": "box", "layout": "vertical", "spacing": "sm",
-                         "contents": _button_rows(btns, 1 if len(btns) <= 3 else 2)}}
+                         "contents": _button_rows(btns, 1 if stack or len(btns) <= 3 else 2)}}
     alt = "\n".join([title, *read, question])
     return message([bubble], alt if len(alt) <= MAX_ALT else alt[: MAX_ALT - 1] + "…")

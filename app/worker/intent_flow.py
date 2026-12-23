@@ -123,6 +123,7 @@ class IntentFlowMixin:
                 reply = Reply([intent.UNCLEAR], {"error": "resolved_plan"})
                 await asyncio.to_thread(respond, self.db, self.settings, ctx, reply)
             else:
+                plan = dataclasses.replace(plan, answer=res.answer)
                 ti = parse_text_intent(res.obj)
                 if res.amount_confirmed:     # 伺服器端記的「使用者按了〔✅ 是〕」，不是從意圖物件讀
                     ti = dataclasses.replace(ti, amount_confirmed=True)

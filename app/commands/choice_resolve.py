@@ -139,7 +139,8 @@ def resolve_choice(db: Database, settings: Settings, ctx: Ctx, token: str, opt: 
                 return learn.Resolved(learn.resolved_ctx(ctx, payload["text"], row["user_id"], payload["mentions"]),
                                       payload["resolved"][opt],
                                       amount_confirmed=opt in (payload.get("confirmed") or []),
-                                      said_at=payload.get("said_at"))
+                                      said_at=payload.get("said_at"),
+                                      answer=dict(payload["options"])[opt])
             if kind == "command":                         # 執行：用發問者身分、同一套指令函式（權限、驗證照舊）
                 as_creator = dataclasses.replace(ctx, user_id=row["user_id"], mentions=payload["mentions"],
                                                  quoted_id=None)

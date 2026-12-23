@@ -41,6 +41,9 @@ class Ctx:
     # 規則路徑「名單上沒有這個人」的卡出卡前選定的圖片訊息編號（virtual-members §5.4-F）：按下任何一顆後重跑
     # 原句只用這幾張（entries.pinned_images），不再用時間窗找圖。None＝照一般規則選圖
     images: tuple[str, ...] | None = None
+    # 「「奶奶」是一起分的人嗎？」按下後的重跑（RD-02）：卡片寫的「這筆由誰分」是規則算的 → 重跑也只用規則，
+    # 不交給剛好恢復的模型（它可能又把這個詞當成新的人再問一次，或算出跟卡片不同的分法）
+    rules_only: bool = False
 
 
 @dataclass

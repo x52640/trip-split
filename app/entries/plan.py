@@ -15,7 +15,7 @@ from .foreign import pick_currency
 from .commit import commit_text
 from .images import pinned_images, select_images
 from .model import NO_SIGNAL, NOT_REGISTERED, PENDING, EntryError, EntryPlan, IntentPlan, QuotedEntry, UnknownMember
-from .roster import Roster, member_refs, resolve_split
+from .roster import Roster, member_refs, resolve_split, similar_members
 
 RECENT_N = re.compile(r"記最近\s*(\d+|[一二兩三四五])\s*張\s*(.*)")
 _CN = {"一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5}
@@ -28,6 +28,7 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
     quote_entry=True（只有 @ 機器人的一般指令路由傳）：引用的收據已記帳而且還有沒刪除的帳 → QuotedEntry＝當成引用那筆的記帳卡
     （image-custom-split §5.2）；已刪除、其他呼叫點 → 照舊由選圖回「已記為 #N…」文字。"""
     allow_lookback = lookback
+    intent = intent and not ctx.rules_only
     with db.read() as conn:
         roster = Roster(conn, ctx.group_id)
     sender = roster.by_user.get(ctx.user_id or "")
@@ -93,11 +94,15 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
             # 文字記帳：幣別已決定（含沒寫＝預設幣別）→ 照該幣別驗；未定 → 最寬
             override = ledger.parse_amount_minor(parsed.amount, pick.code, max_minor=settings.max_amount_minor)
         except UnknownMember as exc:
-            return member_choice(db, settings, ctx, exc, split_info(roster, ctx, parsed, exc.name))
+            joined = _if_joined(text, roster, exc.name, today)       # 卡片寫的「誰分」＝加入之後重跑的結果
+            return member_choice(db, settings, ctx, exc,
+                                 split_info(roster, ctx, parsed if joined.error else joined, exc.name))
         except EntryError as exc:
             return Reply([str(exc)], {"error": "entry"})
         except AmountError as exc:
             return Reply([exc.message], {"error": "amount"})
+        if parsed.maybe_name:
+            return _ask_maybe(db, settings, ctx, roster, parsed, text, today)
         item = NewExpense(
             payer_member_id=payer_id, participant_ids=participant_ids, amount_minor=override,
             currency=pick.code or "", occurred_on=occurred,
@@ -134,6 +139,26 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
     p.pending = selected == PENDING
     p.images = [] if p.pending else selected
     return p
+
+
+def _if_joined(text: str, roster: Roster, name: str, today):
+    """這個人加入之後，同一句話規則會怎麼讀。"""
+    return parse_entry(text, [*roster.names(), norm_name(name)], today)
+
+
+def _ask_maybe(db: Database, settings: Settings, ctx: Ctx, roster: Roster, parsed, text: str, today) -> Reply:
+    """「晚餐 400 奶奶 分」：奶奶不在名單上 → 先問是不是一起分的人，不默默當說明、全部分（RD-02、ISS-0009）。
+    題目存「不是」要重跑的整句與那個詞的位置（同一個詞可能出現兩次，按下時不能用找的）。"""
+    name, at = parsed.maybe_name, parsed.maybe_at
+    joined = _if_joined(text, roster, name, today)
+    people = joined.split.people if joined.split is not None else []
+    if joined.error or [norm_name(w.value) for w in people] != [norm_name(name)]:
+        # 當成人名就讀不通（「奶奶分 晚餐 400 奶奶 分」）：加入之後也記不成，直接請他重寫
+        return Reply([joined.error or f"「{name}」寫了兩次，請只寫一次"], {"error": "parse"})
+    words = text.split(" ")
+    words[at + 1] = "全部分"
+    info = {"row": "maybe", "n": len(roster.default), "at": at, "no_text": " ".join(words)}
+    return member_choice(db, settings, ctx, UnknownMember("", name, similar_members(roster, name)), info)
 
 
 def _quote_like(mode: str, count: int) -> bool:

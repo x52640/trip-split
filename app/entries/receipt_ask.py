@@ -146,7 +146,7 @@ def buttons(settings: Settings, ctx: Ctx, p: EntryPlan, r: Receipt, img: ImageRe
                                                     clarification_reason=None, options=[]), None))
     out, seen = [], set()
     for label, variant, forced in variants:
-        built = _build(settings, ctx, p, r, img, roster, variant, forced, idx)
+        built = _build(settings, ctx, dataclasses.replace(p, answer=label), r, img, roster, variant, forced, idx)
         if built is None:
             continue
         button, item, shares = built
