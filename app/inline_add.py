@@ -8,6 +8,8 @@
 - D：`press()` 第一段（一個寫入交易）：建人（`family.add` 核心）或沿用別人剛加的、換代號、把按的人的選擇寫進輸出，
   題目換成「接著記這筆」（`vm_go`，記下是哪個按鈕事件做的）→ 回 `learn.Resolved` 讓 worker 走第二段
   （已知意圖那條路；`Ctx.resume` 讓寫帳與關掉題目在同一個交易）。`finish()` 照第二段的結果組回覆。
+  按下的事件結束了、這筆沒記到（停太久過期、逾時、出錯；RD-06）：再按原本那張卡的加入＝按〔接著記這筆〕（照第一次按的那顆，
+  不再加人）；按了別的意思的按鈕、那位已停用或改名 → 說明原因，題目留著（`go_press()`）。
 - E：〔是名單上的某某〕換代號、不建人，同樣走第二段。
 - F：規則路徑（模型不可用、引用收據、回找圖片、記最近 N 張）遇到 `UnknownMember` → `rule_card()` 出同一張卡
   （題目 kind 仍是 `member`，存原句、原句時間、出卡前選定的圖片訊息編號）。按加入 → `rule_press()` 建人、題目換成
@@ -19,6 +21,8 @@
   讓原本那張卡可以再按。
   「晚餐 400 奶奶 分」不確定奶奶是不是人名（`plan._ask_maybe`；RD-02）→ 同一種題目、另一個長相（`maybe_view()`），多一顆
   〔不是，全部分〕；按下哪一顆都只用規則重跑（`Ctx.rules_only`），跟卡片寫的「這筆由誰分」才會一致。
+- G：模型出的卡（`MODEL_KINDS`：提問的答案、傳圖後直接打字、語義不明的選項；RD-05）跟加人無關，但按下後一樣換成 `vm_go`
+  （`model_go()`；存原本那張卡＋按了哪一顆），重啟、逾時、出錯的處理同 F 沒有加人的按鈕。
 
 對使用者不說「虛擬成員」「代加入」（§5.0）；不知道性別，句子用名字本身（同 VM-04）。
 """
@@ -35,13 +39,15 @@ from datetime import UTC, datetime, timedelta
 
 from . import choices, ledger, virtual
 from .config import Settings
-from .context import RESUME_ASKED, RESUME_NEXT_CHOICE, Ctx, Reply
+from .context import RESUME_ASKED, RESUME_NEXT_CHOICE, Ctx, Reply, restart_resume
 from .db import utc_iso
 from .extractor.base import ALSO, MAX_NEW_PEOPLE, TEMP_KEY_RE
 from .text_parser import norm_name, normalize
 
 KIND = "vm_new"                 # pending_choices.kind：新增卡（含「一個一個問」的那張）
 GO_KIND = "vm_go"               # pending_choices.kind：接著記這筆
+MODEL_KINDS = ("ask", "recent_receipt", "options")     # 模型出的卡：按下後要離開交易接著做（RD-05）
+ASKED_KIND = "asked_kind"       # 「接著記這筆」payload：原本是哪種模型卡（沒有＝規則卡片）
 TEMP = re.compile(TEMP_KEY_RE)
 OPT_ALL, OPT_NAMED, OPT_NEW, OPT_GO = "all", "named", "new", "go"
 RULE_KIND = "member"            # pending_choices.kind：規則路徑的新增卡（沿用「你是指誰？」的題目種類）
@@ -485,7 +491,7 @@ def press(conn, settings: Settings, ctx: Ctx, row, payload: dict, opt: str):
         if left:
             choices.close(conn, row, "done")
             return render(conn, settings, ctx, base)
-        return _to_go(conn, row, ctx, base, out, None)
+        return _to_go(conn, row, ctx, base, out, None, _picked(payload, opt))
     return _join(conn, settings, ctx, row, payload, opt == OPT_ALL)
 
 
@@ -530,7 +536,8 @@ def _join(conn, settings: Settings, ctx: Ctx, row, payload: dict, together: bool
     out.pop("new_people", None)
     named = [*payload.get("named", []), *(int(mapping[p["key"]][1:]) for p in people_)]
     info = _notice(conn, gid, added, reused, together, payload["rows"])
-    return _to_go(conn, row, ctx, {**_base(payload), "named": named}, out, info)
+    return _to_go(conn, row, ctx, {**_base(payload), "named": named}, out, info,
+                  _picked(payload, OPT_ALL if together else OPT_NAMED))
 
 
 def _notice(conn, gid: str, added, reused: list, together: bool, rows: dict) -> dict:
@@ -566,17 +573,28 @@ def _notice(conn, gid: str, added, reused: list, together: bool, rows: dict) -> 
             "explain": explain, "names": names}
 
 
-def _to_go(conn, row, ctx: Ctx, base: dict, out: dict, info: dict | None):
+def _picked(payload: dict, opt: str) -> dict:
+    """「接著記這筆」記著第一次按的是哪一顆：這筆沒記到、又按原本那張卡時比對（go_press）。"""
+    return {"opt": opt, "picked": dict(payload["options"])[opt]}
+
+
+def _to_go(conn, row, ctx: Ctx, base: dict, out: dict, info: dict | None, picked: dict):
     """題目換成「接著記這筆」（同一列、同一個編號；記下是哪個按鈕事件做的）→ 第二段。"""
     go = {"output": out, "text": base["text"], "mentions": base["mentions"], "said_at": base["said_at"],
-          "named": base.get("named") or [], "by_event": ctx.event_id, "added": info, "options": GO_OPTIONS}
+          "named": base.get("named") or [], "by_event": ctx.event_id, "added": info, "options": GO_OPTIONS,
+          **picked}
+    _set_go(conn, row, go)
+    return resumed(ctx, row["choice_id"], row["user_id"], go, first=True)
+
+
+def _set_go(conn, row, go: dict) -> None:
+    """題目原地換成「接著記這筆」。"""
     now = datetime.now(UTC)
     hit = conn.execute("UPDATE pending_choices SET kind=?, payload=?, expires_at=? WHERE choice_id=? AND state='open'",
                        (GO_KIND, json.dumps(go, ensure_ascii=False), utc_iso(now + timedelta(minutes=choices.EXPIRE_MIN)),
                         row["choice_id"])).rowcount
     if hit != 1:
         raise _Gone()
-    return resumed(ctx, row["choice_id"], row["user_id"], go, first=True)
 
 
 class _Gone(Exception):
@@ -596,23 +614,62 @@ def resumed(ctx: Ctx, token: str, user_id: str, go: dict, first: bool):
 
 def go_press(conn, settings: Settings, ctx: Ctx, row, opt: str):
     """「接著記這筆」題目被按（含：第一段做完就重啟，同一個按鈕事件重新排到）。回 Reply（呼叫端結束事件）、
-    Resolved（模型路徑）或 RuleRerun（規則路徑：重跑原句）。"""
+    Resolved（模型路徑）、RuleRerun（規則路徑：重跑原句）或 UseReceipt（〔用剛才的收據〕）。"""
     payload = json.loads(row["payload"])
     again = rule_rerun if payload.get("rule") else resumed
-    if row["state"] == "open" and payload.get("by_event") == ctx.event_id:
-        return again(ctx, row["choice_id"], row["user_id"], payload, first=True)   # 不回「已經處理過了」
+    if (kind := payload.get(ASKED_KIND)) is not None:               # 模型出的卡
+        if row["state"] == "open" and payload["by_event"] == ctx.event_id:
+            restart_resume(conn, row["choice_id"], ctx.event_id)    # 重啟前出了但沒送出的下一題作廢
+            return _model_next(ctx, row, payload)
+        return Reply([DONE], {"choice": kind, "error": "choice"})
+    if row["state"] == "open" and payload.get("by_event") == ctx.event_id:      # 不回「已經處理過了」
+        return again(ctx, row["choice_id"], row["user_id"], payload, first=payload.get("first", True))
     if row["user_id"] != (ctx.user_id or ""):
         return Reply([ONLY_ASKER], {"choice": GO_KIND, "error": "choice"})
-    if opt not in (OPT_GO, "cancel") or RESUME_ASKED in payload:    # 原本新增卡上的按鈕又被按（第一段已經做過）
-        return Reply([DONE], {"choice": GO_KIND, "error": "choice"})
-    if err := choices.check(row, settings, ctx, opt):
+    if RESUME_ASKED in payload or (opt != "cancel" and row["state"] == "open" and _running(conn, payload["by_event"])):
+        return Reply([DONE], {"choice": GO_KIND, "error": "choice"})            # 上一次按下的還在記
+    if err := choices.check(row, settings, ctx, OPT_GO):
         return Reply([err], {"choice": GO_KIND, "error": "choice"})
     if opt == "cancel":
         choices.close(conn, row, "cancelled")
         drop_next(conn, payload)
         head = (payload.get("added") or {}).get("head")
         return Reply(["好，這筆不記了" + (f"（{head}，名單上照樣有）" if head else "")], {"choice": GO_KIND, "opt": opt})
-    return again(ctx, row["choice_id"], row["user_id"], payload, first=False)
+    # 按下的事件結束了、這筆沒記到：按〔接著記這筆〕，或再按原本那張卡（停太久沒收到回覆；RD-06）→ 接著記，不再加人
+    picked, first = payload.get("opt"), opt != OPT_GO
+    why = _changed(conn, ctx.group_id, payload)
+    if first and opt != picked and not {opt, picked} <= {OPT_ALL, OPT_NAMED}:   # 按了別的意思的按鈕：不猜，讓他選
+        why = f"剛才按的是「{payload.get('picked', '加入')}」，要照那樣記請按〔接著記這筆〕；不是就取消，再重新打一次"
+    if why:
+        return finish(settings, Reply([why], {"choice": GO_KIND, "error": "choice"}),
+                      again(ctx, row["choice_id"], row["user_id"], payload, first=False))
+    if first and opt != picked:
+        line = f"這筆照你第一次按的「{payload['picked']}」記"
+        if line not in payload["added"]["notice"]:
+            payload["added"]["notice"] += "\n" + line
+    payload.update(by_event=ctx.event_id, first=first)              # 換成這個事件在記：又重啟、同時又出題都算它的
+    _set_go(conn, row, payload)
+    return again(ctx, row["choice_id"], row["user_id"], payload, first=first)
+
+
+def _changed(conn, gid: str, go: dict) -> str | None:
+    """第一次按下之後，加的（或選的）人停用、不在了、改名了 → 為什麼不能接著記；沒變 → None。
+    模型路徑記成員編號，改名還是同一位；規則路徑重跑原句，要那個名字還是他（可能已經換別人叫這個名字）。"""
+    from .commands.members import _name_owner
+    for mid, name in go.get("people") or [(m, None) for m in go.get("named") or []]:
+        row = conn.execute("SELECT * FROM members WHERE member_id=?", (mid,)).fetchone()
+        if row is None or virtual.is_void(row):
+            return "剛才選的人已經不在名單上，請取消後重新打一次"
+        if not row["active"]:
+            return f"「{ledger.label(row)}」已停用，請管理員啟用後再按〔接著記這筆〕"
+        if name and ((owner := _name_owner(conn, gid, norm_name(name))) is None or owner["member_id"] != mid):
+            return f"「{name}」已經改名，請取消後重新打一次"
+    return None
+
+
+def _running(conn, event_id: str) -> bool:
+    job = conn.execute("SELECT state FROM event_jobs WHERE webhook_event_id=?", (event_id,)).fetchone()
+    return job is not None and job["state"] in ("queued", "processing")
 
 
 def drop_next(conn, go: dict) -> None:
@@ -620,6 +677,30 @@ def drop_next(conn, go: dict) -> None:
     if nxt := go.get(RESUME_NEXT_CHOICE):
         conn.execute("UPDATE pending_choices SET state='cancelled', resolved_at=? WHERE choice_id=? AND state='open'",
                      (choices.now_iso(), nxt))
+
+
+# ---- G：模型出的卡（RD-05）----
+
+def model_go(conn, ctx: Ctx, row, payload: dict, opt: str):
+    """MODEL_KINDS 的卡按下（choice_resolve 已確認能按）：題目換成「接著記這筆」→ 要接著做的事。"""
+    go = {RESUME_ASKED: payload, ASKED_KIND: row["kind"], "opt": opt, "by_event": ctx.event_id, "options": []}
+    _set_go(conn, row, go)
+    return _model_next(ctx, row, go)
+
+
+def _model_next(ctx: Ctx, row, go: dict):
+    """照原本那張卡與按下的那一顆 → UseReceipt 或 learn.Resolved（用發問者身分）。
+    Ctx.resume：寫帳與關題同一個交易。"""
+    from . import learn
+    from .entries import recent_receipt
+    payload, opt, kind = go[RESUME_ASKED], go["opt"], go[ASKED_KIND]
+    ctx = dataclasses.replace(ctx, resume=row["choice_id"])
+    if kind == recent_receipt.KIND:               # 傳完圖直接打字的卡（Q5）：引用那張圖重跑原句，或照文字意圖記
+        return recent_receipt.press(ctx, row, payload, opt)
+    return learn.Resolved(learn.resolved_ctx(ctx, payload["text"], row["user_id"], payload["mentions"]),
+                          payload["resolved"][opt], amount_confirmed=opt in (payload.get("confirmed") or []),
+                          said_at=payload.get("said_at"),
+                          answer=dict(payload["options"])[opt] if kind == "ask" else "")
 
 
 # ---- F：規則路徑 ----
@@ -811,7 +892,8 @@ def _rule_join(conn, settings: Settings, ctx: Ctx, row, payload: dict, together:
         choices.close(conn, row, "done")
         return added.error
     return _rule_go(conn, ctx, row, payload, payload["text"],
-                    {"added": _notice(conn, gid, added, [], together, {}), "options": GO_OPTIONS})
+                    {"added": _notice(conn, gid, added, [], together, {}), "options": GO_OPTIONS,
+                     "people": added.people, **_picked(payload, OPT_ALL if together else OPT_NAMED)})
 
 
 def _rule_go(conn, ctx: Ctx, row, payload: dict, text: str, extra: dict) -> RuleRerun:
@@ -819,12 +901,7 @@ def _rule_go(conn, ctx: Ctx, row, payload: dict, text: str, extra: dict) -> Rule
     go = {"rule": True, "text": text, "mentions": payload["mentions"], "quoted": payload["quoted"],
           "said_at": payload.get("said_at"), "images": payload.get("images"), "by_event": ctx.event_id,
           "split": payload.get("split"), **extra}
-    now = datetime.now(UTC)
-    hit = conn.execute("UPDATE pending_choices SET kind=?, payload=?, expires_at=? WHERE choice_id=? AND state='open'",
-                       (GO_KIND, json.dumps(go, ensure_ascii=False), utc_iso(now + timedelta(minutes=choices.EXPIRE_MIN)),
-                        row["choice_id"])).rowcount
-    if hit != 1:
-        raise _Gone()
+    _set_go(conn, row, go)
     return rule_rerun(ctx, row["choice_id"], row["user_id"], go, first=True)
 
 
@@ -836,17 +913,16 @@ def interrupted(conn, ctx: Ctx) -> str | None:
 
 
 def reopened(conn, row):
-    """沒有加人的「接著記這筆」，按下的那個事件已經結束、題目卻沒有關成 done＝這筆沒記到（重啟太久而過期、逾時、出錯）
-    → 當成原本那張卡（還開著就每顆按鈕照舊能按），不回「已經處理過了」。其他（含那個事件還在處理、就是這個事件）→ 原樣。"""
+    """沒有加人的「接著記這筆」（規則卡片、模型出的卡），按下的那個事件已經結束、題目卻沒有關成 done＝這筆沒記到
+    （重啟太久而過期、逾時、出錯）→ 當成原本那張卡（還開著就每顆按鈕照舊能按），不回「已經處理過了」。其他（含那個事件還在處理、就是這個事件）→ 原樣。"""
     if row is None or row["kind"] != GO_KIND or row["state"] == "done":
         return row
     go = json.loads(row["payload"])
     if RESUME_ASKED not in go:
         return row
-    job = conn.execute("SELECT state FROM event_jobs WHERE webhook_event_id=?", (go["by_event"],)).fetchone()
-    if job is not None and job["state"] in ("queued", "processing"):
+    if _running(conn, go["by_event"]):
         return row
-    return {**dict(row), "kind": RULE_KIND, "payload": json.dumps(go[RESUME_ASKED], ensure_ascii=False)}
+    return {**dict(row), "kind": go.get(ASKED_KIND, RULE_KIND), "payload": json.dumps(go[RESUME_ASKED], ensure_ascii=False)}
 
 
 def _taken_card(conn, settings: Settings, ctx: Ctx, payload: dict, owner) -> Reply:

@@ -432,16 +432,16 @@ def test_old_question_replaced_long_press_expired_new_unaffected(ready, fake_ext
 
 
 def test_other_kind_answer_does_not_cancel_receipt_question(ready, fake_extractor):
-    """別的題目被長按回答（clarify.take 依發話者作廢 kind='ask'）不會作廢收據題；收據題長按也不動別的題。"""
+    """別的題目被長按回答（clarify.hold 依發話者作廢 kind='ask'）不會作廢收據題；收據題長按也不動別的題。"""
     from app import clarify
     mismatch(ready, fake_extractor)
     tok = token(ready)
     with ready.db() as conn:
-        clarify.take(conn, GROUP, "no-such")
+        clarify.hold(conn, GROUP, "no-such", "e1")
         conn.execute("INSERT INTO clarify_messages (group_id, message_id, user_id, payload, rounds, at) "
                      "VALUES (?,?,?,?,?,?)", (GROUP, "x1", "Uuser1", json.dumps({"user_id": "Uuser1"}), 1,
                                               "2099-01-01T00:00:00Z"))
-        clarify.take(conn, GROUP, "x1")
+        assert clarify.hold(conn, GROUP, "x1", "e1")
         conn.commit()
     assert state(ready, tok) == "open"
 

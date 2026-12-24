@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import clarify
 from .config import Settings
 from .db import Database, finish_job, parse_iso, utc_iso
 
@@ -47,6 +48,9 @@ class Ctx:
     # @ 引用機器人記帳卡：那張卡的帳號（quoted_id 只給被引用的圖片用）。改帳的句子 → entries.QuotedEntry；
     # 判斷完不是要改這筆，worker 清掉它再走一次一般路由（QE-01）
     quoted_seqs: tuple[int, ...] = ()
+    # 正在答的那則提問的訊息編號（長按回覆，§7.5）：佔住題目（clarify.hold）之後才設；結束事件的同一個交易刪掉那題
+    # （close_job）——中途重啟，同一個事件重跑還能接著答、只記一筆（RD-07）
+    answering: str | None = None
 
 
 @dataclass
@@ -100,7 +104,7 @@ def ensure_open(conn, ctx: Ctx, settings: Settings, check_budget: bool = True) -
 RESUME_CLOSED_BY = "closed_by_event"     # 舊版：「接著記這筆」被本事件出的下一題關掉時記在它 payload 的事件編號
 RESUME_NEXT_BY = "next_by_event"         # 「接著記這筆」底下本事件出了下一題（choices.create 記；close_job 看）
 RESUME_NEXT_CHOICE = "next_choice"       # 那題的編號（重跑時 restart_resume 作廢它）
-RESUME_ASKED = "asked"                   # 規則卡片按下、沒有加人（RD-04）：原本那張卡的 payload（inline_add.reopened）
+RESUME_ASKED = "asked"                   # 沒有加人的卡按下（RD-04、RD-05）：原本那張卡的 payload（inline_add.reopened）
 
 
 def restart_resume(conn, resume: str, event_id: str) -> None:
@@ -135,6 +139,8 @@ def closed_by_next(choice, ctx: Ctx) -> bool:
 def close_job(conn, ctx: Ctx, reply: Reply) -> None:
     finish_job(conn, ctx.event_id, reply.state, None, reply.error_code, dict(reply.result) or None)
     reply.closed = True
+    if ctx.answering is not None:
+        clarify.close(conn, ctx.group_id, ctx.answering)
     if ctx.resume is not None and resume_settled(conn, ctx, reply.result):
         # 入帳了／有下一題：關掉「接著記這筆」；記不成（含沒有 error 但一筆都沒記，例：圖不是收據）→ 留著可再按
         conn.execute("UPDATE pending_choices SET state='done', resolved_at=? WHERE choice_id=? AND state='open'",

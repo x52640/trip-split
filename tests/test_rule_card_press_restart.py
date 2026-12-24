@@ -299,15 +299,15 @@ def test_restart_too_long_cancel_and_timeout(ready):
 
 
 def test_restart_too_long_drops_unsent_question(ready, monkeypatch):
-    """上次出了幣別題但沒送出就過期：再按一次只留新的那題，舊的不會再被打字回答對到。"""
+    """上次出了幣別題但沒送出就過期：那題當場作廢，不會再被打字回答對到（不然答完再按原本的卡會記兩筆；RD-05）。"""
     tok, opt, want = ask(ready, "not", amount="$400")
     _crash_after(monkeypatch, "currency_choice", JobClosed("x"))
     post(ready, "rs", tok, opt)
     sql(ready, "UPDATE event_jobs SET deadline_at='2020-01-01T00:00:00Z' WHERE webhook_event_id='rs'")
-    restart(ready)
     [unsent] = ready.rows("SELECT choice_id FROM pending_choices WHERE kind='currency' AND state='open'")
-    assert press(ready, "cancel", tok=tok).startswith("好，已取消")
+    restart(ready)
     assert ready.rows("SELECT state FROM pending_choices WHERE choice_id=?", (unsent[0],))[0][0] == "cancelled"
+    assert press(ready, "cancel", tok=tok).startswith("好，已取消")
     assert ready.rows("SELECT 1 FROM pending_choices WHERE state='open'") == [] and entries(ready) == []
 
 

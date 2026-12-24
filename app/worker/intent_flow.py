@@ -235,6 +235,10 @@ class IntentFlowMixin:
 
     async def _start_followup(self, job, payload: dict, ctx: Ctx, asked: dict) -> None:
         try:
+            # 重啟後重跑：上一次出了但沒送出的下一題先作廢（在主迴圈裡做，後面的訊息才不會答到它）
+            if not await asyncio.to_thread(self._drop_next_question, ctx, asked["message_id"]):
+                await asyncio.to_thread(self._skip_open, ctx.event_id)     # 那題已經被答掉，這筆記過了
+                return
             planned = await asyncio.to_thread(intent.followup_plan, self.db, self.settings, ctx, asked)
             if isinstance(planned, Reply):
                 await self._deliver(job, payload, planned)
@@ -270,10 +274,11 @@ class IntentFlowMixin:
             if ti is None:
                 reply = await asyncio.to_thread(respond, self.db, self.settings, ctx,
                                                 Reply([intent.BUSY_FOLLOWUP], {"clarify": "busy"}))
-            elif not await asyncio.to_thread(self._take_clarify, ctx.group_id, asked["message_id"]):
+            elif not await asyncio.to_thread(self._hold_clarify, ctx, asked["message_id"]):
                 await asyncio.to_thread(self._skip_open, ctx.event_id)     # 同一題已經被回答過了
                 return
             else:
+                ctx = dataclasses.replace(ctx, answering=asked["message_id"])
                 reply = await self._dispatch_ti(ctx, plan, ti, fu)
             if isinstance(reply, Ctx):
                 await self._handle_command(job, payload, reply)
@@ -293,9 +298,13 @@ class IntentFlowMixin:
         else:
             await self._deliver(job, payload, reply)
 
-    def _take_clarify(self, group_id: str, message_id: str) -> bool:
+    def _hold_clarify(self, ctx: Ctx, message_id: str) -> bool:
         with self.db.write() as conn:
-            return clarify.take(conn, group_id, message_id)
+            return clarify.hold(conn, ctx.group_id, message_id, ctx.event_id)
+
+    def _drop_next_question(self, ctx: Ctx, message_id: str) -> bool:
+        with self.db.write() as conn:
+            return clarify.drop_next(conn, ctx.group_id, message_id, ctx.event_id)
 
     async def _dispatch_ti(self, ctx: Ctx, plan: IntentPlan, ti, followup=None) -> Reply | Ctx:
         if ti.intent == "fx_quote":
