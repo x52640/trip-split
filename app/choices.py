@@ -13,7 +13,7 @@ import secrets
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 
-from . import currency, ledger
+from . import clarify, currency, ledger
 from . import format as fmt
 from .config import Settings
 from .context import RESUME_NEXT_BY, RESUME_NEXT_CHOICE, Ctx, Reply
@@ -63,6 +63,8 @@ def create(conn, ctx: Ctx, kind: str, payload: dict, options: list[tuple[str, st
         conn.execute("UPDATE pending_choices SET payload=json_set(payload, ?, ?, ?, ?) "
                      "WHERE choice_id=? AND state='open'",
                      (f"$.{RESUME_NEXT_BY}", ctx.event_id, f"$.{RESUME_NEXT_CHOICE}", token, ctx.resume))
+    if ctx.answering is not None:                    # 長按回覆提問之後又出的題（RD-07）
+        clarify.note_next(conn, ctx.group_id, ctx.answering, token)
     # 同一人舊的未決問題作廢（只留最新一題，打字回答才不會對到舊題）；進行中的「接著記這筆」不算，
     # 別的事件正在記的（by_event 還在處理）也不算：不然等模型的時候另一句出了題，這筆就記不進去
     conn.execute("UPDATE pending_choices SET state='cancelled', resolved_at=? WHERE group_id=? AND user_id=? "

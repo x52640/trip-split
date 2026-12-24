@@ -716,8 +716,8 @@ def finish_job(conn: sqlite3.Connection, event_id: str, state: str, reply_status
                error_code: str | None = None, result: dict | None = None, ignored: bool = False) -> None:
     """結束事件並清掉 payload 內的 reply token（呼叫端持有交易）。
     ignored：機器人沒理的訊息 → payload 只留 ignored_stub（不留訊息文字）。
-    沒做完就結束（過期、逾時、出錯）→ 這個事件在「接著記這筆」底下出了但沒送出的下一題作廢：原本那張卡可以再按，
-    那題還開著的話打字會答到它，再按卡片就記兩筆（RD-05）。"""
+    沒做完就結束（過期、逾時、出錯）→ 這個事件在「接著記這筆」或長按回覆的提問底下出了但沒送出的下一題作廢：
+    原本那張卡可以再按（提問可以再回覆），那題還開著的話打字會答到它，再按卡片就記兩筆（RD-05、RD-07）。"""
     row = conn.execute(
         "SELECT payload_json FROM event_jobs WHERE webhook_event_id=?", (event_id,)
     ).fetchone()
@@ -737,7 +737,10 @@ def finish_job(conn: sqlite3.Connection, event_id: str, state: str, reply_status
             "UPDATE pending_choices SET state='cancelled', resolved_at=? WHERE state='open' AND choice_id IN ("
             "SELECT json_extract(payload, '$.next_choice') FROM pending_choices WHERE kind='vm_go' AND state='open' "
             "AND group_id=(SELECT group_id FROM event_jobs WHERE webhook_event_id=?) "
-            "AND json_extract(payload, '$.next_by_event')=?)", (utc_iso(), event_id, event_id))
+            "AND json_extract(payload, '$.next_by_event')=? "
+            "UNION ALL SELECT json_extract(payload, '$.next_choice') FROM clarify_messages "
+            "WHERE group_id=(SELECT group_id FROM event_jobs WHERE webhook_event_id=?) "
+            "AND json_extract(payload, '$.by_event')=?)", (utc_iso(), event_id, event_id, event_id, event_id))
 
 
 def save_understanding(conn: sqlite3.Connection, event_id: str, text: str) -> None:

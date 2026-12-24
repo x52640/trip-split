@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import clarify
 from .config import Settings
 from .db import Database, finish_job, parse_iso, utc_iso
 
@@ -47,6 +48,9 @@ class Ctx:
     # @ 引用機器人記帳卡：那張卡的帳號（quoted_id 只給被引用的圖片用）。改帳的句子 → entries.QuotedEntry；
     # 判斷完不是要改這筆，worker 清掉它再走一次一般路由（QE-01）
     quoted_seqs: tuple[int, ...] = ()
+    # 正在答的那則提問的訊息編號（長按回覆，§7.5）：佔住題目（clarify.hold）之後才設；結束事件的同一個交易刪掉那題
+    # （close_job）——中途重啟，同一個事件重跑還能接著答、只記一筆（RD-07）
+    answering: str | None = None
 
 
 @dataclass
@@ -135,6 +139,8 @@ def closed_by_next(choice, ctx: Ctx) -> bool:
 def close_job(conn, ctx: Ctx, reply: Reply) -> None:
     finish_job(conn, ctx.event_id, reply.state, None, reply.error_code, dict(reply.result) or None)
     reply.closed = True
+    if ctx.answering is not None:
+        clarify.close(conn, ctx.group_id, ctx.answering)
     if ctx.resume is not None and resume_settled(conn, ctx, reply.result):
         # 入帳了／有下一題：關掉「接著記這筆」；記不成（含沒有 error 但一筆都沒記，例：圖不是收據）→ 留著可再按
         conn.execute("UPDATE pending_choices SET state='done', resolved_at=? WHERE choice_id=? AND state='open'",
