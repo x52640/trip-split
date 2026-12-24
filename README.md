@@ -1,22 +1,40 @@
 # LINE 群組分帳機器人
 
-[![tests](https://github.com/x52640/trip-split/actions/workflows/test.yml/badge.svg)](https://github.com/x52640/trip-split/actions/workflows/test.yml)
+[![tests](https://github.com/x52640/trip-split/actions/workflows/test.yml/badge.svg)](https://github.com/x52640/trip-split/actions/workflows/test.yml)　[English summary](#english-summary)
 
-> **English summary** — A LINE group bot for splitting travel expenses among friends. People log expenses in plain Chinese ("dinner 1500, I paid, the drinks 600 were M's, split the rest") or by snapping a receipt; the bot records each entry and works out who should pay whom at the end, across 27 currencies. Couples and families can settle as one unit.
->
-> - **The model understands, the code verifies.** Claude turns sentences and receipt photos into structured JSON; the program re-checks every number (receipt arithmetic, amounts must appear in the original text or on the receipt, members must exist) before anything touches the ledger. When unsure, the bot asks with buttons instead of guessing. Receipt reading: 32/32 correct totals on real SROIE receipts, 0 guesses on unreadable ones.
-> - **Privacy by default.** The bot only acts when @-mentioned, never stores ignored chat text, keeps unclaimed photos for 30 minutes, and can delete a whole group's data when the trip ends.
-> - **Built with AI, with guardrails.** Implemented largely with Claude Code and reviewed by Codex, under a written process: specs debated before coding, one task card per change, a gate of ~5,700 offline tests, mutation checks on new tests, and a log of every "won't fix". See [How it was built](docs/HOW_IT_WAS_BUILT.md) (in Chinese) and [ARCHITECTURE.md](ARCHITECTURE.md).
->
-> Stack: Python 3.12, FastAPI, SQLite, LINE Messaging API + LIFF, Claude via the Claude Code CLI. Docs are in Traditional Chinese.
+**大家一起出去玩，誰先墊、誰要分，在群組裡講一聲或丟張收據就記好，最後直接告訴你誰該轉多少給誰。**
 
-把 LINE 機器人拉進旅行群組，大家用平常講話的方式記帳（「晚餐 1500 我付的，酒 600 是 M 喝的，其他平分」），或丟收據照片，機器人記下每一筆、算出最後誰該轉多少給誰；夫妻、一家人可以合成一筆轉，轉完在網頁上勾選登記。
+<table>
+<tr>
+<td width="44%" valign="top"><img src="docs/demo/cards/demo.gif" alt="示範動畫：傳收據、@機器人 全部分、記帳卡、隔天結算" width="340"></td>
+<td valign="top">
 
-> 個人作品，不保證維護。
+**🧾 AI 讀收據，程式驗算**<br>
+小計、服務費、稅重新加一次，對不上就標「待確認」，不算進結算。32 張真實收據掃描，總額 32/32 正確。
 
-## 亮點：AI 讀收據，程式驗算
+**💬 用平常講話的方式記帳**<br>
+「晚餐 1500 我付的，酒 600 是 M 喝的，其他平分」一句記完；看不懂就出按鈕問，不亂猜。
 
-旅行最麻煩的是收據：日本便利商店 8%／10% 兩種稅率混在一張、居酒屋的お通し和服務費、藥妝店的免稅區和折價券。丟一張照片到群組，模型讀出結構化欄位（小計、折扣、服務費、稅、尾數調整、總額、幣別、日期），**程式再用算式驗算**，對不上就標成「待確認」，不會讓 AI 編出來的數字直接進帳。
+**🔒 不收集群組聊天**<br>
+@ 它或回覆它才處理；沒理會的訊息不存原文，沒用到的照片 30 分鐘後刪除。
+
+**🤝 跟 AI 協作，每一步都有把關**<br>
+Claude Code 實作、Codex 審查、我做決定；約 5,700 個自動測試。
+
+**🌏 出國用得上**<br>
+27 種貨幣，外幣記帳、台幣結算；夫妻、一家人可以合成一筆轉。
+
+</td>
+</tr>
+</table>
+
+<sub>示範動畫約 20 秒：卡片由 bot 實際輸出的 Flex JSON 重繪，非手機截圖；人名與帳目皆為虛構。</sub>
+
+> 個人作品，不保證維護，目前沒有開放公開使用；想試可以[自己架一個](#本機執行)。
+
+## AI 讀收據，程式驗算
+
+旅行最麻煩的是收據：日本便利商店 8%／10% 兩種稅率混在一張、居酒屋的お通し和服務費、藥妝店的免稅區和折價券。丟一張照片到群組，模型讀出結構化欄位（小計、折扣、服務費、稅、尾數調整、總額、幣別、日期），**程式再用算式驗算**；對不上的標成「待確認」，要有人核對並按確認，才算進結算。
 
 <table>
 <tr>
@@ -24,16 +42,6 @@
 <td width="50%"><img src="docs/demo/receipts/03_jp_drugstore_taxfree.jpg" alt="藥妝店免稅收據"></td>
 </tr>
 </table>
-
-| 示範收據 | 讀出的總額 | 驗算 | 看點 |
-|---|---|---|---|
-| 🇯🇵 便利商店：8%／10% 混合、內含稅、值引 | ¥3,867 | ✅ 換算法後吻合 | 折扣是否已扣在小計裡，程式自動試其他組合 |
-| 🇯🇵 居酒屋：4 人お通し、服務費 10%、外稅 10% | ¥20,678 | ✅ | 小計 17,090 ＋ 服務費 1,709 ＋ 稅 1,879 |
-| 🇯🇵 藥妝店：免稅區＋課稅區、¥1,000 折價券、拍歪 | ¥18,822 | — | 收據上印的「免稅額 ¥1,744」是沒付的稅，模型沒把它當成要付的錢 |
-| 🇹🇼 電子發票：10% 服務費 | NT$2,244 | ✅ | |
-| 🇲🇾 餐廳：服務費＋SST 6%＋尾數 −0.01、模糊又傾斜 | RM 132.80 | ✅ | 連 −0.01 的現金尾數都讀到 |
-
-> 示範收據是為這個 repo 合成的（店名、地址、電話皆虛構），原始 HTML 在 [`docs/demo/receipts/src/`](docs/demo/receipts/src/)，正確答案在 [`expected.json`](docs/demo/receipts/expected.json)。
 
 **真實收據測試**（ICDAR 2019 SROIE 馬來西亞收據，圖片因授權未收錄）：
 
@@ -45,9 +53,38 @@
 | 驗算 | 28 張直接吻合、4 張換算法吻合、1 張不符 → 標為待確認 |
 | 速度 | 每張約 5 秒 |
 
+<details>
+<summary><b>5 張示範收據各讀出什麼</b>（日本、台灣、馬來西亞）</summary>
+<br>
+
+| 示範收據 | 讀出的總額 | 驗算 | 看點 |
+|---|---|---|---|
+| 🇯🇵 便利商店：8%／10% 混合、內含稅、值引 | ¥3,867 | ✅ 換算法後吻合 | 折扣是否已扣在小計裡，程式自動試其他組合 |
+| 🇯🇵 居酒屋：4 人お通し、服務費 10%、外稅 10% | ¥20,678 | ✅ | 小計 17,090 ＋ 服務費 1,709 ＋ 稅 1,879 |
+| 🇯🇵 藥妝店：免稅區＋課稅區、¥1,000 折價券、拍歪 | ¥18,822 | — | 收據上印的「免稅額 ¥1,744」是沒付的稅，模型沒把它當成要付的錢 |
+| 🇹🇼 電子發票：10% 服務費 | NT$2,244 | ✅ | |
+| 🇲🇾 餐廳：服務費＋SST 6%＋尾數 −0.01、模糊又傾斜 | RM 132.80 | ✅ | 連 −0.01 的現金尾數都讀到 |
+
+> 示範收據是為這個 repo 合成的（店名、地址、電話皆虛構），原始 HTML 在 [`docs/demo/receipts/src/`](docs/demo/receipts/src/)，正確答案在 [`expected.json`](docs/demo/receipts/expected.json)。
+
+</details>
+
 細節見 [ARCHITECTURE.md §3 收據辨識](ARCHITECTURE.md)。
 
-## 亮點：要 @機器人 才做事，不收集群組聊天
+## 用平常講話的方式記帳
+
+不用背格式。模型負責理解誰付、誰分、哪個數字是金額；程式負責驗證：金額要出現在原文、人要是名單上的成員。
+
+| 這樣說 | 記成 |
+|---|---|
+| 晚餐 1500 我付的，酒 600 是 M 喝的，其他平分 | M 負擔酒 600，剩下 900 大家平分 |
+| 晚餐 3000 我付 2000 阿明付 1000 | 兩個人一起先付，一句記完 |
+| 租車 500 M 付的，阿明出兩份，其他人一人一份 | 按份數分，阿明負擔兩份 |
+| （引用收據）R 230, M 150 | 各付各的；跟收據總額對不上就先問 |
+
+名單上沒有的人，會當場問要不要加入，按一下就接著把這筆記完。
+
+## 不收集群組聊天
 
 機器人待在大家的旅行群組裡，但**只處理需要它處理的訊息**：
 
@@ -59,7 +96,7 @@
 
 細節見 [ARCHITECTURE.md §7](ARCHITECTURE.md)。
 
-## 亮點：跟 AI 協作，但每一步都有人和程式把關
+## 跟 AI 協作，每一步都有人和程式把關
 
 這個專案大部分程式是跟 AI 一起寫的：Claude Code 實作、Codex 質疑規格與審查程式，我負責產品判斷和最後的決定。管錢的系統不能只靠「AI 寫得快」，所以流程是：
 
@@ -70,13 +107,9 @@
 
 真實例子（審查抓到「引用收據改帳會改到錯的那一筆」「按鈕重跑會把暱稱改掉」）見 [開發方式](docs/HOW_IT_WAS_BUILT.md)。
 
-## 畫面
+## 更多畫面
 
-一趟 4 人日本行程的範例：丟收據 → 記帳卡 → 用台幣結算 → 網頁帳本看完整表格。
-
-<p align="center"><img src="docs/demo/cards/demo.gif" alt="示範動畫：傳收據、@機器人 全部分、記帳卡、隔天結算" width="360"></p>
-
-<p align="center"><sub>示範動畫（約 20 秒）：卡片由 bot 實際輸出的 Flex JSON 重繪、示範資料，產生腳本 <a href="docs/demo/cards/src/build_gif.py"><code>build_gif.py</code></a></sub></p>
+一趟 4 人日本行程的範例：
 
 <table>
 <tr>
@@ -94,9 +127,11 @@
 
 > 聊天卡片由 bot 實際輸出的 Flex JSON 重繪（[`docs/demo/cards/`](docs/demo/cards/)，含 JSON 與產生腳本），非手機截圖；網頁帳本是本機預覽、範例資料。人名皆為虛構。
 
-> ⚠️ **模型憑證注意**：訂閱權杖（CLAUDE_CODE_OAUTH_TOKEN）只適合個人、小範圍自用測試；使用前請自行確認 Anthropic 的使用條款是否允許。多人、公開或商業營運務必改用 Anthropic API 金鑰，否則可能違反使用條款並有法律風險。
+## 完整功能
 
-## 主要功能
+<details>
+<summary>展開 13 項功能</summary>
+<br>
 
 - **口語記帳**：句子交給 Claude 理解（誰付、誰分、哪個數字是金額），程式只驗證事實（金額要出現在原文、人要是名單上的成員；名單上沒有的人當場出卡問要不要加入，按一下就接著把這筆記完）；看不懂就用按鈕反問，不亂猜。「晚餐 3000 我付 2000 阿明付 1000」這種不只一人先付的，也能一句記完。
 - **收據讀圖**：拍收據照片，模型讀出各項金額、幣別、日期，程式驗算；讀不清楚就回「讀不到」，不猜數字（見上方亮點）。
@@ -111,6 +146,8 @@
 - **群組自助設定**：國家／幣別、日期、人數（最多 12 人）、結算幣別、結算後提醒、共同管理員，都在同一個小網頁改；可借給朋友的群組使用。
 - **最終報告下載**：網頁帳本可下載離線報告——單一 HTML 檔（收據圖片內嵌、沒有任何 script）與 Excel；連結 30 分鐘有效。
 - **保存期限與到期刪除**：每個群組有保存期限（回程日後 21 天）。`GROUP_DELETION=on` 時，到期前 7 天在群組預告，到期刪掉整個群組的資料並退群；管理員可延後一次、提早刪除，或結束這趟、沿用名單開新旅程。預設關閉（資料保留）。機器人沒理的訊息一開始就不存原文；每日備份腳本。
+
+</details>
 
 ## 架構
 
@@ -170,6 +207,16 @@ LINE 需要 https 的 webhook，可用 Cloudflare Tunnel、ngrok 等把 `https:/
 測試全部用假的 LINE 與假的 `claude` 腳本，不連網、不花模型費用。不需要 `.env`；每次推送與 PR 由 GitHub Actions 自動跑（Python 3.12＋node，見 `.github/workflows/test.yml`）。`scripts/regress_real.py` 才會呼叫真模型。
 
 **收據測試圖片未收錄**：`tests/fixtures/receipts/` 不在這個 repo；要跑 `scripts/bench_extract.py`（用專案 venv：`.venv/bin/python scripts/bench_extract.py --fixtures 你的資料夾 ...`，走跟機器人相同的讀圖程式）請自備收據圖片與 `manifest.json`（例如 ICDAR 2019 SROIE 資料集）。
+
+## English summary
+
+A LINE group bot for splitting travel expenses among friends. People log expenses in plain Chinese ("dinner 1500, I paid, the drinks 600 were M's, split the rest") or by snapping a receipt; the bot records each entry and works out who should pay whom at the end, across 27 currencies. Couples and families can settle as one unit.
+
+- **The model understands, the code verifies.** Claude turns sentences and receipt photos into structured JSON; the program re-checks every number (receipt arithmetic, amounts must appear in the original text or on the receipt, members must exist) before anything touches the ledger. When unsure, the bot asks with buttons instead of guessing. Receipt reading: 32/32 correct totals on real SROIE receipts, 0 guesses on unreadable ones.
+- **Privacy by default.** The bot only acts when @-mentioned, never stores ignored chat text, keeps unclaimed photos for 30 minutes, and can delete a whole group's data when the trip ends.
+- **Built with AI, with guardrails.** Implemented largely with Claude Code and reviewed by Codex, under a written process: specs debated before coding, one task card per change, a gate of ~5,700 offline tests, mutation checks on new tests, and a log of every "won't fix". See [How it was built](docs/HOW_IT_WAS_BUILT.md) (in Chinese) and [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Stack: Python 3.12, FastAPI, SQLite, LINE Messaging API + LIFF, Claude via the Claude Code CLI. Docs are in Traditional Chinese.
 
 ## 授權
 
