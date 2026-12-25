@@ -37,6 +37,9 @@ from .liff_join import (  # noqa: F401
 from .liff_family import (  # noqa: F401
     family_data, liff_family_add, liff_family_edit, liff_family_readd,
 )
+from .liff_items import (  # noqa: F401
+    liff_items,
+)
 from .liff_repay import (  # noqa: F401
     liff_repay, page_data,
 )

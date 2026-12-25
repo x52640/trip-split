@@ -93,6 +93,20 @@ def edit_url(settings: Settings, group_id: str, seq: int, repayment: bool = Fals
     return liff.edit_url(settings, group_id, seq)
 
 
+def items_url(conn, settings: Settings, group_id: str, seq: int) -> str | None:
+    """記帳卡〔🧾 逐項分〕的 LIFF 連結；這筆不能逐項分 → None＝不出按鈕。
+    要：卡片開著、有 LIFF、LLM 名額 ≥ 2（只有 1 個時永遠讀不了品項，要留給記帳）、啟用成員 ≥ 2、
+    帳與收據的條件（ledger.items_source）。分開記的帳要等兄弟帳都寫好才判斷得出來，呼叫端不能在中途問。"""
+    if (not settings.settle_flex or not settings.liff_enabled or settings.llm_slots < 2
+            or ledger.active_count(conn, group_id) < 2):
+        return None
+    exp = ledger.expense_by_seq(conn, group_id, seq)
+    if exp is None or ledger.items_source(conn, group_id, exp) is None:
+        return None
+    from .. import liff
+    return liff.items_url(settings, group_id, seq)
+
+
 def compact_info(conn, group_id: str, share_ids) -> dict:
     """記帳卡精簡版要的：群組人數（啟用成員）、分攤的人是不是剛好＝預設名單（「全部分」的那些人；比的是人，
     不是人數。virtual-members §5.5）。"""
@@ -116,6 +130,7 @@ def entry_card(conn, settings: Settings, ctx: Ctx, reply: Reply, seq: int, statu
             "repayment": v.get("kind") == "repayment", "custom": v.get("custom", False),
             "split_note": v.get("split_note"),
             "edit_url": edit_url(settings, ctx.group_id, seq, v.get("kind") == "repayment"),
+            "items_url": items_url(conn, settings, ctx.group_id, seq),
             "tr": group_conf.trip_ref_of(settings), "left": left, "between": between,
             **compact_info(conn, ctx.group_id, v["share_ids"])}
     msg = flex.entry_message([card], reply.texts[0][:MAX_ALT_TEXT])

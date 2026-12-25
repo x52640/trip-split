@@ -13,6 +13,7 @@ from .parts import (BLUE, DARK, GREEN, GREY, MAX_ALT, ORANGE, RED, _button_rows,
 ENTRY_EDIT_HINT = "要改：長按這則訊息回覆，打 金額 350／分 阿明 小王／付款人 阿明（不用 # 和 @）"
 ENTRY_EDIT_HINT_FORM = "也可以長按這則訊息回覆，打 金額 350／分 阿明 小王（不用 # 和 @）"
 EDIT_LABEL = "✏️ 修改"
+ITEMS_LABEL = "🧾 逐項分"
 
 
 COMPACT_NAMES_MAX = 60      # 精簡卡：部分人平分時，名字串在這個字數內才列出（再長只寫人數）
@@ -55,6 +56,7 @@ def _compact_shares(card: dict) -> list[dict]:
 def entry_bubble(card: dict) -> dict:
     """card：seq_no, description, merchant, currency, amount_minor, payer, shares[(名, 分)], needs_review, notes；
     edit_url（選填）＝〔✏️ 修改〕開的 LIFF 表單（沒設定 LIFF／還款 → 不出這顆）；
+    items_url（選填）＝〔🧾 逐項分〕開的網頁（能不能逐項分由呼叫端判斷；commands.common.items_url）；
     left（選填；登記還款網頁登記的還款）＝「還有 1 筆沒還」「🎉 全部結清了」：藍底一行，並多一顆〔看最新結算〕；
     between（選填；還款）＝（付方, 收方）名稱：一起結算的寫「阿明＋小美」，右邊的「阿明 付」仍是帳上實際付款的人；
     group_size（選填）＝群組人數，≥ COMPACT_FROM → 分攤區改精簡版（_compact_shares）。"""
@@ -105,6 +107,8 @@ def entry_bubble(card: dict) -> dict:
     if review:                     # kilo 一列放三顆會切字：有〔修改〕時〔確認〕自己一列放上面
         rows = [[seq_button("confirm", seq, "primary", tr)], buttons] if len(buttons) > 1 \
             else [[seq_button("confirm", seq, "primary", tr), *buttons]]
+    if card.get("items_url"):      # 自己一列：kilo 一列放三顆會切字
+        rows = [*rows, [uri_button(ITEMS_LABEL, card["items_url"], "secondary")]]
     return {
         "type": "bubble", "size": "kilo",
         "header": {"type": "box", "layout": "vertical", "contents": head},

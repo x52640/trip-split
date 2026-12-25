@@ -7,6 +7,7 @@ LLM 只負責讀取；這裡把輸出驗成固定型別，任何不合法 → Ex
 - schemas：JSON schema 與常數
 - parse：parse_result、parse_text_intent、blank_intent、resolved_intent
 - fx：換匯收據（FX_SCHEMA、FxReceipt、parse_fx_result）
+- items：收據品項（逐項分帳；直接 import 子模組，這裡不轉出）
 - checks：arithmetic_check
 """
 

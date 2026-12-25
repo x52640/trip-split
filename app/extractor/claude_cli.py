@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import json
 import logging
 import os
@@ -29,6 +30,7 @@ from .base import (
     FX_SCHEMA, RESULT_SCHEMA, TEXT_SCHEMA, CommandConstraints, FxReceipt, parse_fx_result, ExtractionResult, ExtractorError, MemberRef,
     TextIntent, drop_internal, parse_result, parse_text_intent,
 )
+from .items import ITEMS_SCHEMA, ItemsReceipt, parse_items_result
 from .parse import parse_receipt_followup
 from .schemas import RECEIPT_FOLLOWUP_SCHEMA
 from . import quota
@@ -39,6 +41,7 @@ log = logging.getLogger(__name__)
 SYSTEM_PROMPT = (Path(__file__).parent / "prompt.md").read_text(encoding="utf-8")
 TEXT_PROMPT = (Path(__file__).parent / "prompt_text.md").read_text(encoding="utf-8")
 FX_PROMPT = (Path(__file__).parent / "prompt_fx.md").read_text(encoding="utf-8")
+ITEMS_PROMPT = (Path(__file__).parent / "prompt_items.md").read_text(encoding="utf-8")
 # 收據接續（image-custom-split §5.4）：讀圖 prompt 原封不動＋接續的說明（不再讀圖、只填分法、看問答）
 RECEIPT_FOLLOWUP_PROMPT = SYSTEM_PROMPT.rstrip("\n") + "\n\n" + (
     Path(__file__).parent / "prompt_receipt_followup.md").read_text(encoding="utf-8")
@@ -62,6 +65,9 @@ STDERR_CAP = 64 * 1024
 MIN_START_SEC = 1           # 起任何 claude -p 子程序前，剩餘不到這個秒數就不啟動（timeout）
 REDO_MIN_SEC = 10           # 訂閱被拒／權杖失效後，剩餘 ≥ 這個秒數才用 API 重做（D11，所有功能統一）
 API_FAIL_NOTICE_SEC = 3600  # 「API 呼叫失敗」通知最多每小時一次
+MODEL_FAIL_NOTICE_SEC = 3600  # 「模型逾時或出錯」通知最多每小時一次（RD-09）
+# 這一次 _call 的失敗已經由別的通知負責（額度切換、權杖失效、API 失敗）→ 不再發「模型逾時或出錯」
+_NOTICED: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("model_failure_noticed", default=None)
 _BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{200,}={0,2}")
 
 
@@ -147,7 +153,7 @@ def media_type(data: bytes) -> str:
         return "image/png"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
-    raise ExtractorError("cli", "不支援的圖片格式")
+    raise _NotStarted("cli", "不支援的圖片格式")
 
 
 def _member(m: MemberRef) -> dict:
@@ -224,7 +230,7 @@ def structured_output(stdout: bytes, returncode: int | None, token: str) -> dict
         if isinstance(ev, dict) and ev.get("type") == "result":
             result_ev = ev
     if result_ev is None:
-        raise ExtractorError("schema", f"stdout 沒有 result 事件（exit {returncode}）")
+        raise _NoResult("schema", f"stdout 沒有 result 事件（exit {returncode}）")
     if result_ev.get("is_error") or returncode != 0:
         detail = str(result_ev.get("result") or result_ev.get("subtype") or "is_error")
         raise ExtractorError("cli", mask(detail, token)[:300])
@@ -258,7 +264,11 @@ def _usage_call(kind: str, route: str, model: str) -> UsageCall:
 
 
 class _NotStarted(ExtractorError):
-    """剩餘時間不夠，沒有起子程序（code=timeout）。"""
+    """沒有起子程序：剩餘時間不夠（code=timeout）、圖片格式不支援（code=cli）。不是模型連不上，不通知。"""
+
+
+class _NoResult(ExtractorError):
+    """子程序結束了卻沒有回任何結果（code=schema，worker 照舊會重試）：算模型出錯。"""
 
 
 def _check_tools(out: bytes) -> None:
@@ -343,6 +353,8 @@ class ClaudeCliExtractor:
         self.thresholds = {"five_hour": 0.95, "seven_day": 0.95, **(thresholds or {})}
         self._api_only = False
         self._api_fail_noticed: float | None = None    # 上次發「API 呼叫失敗」通知（monotonic；記在記憶體）
+        self._model_fail_noticed: float | None = None  # 上次發「模型逾時或出錯」通知（同上）
+        self._model_fails = 0                          # 上一則之後又失敗幾次
         self.usage = usage
 
     @classmethod
@@ -439,7 +451,22 @@ class ClaudeCliExtractor:
 
     async def _call(self, model: str, system_prompt: str, schema: dict, make_stdin,
                     timeout: float, kind: str) -> dict:
-        """kind：image／text／fx（用量記錄用，由三個入口傳）。"""
+        """kind：image／text／fx（用量記錄用，由三個入口傳）。逾時、出錯沒得到結果 → 通知擁有者（_model_failed）。
+        取消（關機）是 CancelledError，不算；模型有回、只是內容不合格式（schema）也不算：不是連不上。"""
+        noticed: list[bool] = []
+        mark = _NOTICED.set(noticed)
+        try:
+            return await self._route_call(model, system_prompt, schema, make_stdin, timeout, kind)
+        except ExtractorError as exc:
+            if not noticed and not isinstance(exc, _NotStarted) \
+                    and (exc.code != "schema" or isinstance(exc, _NoResult)):
+                self._model_failed(exc.code)
+            raise
+        finally:
+            _NOTICED.reset(mark)
+
+    async def _route_call(self, model: str, system_prompt: str, schema: dict, make_stdin,
+                          timeout: float, kind: str) -> dict:
         if self._api_only:
             deadline = asyncio.get_running_loop().time() + timeout
             return await self._api_call(model, system_prompt, schema, make_stdin, deadline, kind=kind)
@@ -500,7 +527,24 @@ class ClaudeCliExtractor:
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
+    @staticmethod
+    def _covered() -> None:
+        """這次失敗的原因已經有（或一小時內有過）自己的通知。"""
+        if (noticed := _NOTICED.get()) is not None:
+            noticed.append(True)
+
+    def _model_failed(self, code: str) -> None:
+        """模型逾時或出錯的通知：每小時最多一則，寫從上一則之後共幾次（記在記憶體）。"""
+        now = time.monotonic()
+        self._model_fails += 1
+        if self._model_fail_noticed is not None and now - self._model_fail_noticed < MODEL_FAIL_NOTICE_SEC:
+            log.warning("模型呼叫失敗（%s）；一小時內已通知過", code)
+            return
+        count, self._model_fails, self._model_fail_noticed = self._model_fails, 0, now
+        self._notify(notify.msg_model_failed(code, count))
+
     def _notify(self, text: str) -> None:
+        self._covered()
         try:
             self.notifier.send(text)
         except Exception:   # noqa: BLE001 — 通知失敗不影響回覆
@@ -508,6 +552,7 @@ class ClaudeCliExtractor:
 
     def _api_failed(self, kind: str) -> None:
         """API 呼叫失敗通知：每小時最多一次（記在記憶體）。"""
+        self._covered()
         now = time.monotonic()
         if self._api_fail_noticed is not None and now - self._api_fail_noticed < API_FAIL_NOTICE_SEC:
             log.warning("API 呼叫失敗（%s）；一小時內已通知過", kind)
@@ -585,6 +630,7 @@ class ClaudeCliExtractor:
                 f"{w}={sig.usable[w][0]:.2f}" if w in sig.usable else f"{w}=-" for w in quota.WINDOWS))
             if sig.auth and self._token_changed(token):
                 log.info("額度路由：權杖失效訊號不算（權杖檔已換）")
+                self._covered()       # 擁有者剛換好權杖：不用通知
                 sig.auth = False
         else:
             sig = quota.Signals(auth=True)
@@ -595,6 +641,8 @@ class ClaudeCliExtractor:
                                                 choice.trial_version), now)
         if applied is not None:
             self._send_route_notices(applied, switch, sig)
+            if sig.rejected or sig.auth:
+                self._covered()       # 額度、權杖的通知只在切換時發一次；之後同樣原因不另外發
         if o is not None:
             _check_tools(out)     # 不允許的工具 ⇒ 不重做（狀態已更新）
         if not cli_ok and (sig.rejected or sig.auth):
@@ -663,3 +711,11 @@ class ClaudeCliExtractor:
         """換匯收據：讀圖模型（CLAUDE_MODEL），無工具；只抄印出的數字，計算由程式做。"""
         output = await self._call(self.model, FX_PROMPT, FX_SCHEMA, lambda: build_fx_message(image), timeout, "fx")
         return parse_fx_result(output)
+
+    async def extract_items(self, image: Path, timeout: float) -> ItemsReceipt:
+        """收據品項（逐項分帳）：讀圖模型，無工具；只照抄品項與金額，對不對得上由程式驗算。
+        用量種類記成 image：llm_usage.kind 的 CHECK 只收 image／text／fx，送別的整列寫不進去；用下面這行 log 分辨。"""
+        log.info("讀收據品項（用量記在 image）")
+        output = await self._call(self.model, ITEMS_PROMPT, ITEMS_SCHEMA, lambda: build_fx_message(image), timeout,
+                                  "image")
+        return parse_items_result(output)

@@ -48,10 +48,17 @@ def test_card_then_only_the_two(ready, text):
 
 
 @pytest.mark.parametrize("who", [
-    "我跟大家", "我跟你們", "我跟他們", "我們跟阿明", "我跟每個人", "我跟各位", "我跟全家", "我跟全家人", "我跟一家人", "我跟咱們",
-    "我跟全團", "我跟剩下的人", "我跟三個人", "我跟兩位", "我跟另外兩位", "我跟別人", "我跟他",
+    "我跟大家", "我跟你們", "我跟他們", "我跟每個人", "我跟各位", "我跟全家", "我跟全家人", "我跟一家人", "我跟咱們",
+    "我跟全團", "我跟剩下的人", "我跟別人",
 ])
 def test_everyone_still_splits_all(ready, who):
     """代稱、整群不是人名：不出新增卡（不然會建出叫「你們」的成員），照舊全部分。"""
     ready.send(f"晚餐 400 {who} 分")
     assert token(ready) is None and len(shares(ready)) == 4
+
+
+@pytest.mark.parametrize("who", ["我們跟阿明", "我跟三個人", "我跟兩位", "我跟另外兩位", "我跟他"])
+def test_some_people_not_recorded(ready, who):
+    """只講了幾個人、規則不知道是誰：不出新增卡，也不記成全部分（RD-09）。"""
+    assert "還沒記" in ready.send(f"晚餐 400 {who} 分")
+    assert token(ready) is None and entries(ready) == []

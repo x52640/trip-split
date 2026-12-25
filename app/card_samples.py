@@ -34,6 +34,22 @@ def custom_card(seq, amount, payer, ids, split, desc, names=None, **kw):
                 split_note=split_note(split, amount, lambda m: names[m], "MYR"))
 
 
+def items_card(names=None, big: bool = False) -> dict:
+    """收據逐項分改好後的記帳卡（§8.4d）：誰吃了哪幾項寫在分攤區下面；還能再按〔🧾 逐項分〕。big＝超過 6 項、名字最長、待確認。"""
+    from .item_split import item_split
+    names = names or NAMES
+    ids = list(names)
+    rows = [("海南雞飯", 1200, []), ("叻沙", 1500, []), ("炒粿條", 1300, [ids[1]]), ("肉骨茶", 1800, []),
+            ("冰咖啡", 500, [ids[3]]), ("啤酒", 1500, ids[1:3]), ("薏米水", 400, [ids[3]])]
+    if big:
+        rows = [(f"超級豪華海鮮大餐含龍蝦帝王蟹{i} x4", 1000 * i, ids[i % len(ids):][:3]) for i in range(1, 10)] + rows
+    got, split = item_split(99999999 if big else 12760, ids[0], [{"n": n, "a": a, "m": m} for n, a, m in rows], ids, 1)
+    seq = 9999 if big else 18
+    return dict(custom_card(seq, 99999999 if big else 12760, ids[0], got, split, "晚餐", names=names, review=big),
+                edit_url=LIFF_URL + f"&e={seq}", items_url=ITEMS_URL + f"&e={seq}",
+                group_size=len(names), everyone=True, **({} if big else {"status": ("✏️ 已修改", flex.BLUE)}))
+
+
 def web_ask_preview(big: bool = False):
     """多人一起付、加不起來（MP-03）：一句問題＋〔📝 用網頁填〕；big＝還有兩個以上合理選項時多一顆。"""
     from .intent import ASK_CARD_HINT, ASK_PAID_SUM, WEB_LABEL
@@ -74,9 +90,11 @@ def entry_preview(kind: str):
         wine = custom_card(16, 800000, 1, [1, 2, 3, 4],        # 酒 2000 阿明、小王分，剩下大家平分
                            {"portions": [{"amount": 200000, "members": [2, 3]}], "rest": [1, 2, 3, 4]}, "晚餐")
         return flex.entry_message([tofu, wine], f"記帳：#15 {format_money('MYR', 28000)}、#16 {format_money('MYR', 150000)}")
-    normal = dict(card(12, 8640, 1, [1, 2, 3, 4], "午餐", "Nasi Kandar"), edit_url=LIFF_URL + "&e=12")
+    normal = dict(card(12, 8640, 1, [1, 2, 3, 4], "午餐", "Nasi Kandar"), edit_url=LIFF_URL + "&e=12",
+                  items_url=ITEMS_URL + "&e=12")
     review = dict(card(13, 15800, 2, [1, 2, 3], None, "Village Park", True,
-                       ["⚠ 需要確認：讀到小計 150.00、總額 158.00，請核對"]), edit_url=LIFF_URL + "&e=13")
+                       ["⚠ 需要確認：讀到小計 150.00、總額 158.00，請核對"]), edit_url=LIFF_URL + "&e=13",
+                  items_url=ITEMS_URL + "&e=13")
     if kind == "normal":
         return flex.entry_message([normal], f"記帳：#12 {format_money('MYR', 8640)}")
     if kind == "review":
@@ -317,6 +335,7 @@ LIFF_URL = "https://liff.line.me/2001234567-AbCdEfGh?t=" + "Q2dyb3VwLWlkfDE3OTk5
 
 JOIN_URL = "https://liff.line.me/2001234567-AbCdEfGh/join?t=" + "Q2dyb3VwLWlkfDE3OTk5OTk5OTl8" * 4   # 加入網頁
 LEDGER_URL = "https://liff.line.me/2001234567-Ledger01?t=" + "Q2dyb3VwLWlkfDE3OTk5OTk5OTl8" * 4
+ITEMS_URL = LIFF_URL.replace("?t=", "/items?t=")   # 〔🧾 逐項分〕（§8.4d）
 REPAY_URL = LIFF_URL.replace("?t=", "/repay?t=")   # 〔匯款帳號・登記還款〕（joint-settlement §5.5）
 REPORT_URL = LEDGER_URL + "&a=report"          # 〔⬇️ 下載報告〕（settlement-report §5.6）
 # 結算卡〔固定 X 匯率〕最多 3 顆（FX-02）：最長的數字（IDR 這類小數多的）＋經美金換算的長分數
@@ -624,6 +643,7 @@ def check_cases() -> dict:
                                                             {"amount": 1234567, "members": [3, 4]}],
                                                             "rest": [1, 2, 3, 4]}, "河岸晚餐", names=REAL)],
                                            "記帳"),
+        "entry_items": flex.entry_message([items_card()], "已修改"),
         "choice_split_ask": split_ask_preview(),
         "choice_web_ask": web_ask_preview(),
         "delete_confirm": flex.delete_confirm_message(12, f"河岸晚餐 {format_money('MYR', 4938000)} 帥哥馬克 付"),
@@ -774,6 +794,7 @@ def stress_cases() -> dict:
                 "rest": [2, 3, 4, 5, 7, 8]}, "超級豪華海鮮大餐含龍蝦帝王蟹與香檳塔",
             names=BIG8, review=True, notes=["⚠ 驗算不符"]), edit_url=LIFF_URL + "&e=9999")],
             f"記帳：#9999 {format_money('MYR', 99999999)}"),
+        "entry_items": flex.entry_message([items_card(), items_card(BIG8, big=True)], "已修改"),
         "choice_split_ask": split_ask_preview(big=True),
         "choice_web_ask": web_ask_preview(big=True),
         **{f"setup_{k}": setup_preview(k, big=True) for k in (*SETUP_KINDS, "summary_web", "summary_web_coadmin")},

@@ -22,7 +22,7 @@ include = ["app*"]
 
 [tool.setuptools.package-data]
 "app" = ["static/liff/*.html", "static/liff/*.js", "static/help/*"]
-"app.extractor" = ["prompt.md", "prompt_text.md", "prompt_fx.md"]
+"app.extractor" = ["*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

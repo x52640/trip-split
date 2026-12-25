@@ -1,10 +1,10 @@
-"""擁有者通知（Telegram）：額度切換、權杖失效、API 失敗（spec quota-api-fallback §5.4）、
+"""擁有者通知（Telegram）：額度切換、權杖失效、API 失敗（spec quota-api-fallback §5.4）、模型逾時或出錯（RD-09）、
 用量偏高（app/usage.py；擁有者後台規格 §5.3）。
 
 - 背景發送（create_task 並保留參考），不阻塞記帳回覆；每則最多嘗試一次，失敗只寫 log，不補送。
 - bot token 每次從檔案讀，不寫 log；例外字串可能含網址（含 token），記 log 前遮罩。
 - TELEGRAM_BOT_TOKEN_FILE 與 TELEGRAM_CHAT_ID 都設才發；沒設就只寫 log（INFO，內容同通知）。
-- 額度與 API 通知只有額度狀態，不含使用者資料。用量通知含朋友名字、備註、群組名（擁有者後台看得到的名稱），
+- 額度、API、模型連不上的通知只有狀態與次數，不含使用者資料。用量通知含朋友名字、備註、群組名（擁有者後台看得到的名稱），
   不含 userId、groupId、訊息內容。
 """
 
@@ -143,3 +143,11 @@ def msg_missing_report() -> str:
 
 def msg_api_failed(kind: str) -> str:
     return f"{PREFIX}API 呼叫失敗了（{API_FAILURE_LABEL.get(kind, '其他')}），讀收據、看懂文字可能會失敗，麻煩看一下。"
+
+
+def msg_model_failed(code: str, count: int) -> str:
+    """模型逾時或出錯（RD-09）。count：從上一則這種通知之後共幾次（含這次；第一則＝1）。"""
+    what = "逾時沒回應" if code == "timeout" else "出錯了"
+    times = f"（從上一則之後共 {count} 次）" if count > 1 else ""
+    return (f"{PREFIX}模型剛剛{what}{times}。這段時間簡單的句子會照規則記，看不懂的會請對方再打一次；"
+            "讀收據可能會失敗。")

@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>逐項分</title>
+<style>
+  :root { color-scheme: light; --deep: #057a36; --text: #111; --sub: #666; --line: #e8e8e8; --bg: #f5f6f7; --tint: #e8f8ee; }
+  * { box-sizing: border-box; min-width: 0; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", sans-serif; }
+  button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  button:focus-visible { outline: 3px solid #1a73e8; outline-offset: 2px; }
+  main { max-width: 480px; margin: auto; padding: 16px 16px calc(150px + env(safe-area-inset-bottom)); }
+  .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  h1 { font-size: 21px; line-height: 1.3; margin: 4px 0 2px; }
+  .lead { color: var(--sub); margin: 0 0 4px; }
+  .note { margin: 10px 0 0; padding: 10px 14px; border-radius: 10px; background: #fff4e5; color: #8a5200; font-size: 14px; }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; background: #e4e7e5; border-radius: 12px; padding: 3px; margin: 10px 0 12px; }
+  .seg button { min-height: 44px; border-radius: 10px; color: #4c5450; }
+  .seg button[aria-pressed=true] { background: #fff; color: var(--deep); font-weight: 600; box-shadow: 0 1px 3px #0002; }
+  /* 名字列：每列最多 4 個，固定在頂端（超過 8 人會蓋住半個畫面，不固定） */
+  .people { position: sticky; top: 0; z-index: 1; background: var(--bg); margin: 0 -16px; padding: 8px 16px 12px; display: grid; text-align: center; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .people.many { position: static; }
+  .people > div { padding: 6px 0; line-height: 1.3; }
+  .people button { min-height: 58px; padding: 4px; border-radius: 12px; background: #fff; border: 1px solid #c9d2cc; line-height: 1.3; }
+  .people span { display: block; font-size: 14px; overflow-wrap: anywhere; }
+  .people b { font-size: 16px; }
+  .people b.long { font-size: 13px; }
+  .people button[aria-pressed=true] { background: var(--deep); border-color: var(--deep); color: #fff; }
+  .list { background: #fff; border-radius: 12px; overflow: hidden; }
+  .item + .item { border-top: 1px solid var(--line); }
+  .row { width: 100%; display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 2px 12px; text-align: left; padding: 10px 16px; min-height: 54px; align-items: center; }
+  .row .name { overflow-wrap: anywhere; }
+  .row .who { grid-column: 2 / -1; font-size: 14px; color: var(--sub); overflow-wrap: anywhere; }
+  .dish .row { grid-template-columns: minmax(0, 1fr) auto; }
+  .dish .row .who { grid-column: 1 / -1; }
+  .item.set .who { color: var(--deep); font-weight: 600; }
+  .tick { width: 24px; height: 24px; border-radius: 50%; border: 2px solid #b9c1bc; display: grid; place-items: center; color: #fff; font-size: 14px; line-height: 1; }
+  .item.mine { background: var(--tint); }
+  .item.mine .tick { background: var(--deep); border-color: var(--deep); }
+  .item.open { background: var(--tint); scroll-margin: 90px 0 100px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 12px 14px; }
+  .chips button { min-height: 44px; max-width: 100%; padding: 0 10px; border-radius: 22px; background: #fff; border: 1px solid #c9d2cc; overflow-wrap: anywhere; }
+  .chips button[aria-pressed=true] { background: var(--deep); border-color: var(--deep); color: #fff; font-weight: 600; }
+  .tax { color: var(--sub); font-size: 14px; margin: 12px 4px; }
+  .bar { position: fixed; inset: auto 0 0; z-index: 2; background: #fff; border-top: 1px solid var(--line); padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); }
+  .bar > div { max-width: 448px; margin: auto; }
+  .send { display: block; width: 100%; min-height: 52px; border-radius: 10px; background: var(--deep); color: #fff; font-size: 17px; font-weight: 600; }
+  .send:disabled { background: #e9ecef; color: #6b6b6b; cursor: default; }
+  .error { margin: 0 0 8px; color: #b42318; font-size: 14px; }
+  #status { text-align: center; padding: 48px 0; }
+  #status p { margin: 0 0 18px; white-space: pre-line; }
+  #status .hint { color: var(--sub); font-size: 14px; }
+  .spin { width: 32px; height: 32px; margin: 0 auto 16px; border-radius: 50%; border: 3px solid #d5dbd7; border-top-color: var(--deep); animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 4s; } }
+  #fallback { scroll-margin-bottom: 170px; background: #fff; border-radius: 12px; padding: 16px; margin-top: 14px; }
+  #fallback p { margin: 0 0 8px; }
+  #fallback textarea { width: 100%; font: inherit; font-size: 14px; min-height: 130px; resize: none; margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+</style>
+</head>
+<body data-liff-id="{{LIFF_ID}}">
+<main>
+  <div id="status" role="status">
+    <div class="spin" id="spin"></div>
+    <p id="statusText">載入中…</p>
+    <p class="hint" id="statusHint" hidden></p>
+    <button type="button" class="send" id="retry" hidden>再試一次</button>
+    <button type="button" class="send" id="toEdit" hidden>改用指定金額</button>
+  </div>
+  <div id="page" hidden>
+    <h1>誰吃了什麼？</h1>
+    <p class="note" id="custom" hidden>這筆現在是自訂分法，完成後會取代目前的分法。</p>
+    <div class="seg" id="seg" role="group" aria-label="點法"></div>
+    <p class="lead" id="lead"></p>
+    <div class="people" id="people"></div>
+    <div class="list" id="list"></div>
+    <p class="tax" id="fees" hidden></p>
+    <p class="tax" id="diff" hidden></p>
+  </div>
+  <div id="fallback" hidden>
+    <p id="fallbackReason"></p>
+    <p><b>請複製下面全部的字，貼到群組送出（不用 @ 機器人）：</b></p>
+    <textarea id="fallbackText" readonly></textarea>
+    <button type="button" class="send" id="copy">複製</button>
+  </div>
+</main>
+<div class="bar" id="bar" hidden><div><p class="error" id="error" role="alert" hidden></p><button type="button" class="send" id="send">完成</button></div></div>
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="/liff/items.js"></script>
+</body>
+</html>

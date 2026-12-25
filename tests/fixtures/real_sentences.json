@@ -837,5 +837,217 @@
    "command": "remit"
   },
   "note": "2026-12-22 收款帳號（RI-01）：口語要開收款帳號小卡"
+ },
+ {
+  "id": "my-airport-rm120",
+  "currency": "MYR",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "機場接送 RM120 全部分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "count": 1,
+   "amount": "120",
+   "currency": "MYR",
+   "payer": "Remus",
+   "shares": {
+    "Remus": "30",
+    "帥哥馬克": "30",
+    "阿明": "30",
+    "小王": "30"
+   },
+   "description_contains": [
+    "機場",
+    "接送"
+   ]
+  },
+  "note": "2026-12-24 馬來西亞行演練（TR-01）：群組預設馬幣；120÷4＝30"
+ },
+ {
+  "id": "my-tea-no-currency",
+  "currency": "MYR",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "拉茶 25.50 大家分",
+  "sender": "阿明",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "count": 1,
+   "amount": "25.50",
+   "currency": "MYR",
+   "payer": "阿明",
+   "shares": {
+    "阿明": "6.38",
+    "Remus": "6.38",
+    "帥哥馬克": "6.37",
+    "小王": "6.37"
+   },
+   "description_contains": "拉茶"
+  },
+  "note": "沒寫幣別＝群組預設馬幣；25.50÷4 餘 0.02，付款人先、再照登記順序各多 0.01（SPEC §8.4）"
+ },
+ {
+  "id": "my-souvenir-twd",
+  "currency": "MYR",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "伴手禮 台幣 1000 我先刷卡 大家分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "count": 1,
+   "amount": "1000",
+   "currency": "TWD",
+   "payer": "Remus",
+   "shares": {
+    "Remus": "250",
+    "帥哥馬克": "250",
+    "阿明": "250",
+    "小王": "250"
+   },
+   "description_contains": "伴手禮"
+  },
+  "note": "馬幣群組裡寫了台幣就記台幣，不換算"
+ },
+ {
+  "id": "my-bakkutteh-exclude",
+  "currency": "MYR",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "肉骨茶 RM98 阿明不吃 其他人分",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "count": 1,
+   "amount": "98",
+   "currency": "MYR",
+   "payer": "帥哥馬克",
+   "shares": {
+    "帥哥馬克": "32.67",
+    "Remus": "32.67",
+    "小王": "32.66"
+   },
+   "description_contains": "肉骨茶"
+  },
+  "note": "98÷3＝32.66 餘 0.02 → 付款人、Remus 各多 0.01"
+ },
+ {
+  "id": "my-dinner-beer-inside",
+  "currency": "MYR",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "晚餐 320 我付，裡面啤酒 80 是 M 喝的，剩下大家平分",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "count": 1,
+   "amount": "320",
+   "currency": "MYR",
+   "payer": "Remus",
+   "shares": {
+    "Remus": "60",
+    "帥哥馬克": "140",
+    "阿明": "60",
+    "小王": "60"
+   },
+   "description_contains": "晚餐"
+  },
+  "note": "(320-80)÷4＝60；馬克 60+80＝140"
+ },
+ {
+  "id": "my-car-weights",
+  "currency": "MYR",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "租車 500 M 付的 阿明出兩份 其他人一人一份",
+  "sender": "Remus",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "count": 1,
+   "amount": "500",
+   "currency": "MYR",
+   "payer": "帥哥馬克",
+   "shares": {
+    "Remus": "100",
+    "帥哥馬克": "100",
+    "阿明": "200",
+    "小王": "100"
+   },
+   "description_contains": "租車"
+  },
+  "note": "5 份，一份 100"
+ },
+ {
+  "id": "my-stinky-tofu-yuan",
+  "currency": "MYR",
+  "text": "臭豆腐280元 M付的, R 只需要給我100就可",
+  "sender": "帥哥馬克",
+  "quoted": null,
+  "expect": {
+   "kind": "expense",
+   "count": 1,
+   "amount": "280",
+   "currency": "MYR",
+   "payer": "帥哥馬克",
+   "shares": {
+    "Remus": "100",
+    "帥哥馬克": "180"
+   },
+   "description_contains": "臭豆腐"
+  },
+  "note": "兩人群組、預設馬幣：「元」＝群組幣別；280-100＝180"
+ },
+ {
+  "id": "my-repay-rm100",
+  "currency": "MYR",
+  "roster": [
+   "Remus",
+   "帥哥馬克",
+   "阿明",
+   "小王"
+  ],
+  "text": "我給了 R 100 馬幣",
+  "sender": "阿明",
+  "quoted": null,
+  "expect": {
+   "kind": "repay",
+   "committed": false,
+   "payer": "阿明",
+   "payee": "Remus",
+   "amount": "100",
+   "currency": "MYR"
+  },
+  "note": "馬幣還款 → 還款確認卡"
  }
 ]

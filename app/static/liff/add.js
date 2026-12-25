@@ -134,6 +134,20 @@ function splitWeighted(amount, ids, payer, weights, unit) {
   return ordered.map((m, i) => [m, base[i] * unit]);
 }
 
+/* 逐項分的帳（item_split.item_split 的 JS 版）：總額照整數權重分，最大餘數、平手付款人先再照編號。
+ * weights＝{編號: 整數（可以是字串）}；權重可能很大，用 BigInt 才不會算錯。回傳 [[成員編號, 金額]…]。 */
+function splitBig(total, weights, payer, unit) {
+  const ids = payerFirst(Object.keys(weights).map(Number), payer);
+  const add = (a, b) => a + b;
+  const w = ids.map((m) => BigInt(weights[m]));
+  const W = w.reduce(add), units = BigInt(total / unit);
+  const got = w.map((x) => units * x / W), rem = w.map((x) => units * x % W);
+  const left = Number(units - got.reduce(add));
+  ids.map((_, i) => i).sort((i, j) => (rem[i] < rem[j]) - (rem[i] > rem[j])).slice(0, left)
+    .forEach((i) => { got[i] += BigInt(1); });
+  return ids.map((m, i) => [m, Number(got[i]) * unit]);
+}
+
 function isSpecial(split) {
   return !!(split && ((split.portions && split.portions.length) ||
     (split.rest_weights && Object.keys(split.rest_weights).length)));
@@ -267,17 +281,24 @@ function initialForm(data) {
   return out;
 }
 
+/* 複雜分法要列出來的人：這筆的分攤者；逐項分的帳＝有權重的人（現在 0 元、改總額後才有錢的人也要在）。 */
+function complexIds(ed) {
+  return (ed.itemWeights ? Object.keys(ed.itemWeights) : ed.splitters).map(Number);
+}
+
 /* 複雜分法按〔改用指定金額〕〔改用份數〕〔改成平分〕：照這筆原本的分攤者換成新的表單狀態。
  * 指定金額填每人目前負擔（表單上的總額能重算就用重算的，否則用開表單時的份額）；負擔 0 的人列在 zero。 */
 function convertComplex(data, f, target) {
   const ed = data.edit;
-  const out = { mode: target, picked: ed.splitters.map(String), weights: {}, amounts: {}, zero: [] };
-  ed.splitters.forEach((m) => { out.weights[m] = 1; });
+  const ids = complexIds(ed);
+  const out = { mode: target, picked: ids.map(String), weights: {}, amounts: {}, zero: [] };
+  ids.forEach((m) => { out.weights[m] = 1; });
   if (target !== "amounts") return out;
   const dec = rule(data, f.currency).decimals;
   const p = preview(data, Object.assign({}, f, { mode: "complex" }));
-  const shares = p.ok ? p.shares : ed.shares.map((s) => [s.id, s.minor]);
-  shares.forEach(([m, v]) => {
+  const shares = new Map(p.ok ? p.shares : ed.shares.map((s) => [s.id, s.minor]));
+  ids.forEach((m) => {
+    const v = shares.get(m) || 0;                      // 逐項分現在 0 元的人不在 ed.shares 裡
     out.amounts[m] = fmt(v, v % 100 ? 2 : dec);       // 換成零小數幣別而舊份額有小數：照樣顯示，讓檢查擋下請他改
     if (v === 0) out.zero.push(String(m));
   });
@@ -364,9 +385,19 @@ function preview(data, f) {
   };
 
   if (mode === "complex") {
-    out.ids = ed.splitters.map(Number);
+    out.ids = complexIds(ed);
     out.split = ed.splitSpec;
     if (total.error) { out.quiet = total.error === "empty"; return fail(totalWhy[total.error], total.error === "empty" ? "填了金額就會算出每人負擔" : null, false); }
+    if (ed.itemWeights) {
+      // 總額、幣別、付款人都沒動 → 伺服器不重算，顯示現在的份額（有人停用後重算可能差零頭）
+      const same = total.minor === readMinor(data, ed.amount, ed.currency).minor && code === ed.currency &&
+        payer === Number(ed.payer.id);
+      const got = new Map(same ? ed.shares.map((s) => [s.id, s.minor]) : splitBig(total.minor, ed.itemWeights, payer, unit));
+      out.shares = payerFirst(out.ids, payer).map((m) => [m, got.get(m) || 0]);
+      out.shares.forEach(([m, v]) => { out.rows[m] = { minor: v, rest: false, parts: null }; });
+      out.ok = true;
+      return out;
+    }
     let d;
     try { d = computeDetail(total.minor, out.ids, payer, ed.splitSpec, unit, money); }
     catch (e) { return fail(`${e.message}：請用下面的按鈕換一種分法`, `${e.message}`); }
@@ -484,18 +515,20 @@ function preview(data, f) {
   return out;
 }
 
-/* 複雜分法「目前的分法：…」：伺服器的說明含當時的金額；表單上的總額或幣別改了 → 註明那是原本總額時的說明。 */
+/* 複雜分法「目前的分法：…」：伺服器的說明含當時的金額；表單上的總額或幣別改了 → 註明那是原本總額時的說明。
+ * 逐項分的說明只寫誰吃什麼、沒有金額，不用註明。 */
 function complexText(data, f) {
   const ed = data.edit;
   const text = ed.splitText || "";
   const same = readMinor(data, f.amount, f.currency).minor === readMinor(data, ed.amount, ed.currency).minor &&
     f.currency === ed.currency;
-  return same ? text : `${text}（這是原本總額 ${ed.amount} ${ed.currency} 時的說明，每人負擔照下面重算）`;
+  return same || ed.itemWeights ? text : `${text}（這是原本總額 ${ed.amount} ${ed.currency} 時的說明，每人負擔照下面重算）`;
 }
 
 /* 表單上的值 → 要送出的固定格式訊息。f＝{amount, description, currency, payer（成員編號）, picked（勾的成員編號）,
  * date, mode?, weights?, amounts?, others?}。填得不對就丟 Error（訊息直接顯示）。
- * 修改：分法跟這筆現在的一樣（人、金額、份數、rest 都比；複雜分法沒轉換）→ 送「分：不變」；一律帶版本記號。 */
+ * 修改：分法跟這筆現在的一樣（人、金額、份數、rest 都比；複雜分法沒轉換）→ 送「分：不變」；一律帶版本記號。
+ * 逐項分的帳轉成別的分法就不再是逐項分：每人金額剛好一樣也要送出新分法，不然換付款人時會照品項重算、跟畫面差零頭。 */
 function compose(data, f) {
   const ed = data.edit;
   const amount = f.amount.trim();
@@ -503,7 +536,7 @@ function compose(data, f) {
   const p = preview(data, f);
   if (!p.ok) throw new Error(p.reason);
   if (!f.date) throw new Error("請選日期");
-  let keep = !!ed && (p.keep || splitKey(p.ids, p.split) === splitKey(ed.splitters, flatSplit(ed.splitSpec)));
+  let keep = !!ed && (p.keep || (!ed.itemWeights && splitKey(p.ids, p.split) === splitKey(ed.splitters, flatSplit(ed.splitSpec))));
   if (keep && !p.keep && isSpecial(ed.splitSpec)) {
     // 表單上的分法跟原本的一樣：原分法照表單上的幣別再驗一次；驗不過（例：原本每份 0.50，改成日圓）就改送表單上的新分法
     const unit = unitOf(data, f.currency);
@@ -547,7 +580,7 @@ function prefill(data, q) {
 
 if (typeof module !== "undefined") {
   module.exports = { prefill, buildMessage, buildEdit, splitPart, initialPicked, quickPicks, compose, preview, initialForm,
-    convertComplex, computeShares, splitWeighted, splitKey, flatSplit, complexText, readMinor, fmt, payerOptions, addPayer };
+    convertComplex, computeShares, splitWeighted, splitBig, splitKey, flatSplit, complexText, readMinor, fmt, payerOptions, addPayer };
 }
 
 if (typeof document !== "undefined") (function () {
@@ -654,7 +687,7 @@ if (typeof document !== "undefined") (function () {
       b.classList.toggle("on", b.dataset.mode === st.mode);
       b.hidden = multi && b.dataset.mode === "amounts";
     });
-    const ids = complex ? data.edit.splitters.map(String) : order;
+    const ids = complex ? complexIds(data.edit).map(String) : order;
     ids.forEach((id, i) => {
       const row = el("div", "prow");
       row.dataset.id = id;
@@ -892,12 +925,12 @@ if (typeof document !== "undefined") (function () {
     $("copy").textContent = "已複製 ✓";
   });
 
-  // 同一個 LIFF app 的子路徑（加入網頁 /join、設定網頁 /setup，2026-12-16；家人朋友網頁 /family，VM-06；登記還款 /repay，JS-01）：
+  // 同一個 LIFF app 的子路徑（加入網頁 /join、設定網頁 /setup，2026-12-16；家人朋友網頁 /family，VM-06；登記還款 /repay，JS-01；逐項分 /items）：
   // liff.line.me/{id}/join?t=… 會先開這頁並帶 liff.state=/join…，liff.init() 會自己轉到 /liff/add/join；SDK 沒轉就自己轉。
   // 只認這幾個路徑。
   function subPage() {
     const s = new URLSearchParams(location.search).get("liff.state") || "";
-    return /^\/(join|setup|repay|family)(\?[A-Za-z0-9_\-=&%.]*)?$/.test(s) ? s : null;
+    return /^\/(join|setup|repay|items|family)(\?[A-Za-z0-9_\-=&%.]*)?$/.test(s) ? s : null;
   }
 
   async function main() {

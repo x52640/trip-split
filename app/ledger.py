@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
 from . import currency as cur
+from . import item_split
 from .currency import format_amount, format_money  # noqa: F401（顯示統一用這兩個，§5.2）
 from .db import utc_iso
 
@@ -322,6 +323,16 @@ def split_key(ids, split: dict | None) -> tuple:
             tuple(sorted(_weights(split.get("rest_weights")).items())))
 
 
+def split_changed(ids, new: dict | None, current_ids, current: dict | None) -> bool:
+    """改帳的「有沒有變更」：split_key 之外，逐項分的品項（誰吃什麼）與「大家」也要比——每人金額剛好一樣、
+    只有誰吃什麼變了，或從逐項分改成一樣金額的指定金額，都算有改。"""
+    def picked(split: dict | None):
+        if not item_split.has_items(split):
+            return None
+        return [(it["n"], it["a"], sorted(it["m"])) for it in split["items"]], sorted(split["pool"])
+    return split_key(ids, new) != split_key(current_ids, current) or picked(new) != picked(current)
+
+
 def item_shares(item: "NewExpense") -> list[tuple[int, int]]:
     return compute_shares(item.amount_minor, item.participant_ids, item.payer_member_id, item.split,
                           item.currency or None)
@@ -518,6 +529,30 @@ def image_seqs(conn, group_id: str, message_id: str) -> list[int]:
     return [r["seq_no"] for r in rows]
 
 
+def is_split_receipt(conn, expense) -> bool:
+    """這筆是不是「一張收據分開記成多筆」的第一筆（連著圖的那筆）：條件同 image_seqs，但不看有沒有刪除——
+    兄弟帳刪了，收據上的品項仍然不全是這一筆的。寫 raw_extraction 會讓 image_seqs 找不到兄弟帳，所以這種帳絕不能寫。"""
+    return conn.execute(
+        "SELECT 1 FROM expenses e WHERE e.group_id=? AND e.source_event_id=? AND e.source='image' "
+        "AND e.source_item_index>? AND e.raw_extraction IS ? "
+        "AND NOT EXISTS (SELECT 1 FROM images o WHERE o.expense_id=e.expense_id) LIMIT 1",
+        (expense["group_id"], expense["source_event_id"], expense["source_item_index"],
+         expense["raw_extraction"])).fetchone() is not None
+
+
+def items_source(conn, group_id: str, expense) -> sqlite3.Row | None:
+    """這筆能不能逐項分（帳與收據的條件）→ 要讀的那張圖（images 列）；不能 → None。
+    收據帳、不是還款、沒刪除、剛好連一張沒清掉的圖、不是分開記出來的。按鈕、網頁、讀完存檔、訊息寫入都用這個。"""
+    if (expense["group_id"] != group_id or expense["source"] != "image" or expense["kind"] != "expense"
+            or expense["status"] != "active"):
+        return None
+    images = conn.execute("SELECT * FROM images WHERE group_id=? AND expense_id=?",
+                          (group_id, expense["expense_id"])).fetchall()
+    if len(images) != 1 or images[0]["purged_at"] is not None or is_split_receipt(conn, expense):
+        return None
+    return images[0]
+
+
 def _check_expense_members(conn, group_id: str, ids: set[int], kind: str) -> None:
     if not ids:
         return
@@ -613,6 +648,7 @@ def _expense_rows(conn, where: str, args: list) -> list[dict]:
         "SELECT e.*, m.nickname, m.display_name, m.member_id FROM expenses e "
         "JOIN members m ON m.member_id=e.payer_member_id " + where + " ORDER BY e.seq_no", args).fetchall()
     out = []
+    everyone: dict[int, str] | None = None
     for r in rows:
         shares = conn.execute(
             "SELECT s.share_minor, m.member_id, m.nickname, m.display_name FROM expense_shares s "
@@ -622,6 +658,9 @@ def _expense_rows(conn, where: str, args: list) -> list[dict]:
         ordered = sorted(shares, key=lambda s: (s["member_id"] != r["payer_member_id"], s["member_id"]))
         spec = load_split(r["split_spec"])
         names = {s["member_id"]: label(s) for s in shares}
+        if item_split.has_items(spec):          # 點了便宜的品項、分到 0 元的人不在 shares 裡，說明仍要寫得出名字
+            everyone = everyone if everyone is not None else all_names(conn, r["group_id"])
+            names = everyone
         out.append({
             "seq_no": r["seq_no"], "amount_minor": r["amount_minor"], "currency": r["currency"],
             "description": r["description"], "merchant": r["merchant"],
@@ -731,9 +770,22 @@ def load_split(text: str | None) -> dict | None:
     return split
 
 
+NOTE_ITEMS = 6      # 逐項分的說明與訊息最多列幾項
+
+
 def split_note(split: dict, amount_minor: int, name, currency: str | None = None) -> str:
     """分攤規格的說明（卡片小字、文字回覆）：「阿明、小王 分 2000.00；其餘 6000.00 由 4 人平分」；
-    份數：「其餘 2700.00 由 8 人分（阿傑 2 份）」；每人金額：「阿明、小明 各 500.00」。"""
+    份數：「其餘 2700.00 由 8 人分（阿傑 2 份）」；每人金額：「阿明、小明 各 500.00」。
+    逐項分：「啤酒：阿明；榴槤冰：小美、小王；其他大家平分」，點過的最多列 NOTE_ITEMS 項，再多寫「等 9 項」。"""
+    if item_split.has_items(split):
+        picked = [it for it in split["items"] if it["m"]]
+        lines = [f"{it['n']}：{'、'.join(name(m) for m in it['m'])}" for it in picked[:NOTE_ITEMS]]
+        if len(picked) > NOTE_ITEMS:
+            lines.append(f"等 {len(picked)} 項")
+        if len(picked) < len(split["items"]):
+            lines.append("其他大家平分")
+        return "；".join(lines)
+
     def shares_of(w: dict | None) -> str:
         w = {m: n for m, n in (w or {}).items() if n != 1}
         return "（" + "、".join(f"{name(m)} {n} 份" for m, n in w.items()) + "）" if w else ""
@@ -778,7 +830,9 @@ def update_expense(conn, group_id: str, event_id: str, by_user: str, expense, ch
     - 給了 participant_ids（改分攤者）→ 用 split（沒給＝這些人平分，也就是「平分」重設）；
       participant_ids 要等於 split 裡的所有人。
     - 沒給 participant_ids（改金額、付款人…）→ 保留原本的分攤規格，剩下的錢（rest）重新平分；
-      分不了（指定加總 ≥ 新金額、或沒有剩下的人而加總 ≠ 新金額）→ LedgerError，請使用者一起改分攤。"""
+      分不了（指定加總 ≥ 新金額、或沒有剩下的人而加總 ≠ 新金額）→ LedgerError，請使用者一起改分攤。
+      逐項分的帳（split 有 items）改金額、幣別、付款人 → 照誰吃什麼用新的重算每人金額；分攤者以重算為準
+      （可能有人變 0 元，或從 0 元變回來），重算出來的人不當成新加的人。"""
     before = expense_snapshot(conn, expense)
     if participant_ids is None:
         split = load_split(expense["split_spec"])
@@ -787,6 +841,15 @@ def update_expense(conn, group_id: str, event_id: str, by_user: str, expense, ch
     amount = changes.get("amount_minor", expense["amount_minor"])
     original = {m for m, _ in before["shares"]}
     ids = participant_ids if participant_ids is not None else [m for m, _ in before["shares"]]
+    currency = changes.get("currency", expense["currency"])
+    if (participant_ids is None and item_split.has_items(split)
+            and changes.keys() & {"amount_minor", "currency", "payer_member_id"}
+            and cur.is_supported(currency) and amount > 0 and amount % cur.unit(currency) == 0):
+        # 金額或幣別不合 → 不重算，讓下面的 validate_amounts 照舊報錯
+        allowed_ids = active_ids(conn, group_id) | original
+        ids, split = item_split.item_split(amount, payer, item_split.clean_items(split["items"], allowed_ids),
+                                           item_split.pool_of(split, allowed_ids, original), cur.unit(currency))
+        original |= set(ids)
     # 成員狀態（image-custom-split §5.0 的表）：這筆原本就有的分攤者、沒換的付款人，就算已停用也照留；
     # 新加進來的分攤者、換上的付款人才要是啟用成員（_check_expense_members 本身不放寬，create_expense 也用它）
     added = set(ids) - original
@@ -801,7 +864,6 @@ def update_expense(conn, group_id: str, event_id: str, by_user: str, expense, ch
         raise LedgerError(f"每筆限 1–{max_split} 人平分")
     if expense["kind"] == "repayment" and (len(ids) != 1 or ids[0] == payer):
         raise LedgerError("還款的付款人與收款人必須是兩個不同的人")
-    currency = changes.get("currency", expense["currency"])
     validate_amounts(currency, amount, split, max_amount_minor, expense["seq_no"],
                      (expense["currency"], expense["amount_minor"]))
     if split and expense["kind"] != "expense":
