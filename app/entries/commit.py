@@ -471,6 +471,10 @@ def commit_items(conn, settings: Settings, ctx: Ctx, planned: list[tuple[NewExpe
         created.append(_created_text(roster, seq, item, notes, dup))
         cards.append(_card(roster, seq, item, notes, dup, _edit_url(settings, ctx, seq, item),
                          tr=trip_ref_of(settings)))
+    # 全部寫完才判斷〔🧾 逐項分〕：一張收據分開記時，第一筆寫好當下還看不到後面的兄弟帳，會誤出按鈕
+    from ..commands.common import items_url
+    for card, seq in zip(cards, seq_nos, strict=True):
+        card["items_url"] = items_url(conn, settings, ctx.group_id, seq)
     return created, cards, seq_nos, blocks
 
 

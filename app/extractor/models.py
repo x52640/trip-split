@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from .fx import FxReceipt
+    from .items import ItemsReceipt
 
 
 class ExtractorError(Exception):
@@ -181,3 +182,5 @@ class Extractor(Protocol):
     ) -> ExtractionResult: ...
 
     async def extract_fx(self, image: Path, timeout: float) -> FxReceipt: ...
+
+    async def extract_items(self, image: Path, timeout: float) -> ItemsReceipt: ...

@@ -19,7 +19,7 @@
 @ 它或回覆它才處理；沒理會的訊息不存原文，沒用到的照片 30 分鐘後刪除。
 
 **🤝 跟 AI 協作，每一步都有把關**<br>
-Claude Code 實作、Codex 審查、我做決定；約 5,700 個自動測試。
+Claude Code 實作、Codex 審查、我做決定；約 6,100 個自動測試。
 
 **🌏 出國用得上**<br>
 27 種貨幣，外幣記帳、台幣結算；夫妻、一家人可以合成一筆轉。
@@ -102,7 +102,7 @@ Claude Code 實作、Codex 審查、我做決定；約 5,700 個自動測試。
 
 - **規格先吵完**：大功能先讓另一個模型挑規格的毛病，每條質疑都要有「接受／不採用＋理由」，談不攏的給我裁決。
 - **一件事一張卡**：未決問題沒清空，閘門就不讓卡片開工。
-- **測試要有牙**：新測試寫完，故意把程式改壞一行確認它會紅；約 5,700 個測試每次推送由 GitHub Actions 自動跑。
+- **測試要有牙**：新測試寫完，故意把程式改壞一行確認它會紅；約 6,100 個測試每次推送由 GitHub Actions 自動跑。
 - **審查要查證**：Codex 的每條指控都開檔確認才接受；不修的寫理由、登記到問題清單。
 
 真實例子（審查抓到「引用收據改帳會改到錯的那一筆」「按鈕重跑會把暱稱改掉」）見 [開發方式](docs/HOW_IT_WAS_BUILT.md)。
@@ -136,6 +136,7 @@ Claude Code 實作、Codex 審查、我做決定；約 5,700 個自動測試。
 - **口語記帳**：句子交給 Claude 理解（誰付、誰分、哪個數字是金額），程式只驗證事實（金額要出現在原文、人要是名單上的成員；名單上沒有的人當場出卡問要不要加入，按一下就接著把這筆記完）；看不懂就用按鈕反問，不亂猜。「晚餐 3000 我付 2000 阿明付 1000」這種不只一人先付的，也能一句記完。
 - **收據讀圖**：拍收據照片，模型讀出各項金額、幣別、日期，程式驗算；讀不清楚就回「讀不到」，不猜數字（見上方亮點）。
 - **彈性分攤**：平分、指定某幾人、某人負擔固定金額、按份數（「阿明帶小孩算兩份」）；引用收據打一句「R 230, M 150」也行，跟收據總額對不上就先出卡問，不直接記；傳完收據沒引用就直接打分法，會先問要不要用剛才那張，免得記兩次。
+- **收據逐項分帳**：收據記好後按〔🧾 逐項分〕，在網頁上點誰吃了什麼，沒人點的由大家平分，服務費、稅、折扣照比例攤。品項由模型讀，程式驗算加起來等於收據總額才給分；對不上就請你改用指定金額，不硬算。
 - **多幣別與結算**：支援 27 種貨幣（其中印度盧比等 8 種沒有兆豐牌價，經美金換算）、30 多個旅遊目的地（收據辨識實測過日本、台灣、馬來西亞）；外幣記帳、台幣結算（兆豐銀行牌價或手動匯率）、換匯收據（成員傳的要管理員確認才用來結算）；結算列出誰該轉多少給誰（欠最多的先配應收最多的，筆數少）。
 - **一起結算**：夫妻、帶小孩或長輩可以合成一個結算單位，最後只轉一筆；對方同意才生效，隨時可分開，每筆帳都不變。
 - **登記還款**：真的轉完或收到錢，在網頁上勾選登記；付錢和收錢的人都登記也只記一筆。
@@ -214,7 +215,7 @@ A LINE group bot for splitting travel expenses among friends. People log expense
 
 - **The model understands, the code verifies.** Claude turns sentences and receipt photos into structured JSON; the program re-checks every number (receipt arithmetic, amounts must appear in the original text or on the receipt, members must exist) before anything touches the ledger. When unsure, the bot asks with buttons instead of guessing. Receipt reading: 32/32 correct totals on real SROIE receipts, 0 guesses on unreadable ones.
 - **Privacy by default.** The bot only acts when @-mentioned, never stores ignored chat text, keeps unclaimed photos for 30 minutes, and can delete a whole group's data when the trip ends.
-- **Built with AI, with guardrails.** Implemented largely with Claude Code and reviewed by Codex, under a written process: specs debated before coding, one task card per change, a gate of ~5,700 offline tests, mutation checks on new tests, and a log of every "won't fix". See [How it was built](docs/HOW_IT_WAS_BUILT.md) (in Chinese) and [ARCHITECTURE.md](ARCHITECTURE.md).
+- **Built with AI, with guardrails.** Implemented largely with Claude Code and reviewed by Codex, under a written process: specs debated before coding, one task card per change, a gate of ~6,100 offline tests, mutation checks on new tests, and a log of every "won't fix". See [How it was built](docs/HOW_IT_WAS_BUILT.md) (in Chinese) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Stack: Python 3.12, FastAPI, SQLite, LINE Messaging API + LIFF, Claude via the Claude Code CLI. Docs are in Traditional Chinese.
 

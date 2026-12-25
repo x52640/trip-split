@@ -13,9 +13,11 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app import usage
 from app.config import Settings
 from app.db import connect
 from app.extractor import ExtractorError, parse_fx_result, parse_result, parse_text_intent
+from app.extractor.items import parse_items_result
 from app.line_client import LineClient
 from app.fx_rates import FxClient
 from app.main import create_app
@@ -159,6 +161,20 @@ class FakeExtractor:
         self.fx_results: list = []
         self.followup_calls: list[dict] = []
         self.followup_results: list = []
+        self.items_calls: list[dict] = []
+        self.items_results: list = []              # dict（模型輸出）／例外／callable(image)→dict；沒有 → 模型失敗
+        self.items_gate: threading.Event | None = None
+        self.items_started = threading.Semaphore(0)
+
+    async def extract_items(self, image, timeout):
+        self.items_calls.append({"image": image, "timeout": timeout, "group": usage.CURRENT_GROUP.get()})
+        self.items_started.release()
+        if self.items_gate is not None:
+            await asyncio.to_thread(self.items_gate.wait, 5)
+        r = self.items_results.pop(0) if self.items_results else ExtractorError("cli", "fake: 無預設")
+        if isinstance(r, Exception):
+            raise r
+        return parse_items_result(r(image) if callable(r) else r)
 
     async def extract_fx(self, image, timeout):
         self.fx_calls.append({"image": image, "timeout": timeout})

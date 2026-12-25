@@ -1,7 +1,8 @@
 """FastAPI 入口：POST /webhook；設定 LIFF 時另開 GET /liff/add(.js)、POST /liff/api/form（唯讀），
 以及同一個 LIFF app 子路徑的加入網頁 GET /liff/add/join、/liff/join.js、POST /liff/api/join，
 家人朋友網頁 GET /liff/add/family、/liff/family.js、POST /liff/api/family（VM-06），
-匯款與還款網頁 GET /liff/add/repay、/liff/repay.js、POST /liff/api/repay（JS-01）；
+匯款與還款網頁 GET /liff/add/repay、/liff/repay.js、POST /liff/api/repay（JS-01），
+逐項分網頁 GET /liff/add/items、/liff/items.js、POST /liff/api/items（會讀收據品項存起來，不改帳）；
 存自己的收款帳號 POST /liff/api/remit（RI-01；LIFF 裡唯一會寫成員資料的路徑），
 設定網頁 GET /liff/add/setup、/liff/setup.js、POST /liff/api/setup（除了 /liff/api/remit 都唯讀；2026-12-16）；
 設定網頁帳本（LIFF_LEDGER_ID）時另開 GET /liff/ledger(.js)、POST /liff/api/ledger、GET /liff/receipt/<簽章>（唯讀），
@@ -349,7 +350,7 @@ def create_app(
         # 健康檢查程式用（擁有者後台規格 §5.6）：外網也打得到，只回「服務活著」；不查 DB、不帶任何內部資料
         return JSONResponse({"ok": True}, headers=NO_STORE)
 
-    _liff_routes(app, settings, db, liff_verifier, line)
+    _liff_routes(app, settings, db, liff_verifier, line, worker)
     _ledger_routes(app, settings, db, liff_verifier, ledger_dev)
     _host_routes(app, settings, db, liff_verifier, ledger_dev, line)
     _help_routes(app, settings)
@@ -418,9 +419,28 @@ async def _token_body(request: Request) -> tuple[str, str] | tuple[int, str]:
     return token, id_token
 
 
-def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=None) -> None:
+async def _expense_body(request: Request) -> tuple[str, str, int | None, str | None] | tuple[int, str]:
+    """記帳／修改表單、逐項分的 body {t, idToken, e?, tr?} → (t, idToken, 帳號碼, 旅程記號)；不合 → (HTTP 狀態, 錯誤訊息)。"""
+    parsed = await _token_body(request)
+    if isinstance(parsed[0], int):
+        return parsed
+    bad = (400, "格式不對，請回群組重新開啟")
+    data = json.loads(await request.body())
+    seq = data.get("e")                                # 〔✏️ 修改〕〔🧾 逐項分〕開的才有：要改的帳號碼
+    if seq is not None:
+        if isinstance(seq, bool) or not isinstance(seq, (int, str)) or not str(seq).isdecimal() \
+                or not 0 < int(seq) < 10**9:
+            return bad
+        seq = int(seq)
+    trip = data.get("tr")                              # 連結的旅程記號（§5.7a；舊連結沒帶）
+    if trip is not None and not (isinstance(trip, str) and len(trip) <= 32):
+        return bad
+    return *parsed, seq, trip
+
+
+def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=None, worker=None) -> None:
     """LIFF 記帳表單。沒設定 LIFF 時這些路徑也是 404。API 只讀：寫入一律走群組訊息＋webhook；
-    只有 /liff/api/remit（自己的收款帳號，不能進聊天室）直接寫。"""
+    只有 /liff/api/remit（自己的收款帳號，不能進聊天室）直接寫，/liff/api/items 會讓 worker 讀收據品項存起來（不改帳）。"""
 
     def enabled() -> None:
         if not settings.liff_enabled:
@@ -444,30 +464,10 @@ def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=
     @app.post("/liff/api/form")
     async def liff_form(request: Request) -> Response:
         enabled()
-        try:
-            if int(request.headers.get("content-length") or 0) > LIFF_MAX_BODY:
-                return err(413, "資料太大")
-        except ValueError:
-            return err(400, "格式不對")
-        body = await request.body()
-        if len(body) > LIFF_MAX_BODY:
-            return err(413, "資料太大")
-        try:
-            data = json.loads(body)
-            token, id_token = data["t"], data["idToken"]
-            if not (isinstance(token, str) and isinstance(id_token, str) and 0 < len(id_token) <= 3000):
-                raise ValueError
-            seq = data.get("e")                            # 〔✏️ 修改〕開的表單才有：要改的帳號碼
-            if seq is not None:
-                if isinstance(seq, bool) or not isinstance(seq, (int, str)) or not str(seq).isdigit() \
-                        or not 0 < int(seq) < 10**9:
-                    raise ValueError
-                seq = int(seq)
-            trip = data.get("tr")                          # 〔✏️ 修改〕連結的旅程記號（§5.7a；舊連結沒帶）
-            if trip is not None and not (isinstance(trip, str) and len(trip) <= 32):
-                raise ValueError
-        except (ValueError, KeyError, TypeError):
-            return err(400, "格式不對，請回群組重新開啟表單")
+        parsed = await _expense_body(request)
+        if isinstance(parsed[0], int):
+            return err(*parsed)
+        token, id_token, seq, trip = parsed
         gid = liff.check_token(settings, token)
         if gid is not None and not await asyncio.to_thread(group_conf.enabled_in, db, gid):
             gid = None                                     # 群組已停用
@@ -504,6 +504,60 @@ def _liff_routes(app: FastAPI, settings: Settings, db: Database, verifier, line=
             out["defaultIds"] = [i for i in out["defaultIds"] if i not in gone]
             out["edit"] = edit
         return JSONResponse(out, headers=NO_STORE)
+
+    # ---- 逐項分網頁：https://liff.line.me/{LIFF_ID}/items?t=…&e=編號&tr=… → /liff/add/items（add.js 轉過來）----
+
+    @app.get("/liff/add/items")
+    async def items_page() -> Response:
+        enabled()
+        html = (LIFF_STATIC / "items.html").read_text(encoding="utf-8").replace("{{LIFF_ID}}", settings.liff_id)
+        return Response(html, media_type="text/html; charset=utf-8", headers=NO_STORE)
+
+    @app.get("/liff/items.js")
+    async def items_js() -> Response:
+        enabled()
+        return Response((LIFF_STATIC / "items.js").read_text(encoding="utf-8"),
+                        media_type="text/javascript; charset=utf-8", headers=NO_STORE)
+
+    @app.post("/liff/api/items")
+    async def liff_items_api(request: Request) -> Response:
+        """逐項分網頁的資料：讀過就直接回；沒讀過 → worker 在背景讀收據品項，這次請求等一下，還沒好就回 reading
+        （網頁再問一次會接上同一次讀取）。誰吃什麼的寫入走群組訊息「🧾 逐項分 …」＋webhook。"""
+        enabled()
+        parsed = await _expense_body(request)
+        if isinstance(parsed[0], int):
+            return err(*parsed)
+        token, id_token, seq, trip = parsed
+        if seq is None:
+            return err(400, "格式不對，請回群組重新開啟")
+        expired = (f"這個逐項分按鈕已過期或無效（按鈕 30 天有效，也可能是上一趟的帳）。\n"
+                   f"回群組打「@我 改 #{seq}」，我會給你一張新的記帳卡。")
+        gid = liff.check_token(settings, token)
+        if gid is None or not await asyncio.to_thread(group_conf.enabled_in, db, gid):
+            return err(403, expired)                   # 先看群組再驗身分，跟 /liff/api/form 同順序
+        try:
+            user_id = await verifier(id_token)
+        except Exception:
+            log.info("逐項分網頁 ID token 驗證失敗")
+            return err(401, "LINE 登入驗證失敗，請關掉網頁重新開啟")
+
+        async def load() -> dict | JSONResponse:
+            """每次都重查：讀品項的那幾秒裡，群組、成員、旅程、帳都可能變了。"""
+            gs = await asyncio.to_thread(group_conf.for_group, db, settings, gid)
+            if not liff.group_ok(gs, gid):
+                return err(403, expired)
+            if not await asyncio.to_thread(liff.is_member, db, gid, user_id):
+                return err(403, "你還不是這個群組已登記的旅伴：先在群組 @我 我是 你的暱稱")
+            out = await asyncio.to_thread(liff.items_data, db, gs, gid, user_id, seq, trip)
+            return err(403, expired) if out is None else err(409, out) if isinstance(out, str) else out
+
+        out = await load()
+        if isinstance(out, dict) and out["state"] == "unread":
+            state = await worker.read_items(gid, seq)
+            out = await load() if state == "done" else {"state": state}
+            if isinstance(out, dict) and out["state"] == "unread":       # 不該發生：說存好了卻沒有
+                out = {"state": "failed"}
+        return out if isinstance(out, JSONResponse) else JSONResponse(out, headers=NO_STORE)
 
     # ---- 加入網頁（2026-12-16）：https://liff.line.me/{LIFF_ID}/join?t=… → /liff/add/join（add.js 轉過來）----
 

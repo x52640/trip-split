@@ -119,6 +119,12 @@ class TextHandlersMixin:
                 await self._handle_quick(job, payload, lambda: commands.liff_edit(
                     self.db, self.settings, ctx, msg.get("text", "")))
                 return
+            # 逐項分網頁送出的「🧾 逐項分 #N…」：不用 @，走改帳同一條路（不進 LLM）
+            if not mentioned and self.settings.liff_enabled and liff.is_items_message(msg.get("text", "")):
+                raw = msg.get("text", "")
+                await self._handle_quick(job, payload, lambda: commands.write(
+                    self.db, self.settings, ctx, lambda conn: commands.liff_items(conn, self.settings, ctx, raw)))
+                return
             # 加入網頁送出的「🙋 加入：名字｜別名：…」：不用 @，登記＋別名（不進 LLM；身分是發訊者）
             if not mentioned and self.settings.liff_enabled and liff.is_join_message(msg.get("text", "")):
                 raw = msg.get("text", "")

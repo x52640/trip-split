@@ -31,8 +31,9 @@ from urllib.parse import quote
 
 import httpx
 
-from . import currency, ledger
+from . import currency, item_split, ledger
 from .config import Settings
+from .extractor import items as receipt_items
 
 PREFIX = "📝 記帳："
 EDIT_PREFIX = "✏️ 修改 #"                         # 記帳卡〔✏️ 修改〕開的表單送出「✏️ 修改 #12：…」
@@ -208,6 +209,75 @@ def parse_edit(text: str) -> EditEntry:
     if entry.payers:
         raise FormatError(EDIT_ONE_PAYER)
     return EditEntry(int(m["seq"]), entry, keep, m["tr"], m["ver"])
+
+
+# ---- 逐項分網頁：誰吃了哪些品項（app/commands/liff_items.py）----
+#   🧾 逐項分 #12
+#   阿明：叻沙、啤酒
+#   小美：炒粿條
+#   其他大家平分
+#   ｜項 2-15_3-16.17_6-15｜版本 xxxxxxxxxx｜旅程碼 ab12cd
+# 中間幾行給人看（最多列 ledger.NOTE_ITEMS 項，再多寫「等 9 項」），伺服器只認第一行的編號與最後一行：
+# 「品項編號-成員編號.成員編號」，品項從 1 起算、照編號排；一項都沒點寫「｜項 0」。legacy 群組不帶旅程碼。
+# 網頁（items.js 的 composeItems）必須產生完全相同的字串。
+
+ITEMS_PREFIX = "🧾 逐項分 #"
+_ITEMS_HEAD = re.compile(r"🧾 逐項分 #([0-9]{1,9})")
+_ITEMS_TAIL = re.compile(r"｜項 (?P<picks>0|[0-9]{1,3}-[0-9]{1,9}(?:\.[0-9]{1,9})*(?:_[0-9]{1,3}-[0-9]{1,9}(?:\.[0-9]{1,9})*)*)"
+                         r"｜版本 (?P<ver>[0-9a-f]{10})" + _TRIP)
+ITEMS_BAD_FORMAT = "逐項分訊息格式不對（請不要手動修改送出的文字），請回到記帳卡重新開啟"
+ITEMS_STALE = "#{seq} 在你打開網頁之後被改過，請重新開啟逐項分"
+ITEMS_MISMATCH = "這張收據的品項加起來跟總額對不上，不能逐項分。"
+ITEMS_NO_SOURCE = "#{seq} 不能逐項分（要是連著一張收據照片的帳，而且沒有分開記成好幾筆）"
+ITEMS_ALONE = "啟用中的成員不到 2 位，不用逐項分"
+
+
+@dataclass(frozen=True)
+class ItemsEntry:
+    seq: int
+    picks: dict[int, tuple[int, ...]]   # {品項編號（1 起算）: 成員編號}；沒列的＝大家平分
+    ver: str
+    tr: str | None = None               # None＝沒帶（只在 legacy 群組有效）
+
+
+def is_items_message(text: str) -> bool:
+    return isinstance(text, str) and text.startswith(ITEMS_PREFIX)
+
+
+def format_items(data: dict, picks: dict[int, list[int]]) -> str:
+    """data＝items_data 的 ready 資料；picks＝{品項編號: [成員編號]}（空的＝大家，不列）。"""
+    chosen = {i: sorted(who) for i, who in sorted(picks.items()) if who}
+    names = {it["i"]: it["n"] for it in data["items"]}
+    shown = list(chosen)[:ledger.NOTE_ITEMS]
+    lines = [f"{ITEMS_PREFIX}{data['seq']}"]
+    for m in data["members"]:
+        mine = [names[i] for i in shown if m["id"] in chosen[i]]
+        if mine:
+            lines.append(f"{m['name']}：{'、'.join(mine)}")
+    if len(chosen) > len(shown):
+        lines.append(f"等 {len(chosen)} 項")
+    if not chosen:
+        lines.append("大家平分")
+    elif len(chosen) < len(data["items"]):
+        lines.append("其他大家平分")
+    code = "_".join(f"{i}-{'.'.join(map(str, who))}" for i, who in chosen.items()) or "0"
+    lines.append(f"｜項 {code}{VERSION_WORD}{data['ver']}" + (TRIP_WORD + data["tr"] if data["tr"] else ""))
+    return "\n".join(lines)
+
+
+def parse_items(text: str) -> ItemsEntry:
+    lines = text.strip().split("\n")
+    head, tail = _ITEMS_HEAD.fullmatch(lines[0].strip()), _ITEMS_TAIL.fullmatch(lines[-1].strip())
+    if not head or not tail:
+        raise FormatError(ITEMS_BAD_FORMAT)
+    picks: dict[int, tuple[int, ...]] = {}
+    for part in tail["picks"].split("_") if tail["picks"] != "0" else ():
+        item, who = part.split("-")
+        ids = tuple(int(m) for m in who.split("."))
+        if int(item) in picks or len(set(ids)) != len(ids):
+            raise FormatError(ITEMS_BAD_FORMAT)
+        picks[int(item)] = ids
+    return ItemsEntry(int(head[1]), picks, tail["ver"], tail["tr"])
 
 
 # ---- 加入網頁（2026-12-16）：「🙋 加入：Remus｜別名：R、林林」（沒別名就不帶「｜別名：」段）----
@@ -775,6 +845,16 @@ def edit_url(settings: Settings, group_id: str, seq: int) -> str | None:
     return f"{url}&e={int(seq)}" + (f"&tr={tr}" if tr else "")
 
 
+def items_url(settings: Settings, group_id: str, seq: int) -> str | None:
+    """逐項分網頁：記帳表單同一個 LIFF app 的子路徑 /items；token、旅程記號同〔✏️ 修改〕。這筆能不能逐項分由呼叫端判斷。"""
+    if not settings.liff_enabled or not group_ok(settings, group_id):
+        return None
+    from .group_conf import trip_ref_of
+    tr = trip_ref_of(settings)
+    return (f"https://liff.line.me/{settings.liff_id}/items?t={make_token(settings, group_id)}&e={int(seq)}"
+            + (f"&tr={tr}" if tr else ""))
+
+
 def join_url(settings: Settings, group_id: str) -> str | None:
     """〔🙋 我要加入記帳〕的加入網頁（2026-12-16）：記帳表單同一個 LIFF app 的子路徑 /join → /liff/add/join。
     token purpose＝join（跟表單連結互相打不開）。沒設定 LIFF 或群組沒啟用 → None（照舊 postback 一鍵加入）。"""
@@ -881,6 +961,13 @@ def form_data(db, settings: Settings, group_id: str, user_id: str) -> dict | Non
     }
 
 
+def is_member(db, group_id: str, user_id: str) -> bool:
+    """開網頁的人是不是這個群組已登記、啟用的成員（同 form_data 的條件）。"""
+    with db.read() as conn:
+        row = ledger.member_by_user(conn, group_id, user_id)
+    return bool(row and row["registered"] and row["active"])
+
+
 def currency_rules(settings: Settings) -> dict:
     """每個幣別的小數位與每筆上限（image-custom-split §5.1 即時核對；網頁不另寫一套）：
     {代碼: {"decimals": 0 或 2, "maxMinor": 上限（×100 的整數，跟 amount_minor 同單位）}}。"""
@@ -937,7 +1024,8 @@ def split_form(split: dict | None, ids: list[int]) -> dict:
     - weights：沒有 portion、只有份數（people 每人 {id, weight}）。
     - amounts：rest 沒帶份數，而且每個人要嘛只在一個只有他一人的 portion（或 per_member 的 portion：金額 × 他的份數）
       且不在 rest，要嘛只在 rest（people 每人 {id, minor}；minor＝×100 的整數，None＝空著、平分剩下的）。
-    - complex：其他（同一人在 portion 又在 rest、多人共用一個 portion、有 portion 又有份數…）；people＝None。"""
+    - complex：逐項分的帳（split 有 items；網頁照 edit_data 的 itemWeights 算），或其他（同一人在 portion 又在 rest、
+      多人共用一個 portion、有 portion 又有份數…）；people＝None。"""
     if not ledger.is_special(split):
         return {"mode": "equal", "people": [{"id": m} for m in ids]}
     portions, rest = split.get("portions") or [], list(split.get("rest") or [])
@@ -945,7 +1033,7 @@ def split_form(split: dict | None, ids: list[int]) -> dict:
     if not portions:
         return {"mode": "weights", "people": [{"id": m, "weight": rest_w.get(m, 1)} for m in rest]}
     complex_ = {"mode": "complex", "people": None}
-    if rest_w:
+    if rest_w or item_split.has_items(split):      # 逐項分每人一個 portion，當成指定金額的話改總額就送不出去
         return complex_
     values: dict[int, int | None] = {}
     for p in portions:
@@ -965,25 +1053,35 @@ def split_form(split: dict | None, ids: list[int]) -> dict:
     return {"mode": "amounts", "people": [{"id": m, "minor": v} for m, v in values.items()]}
 
 
+def _open_expense(conn, settings: Settings, group_id: str, user_id: str, seq: int, trip: str | None):
+    """網頁要改的那筆帳（修改表單、逐項分共用的檢查）→ (群組現在的旅程記號, 帳目列)；不能改 → 錯誤訊息字串；
+    連結的旅程記號不符 → None（§5.7a）。"""
+    from . import group_conf
+    current = group_conf.current_trip_ref(conn, group_id)
+    if not group_conf.trip_ref_ok(current, trip):
+        return None
+    exp = ledger.expense_by_seq(conn, group_id, seq)
+    if exp is None:
+        return f"找不到 #{seq}"
+    if exp["status"] != "active":
+        return f"#{seq} 已刪除，不能修改"
+    if exp["kind"] == "repayment":
+        return REPAY_NO_FORM.format(seq=seq)
+    if exp["created_by"] != user_id and not settings.is_admin(user_id):
+        return f"只有建立者或管理員可以修改 #{seq}"
+    return current, exp
+
+
 def edit_data(db, settings: Settings, group_id: str, user_id: str, seq: int, trip: str | None = None
               ) -> dict | str | None:
     """〔✏️ 修改〕預填用：只回這一筆要的欄位（不含 userId）；不能改 → 錯誤訊息字串；
     連結的旅程記號（trip）跟群組現在的不符 → None（§5.7a）。回傳的 tr＝群組現在的記號，送出時帶回來再比對一次。
     權限先在這裡講清楚（建立者或管理員），送出時 webhook 那邊還會照舊再檢查一次。"""
-    from . import group_conf
     with db.snapshot() as conn:     # 旅程記號與帳在同一個讀取交易：中間結束這趟又記新帳，舊連結也讀不到新帳
-        current = group_conf.current_trip_ref(conn, group_id)
-        if not group_conf.trip_ref_ok(current, trip):
-            return None
-        exp = ledger.expense_by_seq(conn, group_id, seq)
-        if exp is None:
-            return f"找不到 #{seq}"
-        if exp["status"] != "active":
-            return f"#{seq} 已刪除，不能修改"
-        if exp["kind"] == "repayment":
-            return REPAY_NO_FORM.format(seq=seq)
-        if exp["created_by"] != user_id and not settings.is_admin(user_id):
-            return f"只有建立者或管理員可以修改 #{seq}"
+        found = _open_expense(conn, settings, group_id, user_id, seq, trip)
+        if not isinstance(found, tuple):
+            return found
+        current, exp = found
         v = ledger.expense_view(conn, group_id, seq)
         share_rows = conn.execute("SELECT member_id, share_minor FROM expense_shares WHERE expense_id=? "
                                   "ORDER BY member_id", (exp["expense_id"],)).fetchall()
@@ -993,6 +1091,11 @@ def edit_data(db, settings: Settings, group_id: str, user_id: str, seq: int, tri
         name_ids = edit_names(conn, group_id, exp)
         version = edit_version(exp, name_ids)
         spec = ledger.load_split(exp["split_spec"])
+        allowed = ledger.active_ids(conn, group_id) | set(ids)
+    weights = None
+    if item_split.has_items(spec):         # 跟 update_expense 重算同一組人、同一組權重
+        weights = item_split.int_weights(item_split.clean_items(spec["items"], allowed),
+                                         item_split.pool_of(spec, allowed, ids))
     gone = [names.get(m, f"成員{m}") for m in ids if m not in active]
     note = None
     if v["custom"]:
@@ -1019,8 +1122,64 @@ def edit_data(db, settings: Settings, group_id: str, user_id: str, seq: int, tri
         "splitForm": split_form(spec, ids),              # 能不能照原樣還原成平分／份數／指定金額
         "splitText": v["split_note"],                    # 複雜分法「目前的分法：…」
         "shares": [{"id": r["member_id"], "minor": r["share_minor"]} for r in share_rows],   # 每人目前份額
+        # 逐項分的帳才有：每人的權重，改總額、幣別、付款人時網頁照它算。給字串：人多時可能超過 JS 的安全整數
+        **({"itemWeights": {str(m): str(w) for m, w in weights.items()}} if weights else {}),
         "inactive": [{"id": m, "name": names.get(m, f"成員{m}")}                  # 這筆原本就有、已停用的人
                      for m in dict.fromkeys([*ids, exp["payer_member_id"]]) if m not in active],
+    }
+
+
+def items_data(db, settings: Settings, group_id: str, user_id: str, seq: int, trip: str | None = None
+               ) -> dict | str | None:
+    """逐項分網頁的資料。錯誤字串、None（旅程記號不符）同 edit_data。state：
+    - unread：還沒讀過品項（呼叫端去讀，讀完再呼叫一次）。
+    - mismatch：品項跟總額對不上；editUrl＝這筆的修改表單。
+    - ready：金額都是 ×100 的整數；品項編號 i 從 1 起算；picks＝上次點的 {品項編號: [成員編號]}，沒列的＝大家；
+      members 是可以點的人，「大家」（pool）排前面；custom＝目前是逐項分以外的自訂分法（完成後會被取代）。"""
+    from .group_conf import LEGACY_TRIP_REF
+    with db.snapshot() as conn:
+        found = _open_expense(conn, settings, group_id, user_id, seq, trip)
+        if not isinstance(found, tuple):
+            return found
+        current, exp = found
+        if ledger.items_source(conn, group_id, exp) is None:
+            return ITEMS_NO_SOURCE.format(seq=seq)
+        active = ledger.active_ids(conn, group_id)
+        if len(active) < 2:
+            return ITEMS_ALONE
+        ids = [r[0] for r in conn.execute("SELECT member_id FROM expense_shares WHERE expense_id=? ORDER BY member_id",
+                                          (exp["expense_id"],))]
+        names = ledger.all_names(conn, group_id)
+        version = edit_version(exp, edit_names(conn, group_id, exp))
+    loaded = receipt_items.load_items(exp)
+    if loaded is None:
+        return {"state": "unread"}
+    read, ok = loaded
+    if not ok:
+        return {"state": "mismatch", "editUrl": edit_url(settings, group_id, seq)}
+    split = ledger.load_split(exp["split_spec"])
+    allowed = active | set(ids)
+    pool = item_split.pool_of(split, allowed, ids)
+    before = item_split.clean_items(split["items"], allowed) if item_split.has_items(split) else []
+    picks = {str(i): who for i, it in enumerate(before, 1) if (who := item_split.normalize_picks(it["m"], pool))}
+    return {
+        "state": "ready",
+        "seq": seq,
+        "ver": version,
+        "tr": None if current == LEGACY_TRIP_REF else current,
+        "currency": exp["currency"],
+        "decimals": currency.TABLE[exp["currency"]].decimals,
+        "amount": exp["amount_minor"],
+        "receiptTotal": receipt_items.fee_minor(read.total),
+        "payer": exp["payer_member_id"],
+        "pool": pool,
+        "members": [{"id": m, "name": names[m]} for m in [*pool, *sorted(allowed - set(pool))]],
+        "items": [{"i": i, "n": n, "a": a} for i, (n, a) in enumerate(receipt_items.item_rows(read), 1)],
+        "picks": picks,
+        "fees": {"service": receipt_items.fee_minor(read.service_charge), "tax": receipt_items.fee_minor(read.tax),
+                 "taxIncluded": read.tax_included, "discount": receipt_items.fee_minor(read.discount),
+                 "rounding": receipt_items.fee_minor(read.rounding)},
+        "custom": ledger.is_special(split) and not item_split.has_items(split),
     }
 
 

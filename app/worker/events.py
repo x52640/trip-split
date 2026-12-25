@@ -182,7 +182,7 @@ def entry_seqs(result: dict | None) -> list[int]:
     result = result or {}
     if result.get("seq_nos"):
         return [int(s) for s in result["seq_nos"]]
-    if result.get("command") in ("edit", "repay", "liff_edit", "edit_open") and result.get("seq_no") and "error" not in result:
+    if result.get("command") in ("edit", "repay", "liff_edit", "liff_items", "edit_open") and result.get("seq_no") and "error" not in result:
         return [int(result["seq_no"])]
     return []
 

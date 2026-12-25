@@ -200,6 +200,9 @@ def audit_sentence(action: str, before: dict | None, after: dict | None, who: st
     elif before.get("split") != after.get("split"):
         if after.get("split") is None:
             changes.append("分法改回平分")
+        elif after["split"].get("items"):       # 逐項分：只改總額時每人金額跟著重算，不算改分法
+            if any((before.get("split") or {}).get(k) != after["split"].get(k) for k in ("items", "pool")):
+                changes.append("分法改成逐項分")
         else:
             changes.append("分法改成指定金額（" + "、".join(f"{name(m)} {currency.format_amount(cur, v)}"
                                                      for m, v in sorted(a_sh)) + "）")

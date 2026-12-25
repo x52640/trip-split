@@ -50,6 +50,7 @@ class CoreMixin:
         self._image_tasks: set[asyncio.Task] = set()
         self._tasks: set[asyncio.Task] = set()      # LLM 記帳、成員名稱等背景工作
         self._images_in_use: set[str] = set()       # 正在抽取的圖片，清理時跳過
+        self._items_reading: dict[str, asyncio.Task] = {}   # 正在讀收據品項的帳（items_flow；同一筆同時只讀一次）
         self._last_cleanup = 0.0
         self._retention_hour: str | None = None     # 到期刪除排程上次跑的 UTC 小時（每小時一次；啟動當下不跑）
         self._checkpoint_pending = False            # 刪除後的 wal_checkpoint 沒完成 → 下一小時再試

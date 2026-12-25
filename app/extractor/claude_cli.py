@@ -30,6 +30,7 @@ from .base import (
     FX_SCHEMA, RESULT_SCHEMA, TEXT_SCHEMA, CommandConstraints, FxReceipt, parse_fx_result, ExtractionResult, ExtractorError, MemberRef,
     TextIntent, drop_internal, parse_result, parse_text_intent,
 )
+from .items import ITEMS_SCHEMA, ItemsReceipt, parse_items_result
 from .parse import parse_receipt_followup
 from .schemas import RECEIPT_FOLLOWUP_SCHEMA
 from . import quota
@@ -40,6 +41,7 @@ log = logging.getLogger(__name__)
 SYSTEM_PROMPT = (Path(__file__).parent / "prompt.md").read_text(encoding="utf-8")
 TEXT_PROMPT = (Path(__file__).parent / "prompt_text.md").read_text(encoding="utf-8")
 FX_PROMPT = (Path(__file__).parent / "prompt_fx.md").read_text(encoding="utf-8")
+ITEMS_PROMPT = (Path(__file__).parent / "prompt_items.md").read_text(encoding="utf-8")
 # 收據接續（image-custom-split §5.4）：讀圖 prompt 原封不動＋接續的說明（不再讀圖、只填分法、看問答）
 RECEIPT_FOLLOWUP_PROMPT = SYSTEM_PROMPT.rstrip("\n") + "\n\n" + (
     Path(__file__).parent / "prompt_receipt_followup.md").read_text(encoding="utf-8")
@@ -709,3 +711,11 @@ class ClaudeCliExtractor:
         """換匯收據：讀圖模型（CLAUDE_MODEL），無工具；只抄印出的數字，計算由程式做。"""
         output = await self._call(self.model, FX_PROMPT, FX_SCHEMA, lambda: build_fx_message(image), timeout, "fx")
         return parse_fx_result(output)
+
+    async def extract_items(self, image: Path, timeout: float) -> ItemsReceipt:
+        """收據品項（逐項分帳）：讀圖模型，無工具；只照抄品項與金額，對不對得上由程式驗算。
+        用量種類記成 image：llm_usage.kind 的 CHECK 只收 image／text／fx，送別的整列寫不進去；用下面這行 log 分辨。"""
+        log.info("讀收據品項（用量記在 image）")
+        output = await self._call(self.model, ITEMS_PROMPT, ITEMS_SCHEMA, lambda: build_fx_message(image), timeout,
+                                  "image")
+        return parse_items_result(output)

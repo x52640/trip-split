@@ -226,8 +226,8 @@ def _apply_edit(conn, settings: Settings, ctx: Ctx, e: liff.EditEntry) -> Reply:
                 ids, new_split = [r["member_id"] for r in roster.default], None     # 「分：全部」＝預設名單
             else:
                 ids, new_split = _read_split(f.splitters, member, lambda n: n in names, f.currency, settings)
-            # 分法有沒有變：比人、金額、份數、rest，不只比名單（§5.1）
-            if ledger.split_key(ids, new_split) != ledger.split_key(current_ids, current_split):
+            # 分法有沒有變：比人、金額、份數、rest，不只比名單（§5.1）；逐項分的也比品項
+            if ledger.split_changed(ids, new_split, current_ids, current_split):
                 participants, split = ids, new_split
     except entries.EntryError as exc:
         return bad(str(exc))

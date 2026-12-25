@@ -16,6 +16,7 @@
 - intent_flow.py：自由文字 LLM 意圖、學到的說法、回答提問
 - fx_flow.py：換匯收據、結算台幣、匯率查詢
 - image_flow.py：讀圖記帳與圖片下載
+- items_flow.py：逐項分帳的讀品項（網頁觸發、背景讀、存進那筆帳）
 
 work_left、MIN_EXTRACT_SEC 放在這裡、子模組執行時透過套件查（測試會 monkeypatch app.worker 上的這兩個名稱）。
 """
@@ -47,10 +48,12 @@ from .delivery import DeliveryMixin
 from .fx_flow import FxFlowMixin
 from .image_flow import ImageFlowMixin
 from .intent_flow import IntentFlowMixin
+from .items_flow import ItemsFlowMixin
 from .text_handlers import TextHandlersMixin
 
 
-class Worker(CoreMixin, DeliveryMixin, TextHandlersMixin, IntentFlowMixin, FxFlowMixin, ImageFlowMixin):
+class Worker(CoreMixin, DeliveryMixin, TextHandlersMixin, IntentFlowMixin, FxFlowMixin, ImageFlowMixin,
+             ItemsFlowMixin):
     """事件處理器；各關注點的方法分在同套件的 mixin 檔。"""
 
 
