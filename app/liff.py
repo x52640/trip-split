@@ -212,16 +212,22 @@ def parse_edit(text: str) -> EditEntry:
 
 
 # ---- 逐項分網頁：誰吃了哪些品項（app/commands/liff_items.py）----
+# 群組裡看到的（format_items；伺服器產生，網頁只負責送）：
 #   🧾 逐項分 #12
-#   阿明：叻沙、啤酒
-#   小美：炒粿條
+#   阿明：叻沙、榴槤冰（2 人分）
+#   小美：榴槤冰（2 人分）
 #   其他大家平分
+# 選了什麼存在草稿（app/item_drafts.py），機器人用發訊者＋整段文字找回來。草稿裡存的是下面這種「帶代碼」的格式
+# （items_code）；LI-04 以前的網頁直接把它送進群組，現在還收（網頁開著或快取住的時候部署新版）：
+#   🧾 逐項分 #12
+#   （中間幾行給人看，不讀）
 #   ｜項 2-15_3-16.17_6-15｜版本 xxxxxxxxxx｜旅程碼 ab12cd
-# 中間幾行給人看（最多列 ledger.NOTE_ITEMS 項，再多寫「等 9 項」），伺服器只認第一行的編號與最後一行：
-# 「品項編號-成員編號.成員編號」，品項從 1 起算、照編號排；一項都沒點寫「｜項 0」。legacy 群組不帶旅程碼。
-# 網頁（items.js 的 composeItems）必須產生完全相同的字串。
+# 只認第一行的編號與最後一行：「品項編號-成員編號.成員編號」，品項從 1 起算、照編號排；一項都沒點寫「｜項 0」。
+# legacy 群組不帶旅程碼。
 
 ITEMS_PREFIX = "🧾 逐項分 #"
+ITEMS_CODE = "｜項 "
+MAX_TEXT = 5000                                     # LINE 一則文字訊息的上限（照 UTF-16 算：一個表情符號算 2）
 _ITEMS_HEAD = re.compile(r"🧾 逐項分 #([0-9]{1,9})")
 _ITEMS_TAIL = re.compile(r"｜項 (?P<picks>0|[0-9]{1,3}-[0-9]{1,9}(?:\.[0-9]{1,9})*(?:_[0-9]{1,3}-[0-9]{1,9}(?:\.[0-9]{1,9})*)*)"
                          r"｜版本 (?P<ver>[0-9a-f]{10})" + _TRIP)
@@ -229,6 +235,8 @@ ITEMS_BAD_FORMAT = "逐項分訊息格式不對（請不要手動修改送出的
 ITEMS_STALE = "#{seq} 在你打開網頁之後被改過，請重新開啟逐項分"
 ITEMS_MISMATCH = "這張收據的品項加起來跟總額對不上，不能逐項分。"
 ITEMS_NO_SOURCE = "#{seq} 不能逐項分（要是連著一張收據照片的帳，而且沒有分開記成好幾筆）"
+ITEMS_NO_DRAFT = "請從記帳卡重新開啟逐項分"
+ITEMS_UNREAD = "還沒有 #{seq} 的收據品項，請重新開啟逐項分"
 ITEMS_ALONE = "啟用中的成員不到 2 位，不用逐項分"
 
 
@@ -241,28 +249,31 @@ class ItemsEntry:
 
 
 def is_items_message(text: str) -> bool:
-    return isinstance(text, str) and text.startswith(ITEMS_PREFIX)
+    return isinstance(text, str) and text.lstrip().startswith(ITEMS_PREFIX)
 
 
 def format_items(data: dict, picks: dict[int, list[int]]) -> str:
     """data＝items_data 的 ready 資料；picks＝{品項編號: [成員編號]}（空的＝大家，不列）。"""
-    chosen = {i: sorted(who) for i, who in sorted(picks.items()) if who}
-    names = {it["i"]: it["n"] for it in data["items"]}
-    shown = list(chosen)[:ledger.NOTE_ITEMS]
-    lines = [f"{ITEMS_PREFIX}{data['seq']}"]
-    for m in data["members"]:
-        mine = [names[i] for i in shown if m["id"] in chosen[i]]
-        if mine:
-            lines.append(f"{m['name']}：{'、'.join(mine)}")
-    if len(chosen) > len(shown):
-        lines.append(f"等 {len(chosen)} 項")
-    if not chosen:
-        lines.append("大家平分")
-    elif len(chosen) < len(data["items"]):
-        lines.append("其他大家平分")
-    code = "_".join(f"{i}-{'.'.join(map(str, who))}" for i, who in chosen.items()) or "0"
-    lines.append(f"｜項 {code}{VERSION_WORD}{data['ver']}" + (TRIP_WORD + data["tr"] if data["tr"] else ""))
-    return "\n".join(lines)
+    items = [{"n": it["n"], "m": sorted(picks.get(it["i"]) or [])} for it in data["items"]]
+    names = {m["id"]: m["name"] for m in data["members"]}
+    text = ""
+    for limit in range(item_split.NOTE_ITEMS, -1, -1):          # 人多、名字又長才會超過：每人少列幾樣
+        text = "\n".join([f"{ITEMS_PREFIX}{data['seq']}", *item_split.note_lines(items, data["pool"], names.get, limit)])
+        if len(text.encode("utf-16-le")) // 2 <= MAX_TEXT:
+            break
+    return text
+
+
+def items_code(data: dict, picks: dict[int, list[int]]) -> str:
+    """同一份選擇的「帶代碼」格式（存進草稿；parse_items 讀回來）。"""
+    code = "_".join(f"{i}-{'.'.join(map(str, sorted(who)))}" for i, who in sorted(picks.items()) if who) or "0"
+    return (f"{ITEMS_PREFIX}{data['seq']}\n{ITEMS_CODE}{code}{VERSION_WORD}{data['ver']}"
+            + (TRIP_WORD + data["tr"] if data["tr"] else ""))
+
+
+def has_items_code(text: str) -> bool:
+    """帶代碼的舊訊息。新訊息的最後一行一定不是這樣：名字裡的「｜」已經換掉（item_split.plain）。"""
+    return text.strip().split("\n")[-1].startswith(ITEMS_CODE)
 
 
 def parse_items(text: str) -> ItemsEntry:

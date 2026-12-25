@@ -215,8 +215,9 @@ def audit_sentence(action: str, before: dict | None, after: dict | None, who: st
 
 # ---- 快照 ----
 
-def _derivation_json(d: st.Derivation) -> dict:
-    """推演表：列＝每筆（依 #），欄＝每人份額；表尾 ①②③④⑤ 都從同一個 Derivation 來。"""
+def _derivation_json(d: st.Derivation, units: st.Units) -> dict:
+    """推演表：列＝每筆（依 #），欄＝每人份額；表尾 ①②③④⑤ 都從同一個 Derivation 來。
+    people 的 net＝精確淨額；due＝「還要收／付」要寫的數字（台幣已結清、只剩幾角 → 0；settle.person_due）。"""
     rows: dict[int, dict] = {}
     for m, p in d.people.items():
         for seq, v in p.paid:
@@ -229,7 +230,8 @@ def _derivation_json(d: st.Derivation) -> dict:
         for seq, v in p.repaid_in:
             rows[seq]["shares"][m] = v
     out_rows = [{**r, "shares": sorted(r["shares"].items())} for _, r in sorted(rows.items())]
-    people = [{"id": m, "owed": d.people[m].owed, "paid": d.people[m].outlay, "net": d.people[m].net}
+    people = [{"id": m, "owed": d.people[m].owed, "paid": d.people[m].outlay, "net": d.people[m].net,
+               "due": st.person_due(d, units, m)}
               for m in sorted(d.people)]
     return {"currency": d.currency, "count": d.count, "repayments": d.repayments, "people": people,
             "rows": out_rows, "check": sum(p["net"] for p in people),
@@ -277,7 +279,7 @@ def build(conn, gs: Settings, group_id: str, me_id: int | None, now: datetime | 
             merged = {"base": base, "offset": bool(m_derivs and m_derivs[0].offset),
                       "rates": [{"code": c, "num": str(r.num), "den": str(r.den), "rate": r.rate_text,
                                  "label": r.label, "source": r.kind, "note": r.note} for c, r in rates.items()],
-                      "settlements": [_derivation_json(d) for d in m_derivs]}
+                      "settlements": [_derivation_json(d, units) for d in m_derivs]}
     fx_missing = missing if setting is not None else []
 
     rows = summary.rows(conn, group_id)
@@ -370,7 +372,7 @@ def build(conn, gs: Settings, group_id: str, me_id: int | None, now: datetime | 
                       "daily": sorted(s.by_day.items()),
                       "per_person": sorted(s.owed.items())} for s in spend.per_currency],
         "pending": {"count": pending, "amounts": sorted(st.pending_amounts(exps).items())},
-        "settlements": [_derivation_json(d) for d in derivs],
+        "settlements": [_derivation_json(d, units) for d in derivs],
         "merged": merged,
         "settle_currency": setting or "original",
         "fx_missing": bool(fx_missing),

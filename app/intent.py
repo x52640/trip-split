@@ -25,6 +25,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from . import choices, commands, entries, inline_add, joint, ledger, liff, settle
+from .commands.settle_fx import compute
 from .config import Settings
 from .currency import format_amount, is_supported
 from .currency import ALIAS_RX as cur_alias_rx
@@ -378,10 +379,9 @@ def repay_card(conn, settings: Settings, ctx: Ctx, payload: dict) -> Reply:
     if payer is not None and payee is not None and (err := commands.repay_forbidden(conn, settings, ctx, payer, payee)):
         return err
     units = joint.units(conn, ctx.group_id)
-    derivs, _ = settle.derive(ledger.settle_expenses(conn, ctx.group_id), units=units)
+    derivs, *_ = compute(conn, settings, ctx.group_id, ledger.settle_expenses(conn, ctx.group_id))
     # 還有錢要收付的人先列：看一起結算的單位（joint-settlement §5.2），單位要收付 → 裡面每個人都可能去還
-    unsettled = {mid for d in derivs for m in d.balances if settle.unit_net(d.balances, units, m)
-                 for mid in settle.unit_ids(units, m)}
+    unsettled = {mid for d in derivs for m, v in d.pay.items() if v for mid in settle.unit_ids(units, m)}
     candidates = [r["member_id"] for r in roster.registered if r["active"] or r["member_id"] in unsettled]
     candidates.sort(key=lambda mid: mid not in unsettled)
     inactive = {r["member_id"] for r in roster.registered if not r["active"]}

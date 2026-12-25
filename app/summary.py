@@ -255,7 +255,8 @@ def _together(p: Personal, d: st.Derivation, names: dict[int, str]) -> tuple[str
     me = p.member_id if p.you else None
     who = "你" if p.you else names.get(p.member_id, "?")
     rest = "、".join(names.get(m, "?") for m in p.unit if m != p.member_id)
-    return f"{who}和{rest}一起算：", joint.net_parts(p.unit, d.balances, d.currency, names, me)
+    return f"{who}和{rest}一起算：", joint.net_parts(
+        p.unit, {m: st.person_due(d, p.units, m) for m in p.unit}, d.currency, names, me)
 
 
 def transfer_lines(p: Personal, d: st.Derivation, names: dict[int, str]) -> list[str]:
@@ -282,7 +283,7 @@ def personal_text(p: Personal, names: dict[int, str]) -> str:
                    f"消費 {format_amount(s.currency, s.owed.get(p.member_id, 0))}｜墊付 {format_amount(s.currency, s.paid.get(p.member_id, 0))}")
     for d in p.derivs:
         lead, parts = _together(p, d, names)
-        out.append(lead + _net_words(st.unit_net(d.balances, p.units, p.member_id), d.currency, d.offset)[0])
+        out.append(lead + _net_words(st.unit_pay(d, p.units, p.member_id), d.currency, d.offset)[0])
         if parts:
             out.append(f"各人：{parts}")
         out += ["👉 " + x for x in transfer_lines(p, d, names)]
@@ -310,7 +311,7 @@ def personal_message(p: Personal, names: dict[int, str]) -> dict | None:
         body = []
         if d := derivs.get(cur):
             together, parts = _together(p, d, names)
-            words, color = _net_words(st.unit_net(d.balances, p.units, p.member_id), cur, d.offset)
+            words, color = _net_words(st.unit_pay(d, p.units, p.member_id), cur, d.offset)
             head = "整體結算" + (f"（合併{currency_name(p.base)}）" if p.base and p.rate else "")
             body += [_t(head, "xxs", color=GREY), *([_t(together, "sm", wrap=True, margin="sm")] if together else []),
                      _t(words, "xl", weight="bold", color=color, wrap=True)]

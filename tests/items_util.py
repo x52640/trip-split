@@ -64,6 +64,28 @@ def items_api(client, settings, seq=1, id_token="tok-remus", token=None, tr="cur
     return client.post("/liff/api/items", json=body)
 
 
+def draft_api(client, settings, picks, seq=1, id_token="tok-remus", tr="current", ver=None, **over):
+    """網頁按〔完成〕：存選擇。ver 沒給＝這筆現在的版本。"""
+    body = {"t": liff.make_token(settings, GROUP), "idToken": id_token, "e": str(seq),
+            "ver": ver or page(client, settings, seq)["ver"], "picks": {str(i): who for i, who in picks.items()} if isinstance(picks, dict) else picks}
+    if tr is not None:
+        body["tr"] = tr_of(client) if tr == "current" else tr
+    return client.post("/liff/api/items/draft", json={**body, **over})
+
+
+def draft(client, settings, picks, seq=1, **kw) -> str:
+    """存好的草稿 → 要送進群組的文字。"""
+    r = draft_api(client, settings, picks, seq, **kw)
+    assert r.status_code == 200, r.text
+    return r.json()["text"]
+
+
+def coded(client, settings, picks, seq=1) -> str:
+    """LI-04 以前的網頁送的訊息：給人看的幾行＋最後一行代碼。"""
+    head, code = liff.items_code(page(client, settings, seq), picks).split("\n")
+    return f"{head}\n阿明：叻沙\n其他大家平分\n{code}"
+
+
 def page(client, settings, seq=1) -> dict:
     out = items_api(client, settings, seq).json()
     assert out["state"] == "ready", out

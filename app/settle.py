@@ -9,6 +9,8 @@
 - 轉帳：每次配對「欠最多」與「應收最多」者，取較小值；同額依 member_id 小者先。
 - 還款（kind=repayment）：存成「付款人＝還錢的人、唯一份額＝收錢的人」，與一般帳共用同一套計算（含換算）。
 - 一起結算（joint-settlement §5.2）：個人淨額照舊每人一份，只有轉帳改用「單位」淨額配對（units；空表＝每人自己一個單位）。
+- 台幣轉帳湊整（RP-02）：幣別是 TWD 的那一組，單位淨額先湊成整數元（whole_twd）再配對；個人淨額照舊有小數。
+  「這個人的單位還要收付多少」一律看湊整後的數字（unit_pay），「結清了沒」看 settled；其他幣別＝原本的單位淨額。
 - derive() 是唯一的計算來源：結算、結算明細、個人收付、網頁帳本都由它而來。
 """
 
@@ -82,6 +84,32 @@ def unit_balances(balances: dict[int, int], units: Units | None) -> dict[int, in
         done.update(u.ids)
         net = unit_net(balances, units, m)
         out[_rep(u.ids, u.real, balances, net)] = net
+    return out
+
+
+# ---- 台幣轉帳湊整（RP-02）----
+
+WHOLE_CURRENCY, WHOLE = "TWD", 100        # 轉帳湊到整數元（1 元＝100 分）。跟 currency.unit 無關：台幣記帳照舊有小數
+WHOLE_NOTE = "台幣轉帳湊成整數元，差不到 1 元不用補"
+
+
+def slack(code: str) -> int:
+    """轉帳跟實際欠款最多可以差多少（最小單位）：台幣不到 1 元，其他幣別一分都不能差。"""
+    return WHOLE - 1 if code == WHOLE_CURRENCY else 0
+
+
+def whole_twd(net: dict[int, int]) -> dict[int, int]:
+    """單位淨額（分，合計 0）→ 整數元：合計還是 0，每個單位跟原本差不到 1 元。
+    先全部往下取整，缺的 k 元給 k 個有零頭的單位各 +1 元：欠不到 1 元的先（變成 0）→ 1 元以上的 → 要收不到 1 元的最後；
+    同一種零頭大的先；零頭一樣先給要收錢的人（兩人平分 352.50 → 轉 353，不看誰的編號小），再照編號。所以大家都差不到 1 元時全部是 0。"""
+    def order(m: int) -> tuple[int, int, bool, int]:
+        small = abs(net[m]) < WHOLE
+        return (0 if net[m] < 0 else 2) if small else 1, -(net[m] % WHOLE), net[m] < 0, m
+    k = -sum(v // WHOLE for v in net.values())
+    up = set(sorted((m for m, v in net.items() if v % WHOLE), key=order)[:k])
+    out = {m: (v // WHOLE + (m in up)) * WHOLE for m, v in net.items()}
+    assert sum(out.values()) == 0, "湊整後淨額總和不為零"
+    assert all(abs(out[m] - v) < WHOLE for m, v in net.items()), "湊整差了 1 元以上"
     return out
 
 
@@ -196,8 +224,10 @@ class Report:
     count: int
     balances: dict[int, int]
     transfers: list[tuple[int, int, int]]   # (付款的人, 收款的人, 金額)
-    repayments: int = 0
-    offset: bool = False                    # 合併後不用轉帳、但原幣分開還有餘額（§5.4）
+    repayments: int
+    offset: bool                            # 合併後不用轉帳、但原幣分開還有餘額（§5.4）
+    pay: dict[int, int]                     # 同 Derivation.pay
+    rounded: bool                           # 同 Derivation.rounded
 
 
 @dataclass
@@ -229,11 +259,31 @@ class Derivation:
     repayments: int
     people: dict[int, Person]
     transfers: list[tuple[int, int, int]]
+    pay: dict[int, int]           # 單位要收付的淨額（鍵＝代表），transfers 由它配對：台幣湊整到元，其他幣別＝原本的單位淨額
+    rounded: bool                 # 湊整有改到數字（轉帳跟淨額差幾角）→ 畫面加 WHOLE_NOTE
     offset: bool = False          # 合併後不用轉帳、但原幣分開還有餘額 →「換算成 X 後不用轉帳」
 
     @property
     def balances(self) -> dict[int, int]:
         return {m: p.net for m, p in self.people.items()}
+
+
+def unit_pay(d: Derivation | Report, units: Units | None, member_id: int) -> int:
+    """member_id 的單位還要收付多少（跟轉帳同一個數字；0＝不用再轉）。"""
+    return sum(d.pay.get(m, 0) for m in unit_ids(units, member_id))
+
+
+def person_due(d: Derivation, units: Units | None, member_id: int) -> int:
+    """個人淨額，但已經不用收付的零頭當 0（給「還要付 X」用）：自己一個單位 → 單位不用再轉就是 0；
+    一起結算的人照舊看個人淨額，台幣不到 1 元當 0。"""
+    net = d.balances.get(member_id, 0)
+    settled_up = abs(net) <= slack(d.currency) if member_id in (units or {}) else unit_pay(d, units, member_id) == 0
+    return 0 if settled_up else net
+
+
+def settled(d: Derivation | Report) -> bool:
+    """這一組大家都結清了：沒有轉帳，每個人的淨額也是 0（台幣差不到 1 元算 0）。一起結算的人互欠 → 還沒。"""
+    return not d.transfers and all(abs(v) <= slack(d.currency) for v in d.balances.values())
 
 
 def _order(member_id: int, payer_id: int) -> tuple[bool, int]:
@@ -321,8 +371,10 @@ def derive(expenses: list[Exp], rates=None, base: str | None = None,
                     people.setdefault(m, Person()).shares.append((e.seq_no, v))
         assert sum(bal.values()) == 0, "淨額總和不為零"
         assert all(p.net == bal.get(m, 0) for m, p in people.items())
+        net = unit_balances(bal, units)
+        pay = whole_twd(net) if c == WHOLE_CURRENCY else net
         out.append(Derivation(c, len(groups[c]), sum(e.kind == "repayment" for e in groups[c]),
-                              people, transfers(unit_balances(bal, units))))
+                              people, transfers(pay), pay, pay != net))
     if base is not None and out and not out[0].transfers:
         originals, _ = derive(expenses, units=units)
         out[0].offset = any(d.transfers for d in originals)      # 看「還要不要轉」：單位內互欠不算
@@ -350,7 +402,8 @@ def settle(expenses: list[Exp], rates=None, base: str | None = None,
 
 
 def reports_of(derivs: list[Derivation]) -> list[Report]:
-    return [Report(d.currency, d.count, dict(d.balances), d.transfers, d.repayments, d.offset) for d in derivs]
+    return [Report(d.currency, d.count, dict(d.balances), d.transfers, d.repayments, d.offset, dict(d.pay), d.rounded)
+            for d in derivs]
 
 
 def amount(code: str, minor: int) -> str:
@@ -399,22 +452,24 @@ def report_blocks(reports: list[Report], pending: int, names: dict[int, str],
                   who: dict[int, str] | None = None) -> list[str]:
     """文字結算：每個幣別一個 block（format.pack 再裝進訊息，單一 block 太長會按行切）。
     who：轉帳行專用的名字（單位寫「阿明＋小美」、代加入的人寫「奶奶（阿明負責）」；joint.labels）；None＝names。
-    沒有轉帳就是結清；但一起結算的人之間互欠時，每人一列的淨額照樣列出來。"""
+    沒有轉帳就是結清；但一起結算的人之間互欠時，每人一列的淨額照樣列出來（settled）。"""
     who = who or names
-    if all(not any(r.balances.values()) for r in reports):
+    if all(settled(r) for r in reports):
         if reports and reports[0].offset:
             blocks = ["\n".join([f"💰 {offset_text(reports[0].currency)}"] + rate_lines(rate))]
             if rate_note(rate):                          # 例：IDR／VND 牌價精度低、要固定請設匯率
                 blocks.append(rate_note(rate))
         else:
             blocks = ["目前大家都結清了 🎉"]
+        if any(r.rounded for r in reports):
+            blocks.append(WHOLE_NOTE)
         if pending:
             blocks.append(_pending_note(pending, pending_by_currency))
         return ["\n".join(blocks)]
     blocks = []
     for r in reports:
-        if not any(r.balances.values()):
-            blocks.append(f"💰 {r.currency}（{r.count} 筆）：已結清")
+        if settled(r):
+            blocks.append(f"💰 {r.currency}（{r.count} 筆）：已結清" + (f"\n{WHOLE_NOTE}" if r.rounded else ""))
             continue
         head = f"💰 結算（{r.currency}，{r.count} 筆"
         if r.repayments:
@@ -427,6 +482,8 @@ def report_blocks(reports: list[Report], pending: int, names: dict[int, str],
             lines.append(offset_text(r.currency) if r.offset else "已結清 🎉")
         for d, c, amt in r.transfers:
             lines.append(f"👉 {who.get(d, f'成員{d}')} → {who.get(c, f'成員{c}')} {amount(r.currency, amt)}")
+        if r.rounded:
+            lines.append(WHOLE_NOTE)
         blocks.append("\n".join(lines))
     if pending:
         blocks.append(_pending_note(pending, pending_by_currency))
@@ -436,12 +493,13 @@ def report_blocks(reports: list[Report], pending: int, names: dict[int, str],
     return blocks
 
 
-def balance_summary(reports: list[Report], names: dict[int, str], units: Units | None = None) -> str:
-    """明細尾端的簡短餘額（與結算同一套數字）：一起結算的人合成一項（names 要給單位名稱，joint.short_names）。"""
+def balance_summary(reports: list[Derivation], names: dict[int, str]) -> str:
+    """明細尾端的簡短餘額（還要收付多少，跟結算的轉帳同一個數字）：一起結算的人合成一項（names 要給單位名稱，
+    joint.short_names）。"""
     parts = []
     for r in reports:
         items = [f"{names.get(m, f'成員{m}')} {signed(v, r.currency)}"
-                 for m, v in sorted(unit_balances(r.balances, units).items(), key=lambda kv: (-kv[1], kv[0])) if v]
+                 for m, v in sorted(r.pay.items(), key=lambda kv: (-kv[1], kv[0])) if v]
         parts.append(f"{r.currency}：" + ("、".join(items) if items else "已結清"))
     return "💰 目前餘額｜" + "；".join(parts) if parts else ""
 
@@ -503,6 +561,8 @@ def format_derivation(derivs: list[Derivation], pending: int, names: dict[int, s
         lines.append("⑤ 轉帳")
         empty = f"（{offset_text(c)}）" if d.offset else "（已結清）"
         lines += [f"👉 {who.get(a, f'成員{a}')} → {who.get(b, f'成員{b}')} {amount(c, v)}" for a, b, v in d.transfers] or [empty]
+        if d.rounded:
+            lines.append(WHOLE_NOTE)
         blocks.append("\n".join(lines))
     if pending:
         blocks.append(f"⚠ {pending} 筆待確認未計入")

@@ -1,12 +1,13 @@
 """逐項分網頁送出的「🧾 逐項分 #N …」：誰吃了哪些品項 → 改這筆的分法。
 
-身分是 webhook 的發訊者；訊息內容不可信，全部照資料庫現況重驗，任何一步不過都不改。寫入走 ledger.update_expense
+選了什麼：照發訊者＋整段文字找他剛存的草稿（item_drafts）；LI-04 以前的網頁把代碼寫在訊息最後一行，照舊收。
+兩種之後走同一段。身分是 webhook 的發訊者；訊息與草稿內容都不可信，全部照資料庫現況重驗，任何一步不過都不改。寫入走 ledger.update_expense
 （跟打字改帳、修改表單同一條路）。
 """
 
 from __future__ import annotations
 
-from .. import currency, group_conf, item_split, ledger, liff
+from .. import currency, group_conf, item_drafts, item_split, ledger, liff
 from ..config import Settings
 from ..context import Ctx, Reply
 from ..extractor import items as receipt_items
@@ -25,6 +26,14 @@ def _refuse(settings: Settings, ctx: Ctx, seq: int, text: str, code: str) -> Rep
 
 def liff_items(conn, settings: Settings, ctx: Ctx, raw: str) -> Reply:
     """呼叫端持有寫入交易（commands.write）。"""
+    if not liff.has_items_code(raw):
+        code = item_drafts.take(conn, ctx.group_id, ctx.user_id, raw)
+        if code is None:                               # 別人複製貼上、手打、過期、用過
+            seq = item_drafts.reopen_seq(conn, ctx.group_id, raw)
+            if seq is not None:
+                return _refuse(settings, ctx, seq, liff.ITEMS_NO_DRAFT, "no_draft")
+            return Reply([liff.ITEMS_NO_DRAFT], {"command": "liff_items", "error": "no_draft"})
+        raw = code
     try:
         e = liff.parse_items(raw)
     except liff.FormatError as exc:                    # 格式壞了就不知道是哪一趟的：不給連結

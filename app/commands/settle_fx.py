@@ -329,8 +329,10 @@ def settle_rate(conn, settings: Settings, group_id: str, exps, target=None, live
 
 
 def compute(conn, settings: Settings, group_id: str, exps, target=None, live=None):
-    """結算、個人收付、網頁帳本共用：→ (derivs, pending, rates, base, note, short_note, fx_missing)。
-    要合併但缺匯率或換算後超過 2^53 → 退回原幣分開＋提示。"""
+    """結算、個人收付、登記還款，以及判斷「還有沒有錢要收付」的地方（結束這趟、停用提醒、成員卡、明細餘額行、
+    還款卡選人）共用：→ (derivs, pending, rates, base, note, short_note, fx_missing)。
+    要合併但缺匯率或換算後超過 2^53 → 退回原幣分開＋提示。
+    settings 要套過這個群組的設定（結算幣別）。只讀 DB、不連網：live＝呼叫端在交易外先查好的牌價，沒給就用存下來的。"""
     from .. import settle as st
     want = target_code(settings, target)
     units = joint.units(conn, group_id)               # 一起結算（joint-settlement §5.2）：只影響轉帳，不影響個人淨額
@@ -462,8 +464,9 @@ def settle(conn, settings: Settings, ctx: Ctx, target=None, detail: bool = False
     else:
         reports = st.reports_of(derivs)
         blocks = st.report_blocks(reports, pending, names, rates, st.pending_amounts(exps), who=who)
-        # 「有沒有東西可列」，不是「結清了沒」：一起結算的人互欠、對外不用轉帳時照樣出卡（每人淨額＋「已結清」）
-        has_balance = any(any(d.balances.values()) for d in derivs)
+        # 跟 report_blocks 同一個判斷：一起結算的人互欠、對外不用轉帳時照樣出卡（每人淨額＋「已結清」）；
+        # 台幣只剩幾角 → 不出卡，回「大家都結清了」
+        has_balance = any(not st.settled(d) for d in derivs)
         msg = flex.settle_message(derivs, pending, names, rates, ledger_url=url, note=short, target=explicit,
                                   group_size=size, report_url=report_url, who=who, fx_buttons=fx_buttons,
                                   repay_url=repay_url, remit_hint=remit_hint) \

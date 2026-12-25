@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from ..settle import Derivation, amount, offset_text, rate_lines, rate_note
+from ..settle import WHOLE_NOTE, Derivation, amount, offset_text, rate_lines, rate_note
 from .measure import PHONE_GIGA_PX, cell_name, text_px
 from .parts import (BLUE, GREEN, GREY, LEDGER_HINT, LEDGER_OPEN_LABEL, MAX_ALT, POSTBACKS, _bubble, _header, _net, _num,
                     _row, _fit, _sep, _short, _t, _wide, _button_rows, compact, message, pb_button, uri_button)
@@ -34,17 +34,19 @@ def _notes(d: Derivation, rate, pending: int) -> list[str]:
 def _transfers(d: Derivation, names: dict[int, str], width: float = PHONE_GIGA_PX - 20,
                who: dict[int, str] | None = None) -> list[dict]:
     """「👉 A → B 金額」一行放得下最好：名字太長時兩邊各分一半剩下的寬度，放不下就換別名（仍會換行，不會切字）。
-    who：轉帳行專用的名字（一起結算的寫「阿明＋小美」、代加入的人寫「奶奶（阿明負責）」；joint.labels）；None＝names。"""
+    who：轉帳行專用的名字（一起結算的寫「阿明＋小美」、代加入的人寫「奶奶（阿明負責）」；joint.labels）；None＝names。
+    台幣湊整有改到數字 → 最後一行灰色小字說明（已結清、只剩幾角時也有）。"""
     names = who or names
+    note = [_t(WHOLE_NOTE, "xxs", color=GREY, margin="sm", wrap=True)] if d.rounded else []
     if not d.transfers:
-        return [_t(offset_text(d.currency) if d.offset else "已結清 🎉", "sm", color=GREEN, margin="sm", wrap=True)]
+        return [_t(offset_text(d.currency) if d.offset else "已結清 🎉", "sm", color=GREEN, margin="sm", wrap=True), *note]
     out = []
     for a, b, v in d.transfers:
         money = amount(d.currency, v)
         room = (width - text_px(f"👉  →  {money}", "sm")) / 2
         na, nb = (cell_name(names.get(m, "?"), room, "sm") for m in (a, b))
         out.append(_t(f"👉 {na} → {nb} {money}", "sm", margin="sm", wrap=True))
-    return out
+    return out + note
 
 
 # 每人一列的 應負擔｜實付｜淨額 表（摘要卡、5–12 人明細共用）：名字欄窄、數字欄寬（名字會換行，數字不會）

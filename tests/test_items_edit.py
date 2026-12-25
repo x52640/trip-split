@@ -38,7 +38,7 @@ def dinner(bot, fake_extractor):
 
 def test_change_amount_recomputes(dinner):
     out = dinner.send("改 #1 金額 220")
-    assert "已修改" in out and "啤酒：阿明；榴槤冰：小王、阿傑；其他大家平分" in out
+    assert "已修改" in out and "阿明：啤酒；小王：榴槤冰（2 人分）；阿傑：榴槤冰（2 人分）；其他大家平分" in out
     assert shares(dinner) == {"Remus": 3500, "阿明": 9500, "小王": 4500, "阿傑": 4500}
     assert split_of(dinner)["items"][3] == {"n": "啤酒", "a": 3000, "m": [dinner.member_id("阿明")]}
 
@@ -86,7 +86,7 @@ def test_zero_person_comes_back_when_amount_grows(bot, fake_extractor):
     split_by_items(bot, {1: ["Remus"], 2: ["阿明"]}, lines=(("大餐", "999.00"), ("糖", "1.00")))
     assert shares(bot) == {"Remus": 100}
     note = ledger_view(bot)["split_note"]
-    assert note == "大餐：Remus；糖：阿明"                   # 0 元的人說明裡仍有名字，不是「成員7」
+    assert note == "Remus：大餐；阿明：糖"                   # 0 元的人說明裡仍有名字，不是「成員7」
     bot.send("改 #1 金額 1000")
     assert shares(bot) == {"Remus": 99900, "阿明": 100}
 
@@ -141,16 +141,37 @@ def ledger_view(bot, seq=1) -> dict:
         return ledger.expense_view(conn, GROUP, seq)
 
 
-def test_split_note_limits_to_six():
-    items = [{"n": f"菜{k}", "a": 100, "m": [k % 2 + 1]} for k in range(9)]
-    split = {"portions": [{"amount": 900, "members": [1]}], "rest": [], "items": items, "pool": [1, 2]}
-    name = {1: "甲", 2: "乙"}.get
-    note = ledger.split_note(split, 900, name)
-    assert note == "菜0：甲；菜1：乙；菜2：甲；菜3：乙；菜4：甲；菜5：乙；等 9 項"
-    items[7]["m"] = items[8]["m"] = []
-    assert ledger.split_note(split, 900, name).endswith("菜5：乙；等 7 項；其他大家平分")
-    items[6]["m"] = []
-    assert ledger.split_note(split, 900, name).endswith("菜5：乙；其他大家平分")
+def test_split_note_by_person():
+    items = [{"n": f"菜{k}", "a": 100, "m": [2]} for k in range(5)] + [{"n": "湯", "a": 100, "m": [1, 3]}]
+    split = {"portions": [{"amount": 900, "members": [1]}], "rest": [], "items": items, "pool": [2, 1]}
+    name = {1: "甲", 2: "乙", 3: "丙"}.get
+    # 「大家」的順序在前，不在「大家」裡的人（丙）排後面；剛好 5 樣全列；每一樣都有人點＝沒有最後一段
+    assert ledger.split_note(split, 900, name) == "乙：菜0、菜1、菜2、菜3、菜4；甲：湯（2 人分）；丙：湯（2 人分）"
+    items[5]["m"] = [2]
+    assert ledger.split_note(split, 900, name) == "乙：菜0、菜1、菜2、菜3、菜4 等 6 樣"
+    items[5]["m"] = []
+    assert ledger.split_note(split, 900, name) == "乙：菜0、菜1、菜2、菜3、菜4；其他大家平分"
+
+
+def test_odd_names_cannot_fake_another_person():
+    items = [{"n": "茶\n小王：龍蝦；其他｜項\u2028大家", "a": 100, "m": [1]}, {"n": "\u202e\ud800", "a": 100, "m": [1]},
+             {"n": "很長的品名" * 9, "a": 100, "m": [1]}, {"n": "👨\u200d👩\u200d👧 餐", "a": 100, "m": [1]}]
+    split = {"items": items, "pool": [1, 2]}
+    assert ledger.split_note(split, 900, {1: "阿\r\n明：；"}.get) == (
+        "阿 明：茶 小王 龍蝦 其他 項 大家、品項2、" + ("很長的品名" * 4) + "、👨\u200d👩\u200d👧 餐")
+    assert item_split.note_lines(items, [1], {1: "\u200b"}.get)[0].startswith("成員1：茶")
+    assert item_split.plain("字" * 18 + "👨\u200d👩", "") == "字" * 18 + "👨"      # 不切在組合表情符號中間
+    assert item_split.plain("海\u200b南\u202e雞飯", "") == "海南雞飯"        # 只拿掉看不見的字，後面的留著
+
+
+def test_item_notes_for_the_card():
+    """每個分攤者一格（沒點＝None）；點了東西但分到 0 元的人沒有金額那一列，寫在最後。"""
+    name = {1: "甲", 2: "乙", 3: "丙"}.get
+    split = {"items": [{"n": "麵", "a": 1, "m": [2]}, {"n": "糖", "a": 1, "m": [3]}, {"n": "飯", "a": 1, "m": []}], "pool": [1, 2]}
+    assert ledger.item_notes(split, [1, 2], name) == {"share_items": [None, "麵"], "share_tail": ["丙：糖", "其他大家平分"]}
+    split["items"].pop()
+    assert ledger.item_notes(split, [1, 2, 3], name) == {"share_items": [None, "麵", "糖"], "share_tail": []}
+    assert ledger.item_notes(None, [1], name) == ledger.item_notes({"portions": [], "rest": [1]}, [1], name) == {}
 
 
 def test_split_changed():

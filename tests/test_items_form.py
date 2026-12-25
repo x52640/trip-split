@@ -180,7 +180,7 @@ def test_split_big_reads_weights_exactly():
 def test_text_has_no_original_total_note(dinner, client, settings):
     data = form_page(client, settings)
     text = js("complexText", data, fields(data, amount="220"))["ok"]
-    assert text == "啤酒：阿明；榴槤冰：小王、阿傑；其他大家平分"
+    assert text == "阿明：啤酒；小王：榴槤冰（2 人分）；阿傑：榴槤冰（2 人分）；其他大家平分"
 
 
 @needs_node

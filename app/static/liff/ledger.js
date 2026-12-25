@@ -107,14 +107,15 @@ function party(snap, id, name) {
 }
 
 /* 「一起結算」那段，每個單位一行「阿明 −1,200、小美 +300 → 合計 −900」（同 report.py unit_lines）。
- * 在這個幣別都沒有帳的單位不列；0 寫「不用收付」，同聊天室（joint.net_parts）。 */
+ * 在這個幣別都沒有帳的單位不列；0 寫「不用收付」，同聊天室（joint.net_parts）；合計在轉帳裡沒有這個單位時也是 0（台幣只剩幾角）。 */
 function unitLines(snap, d) {
-  const nets = {};
-  d.people.forEach((p) => { nets[p.id] = p.net; });
+  const nets = {}, due = {};
+  d.people.forEach((p) => { nets[p.id] = p.net; due[p.id] = p.due; });
+  const moves = (u) => d.transfers.some((t) => u.ids.includes(t.from) || u.ids.includes(t.to));
   const words = (v) => (v ? (v > 0 ? "+" : "") + fmt(v, d.currency) : "不用收付");
   return (snap.units || []).filter((u) => u.ids.some((id) => id in nets)).map((u) =>
-    u.ids.map((id, i) => u.names[i] + " " + words(nets[id] || 0)).join("、") +
-    " → 合計 " + words(u.ids.reduce((sum, id) => sum + (nets[id] || 0), 0)));
+    u.ids.map((id, i) => u.names[i] + " " + words(due[id] || 0)).join("、") +
+    " → 合計 " + words(moves(u) ? u.ids.reduce((sum, id) => sum + (nets[id] || 0), 0) : 0));
 }
 
 /* 群組設合併結算、而且算得出來 → 各幣別分開付收起來，平常只看到一種付法（同 report.py folded；JS-03）。
@@ -291,7 +292,7 @@ if (typeof document !== "undefined") (function () {
 
   function people(d) {
     return d.people.map((p) => el("div", { cls: "person" },
-      el("div", { cls: "n" }, el("span", { text: name(p.id) }), el("span", { cls: signClass(p.net), text: netText(p.net, d.currency) })),
+      el("div", { cls: "n" }, el("span", { text: name(p.id) }), el("span", { cls: signClass(p.due), text: netText(p.due, d.currency) })),
       el("div", { cls: "f", text: personFormula(d, p) })));
   }
 
@@ -417,7 +418,7 @@ if (typeof document !== "undefined") (function () {
     return el("table", { cls: "matrix" }, head, body,
       foot("該負擔", (p) => el("td", { cls: "num", text: fmt(p.owed, d.currency) })),
       foot("付了＋還出去−收到還款", (p) => el("td", { cls: "num", text: fmt(p.paid, d.currency) })),
-      foot("還要收／付", (p) => el("td", { cls: "num " + signClass(p.net), text: netCell(p.net, d.currency) })));
+      foot("還要收／付", (p) => el("td", { cls: "num " + signClass(p.due), text: netCell(p.due, d.currency) })));
   }
 
   function renderMatrix() {

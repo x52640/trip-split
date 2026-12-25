@@ -15,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 
 from .. import currency as cur
-from .. import group_conf, joint, ledger, liff, remit, virtual
+from .. import group_conf, joint, ledger, liff, remit, settle, virtual
 from ..config import Settings
 from ..context import Ctx, Reply
 
@@ -72,7 +72,8 @@ def recorded(conn, group_id: str, payer: int, payee: int, after: int, currency: 
 
 
 def covers(conn, group_id: str, derivs, currency: str, payer: int, payee: int, amount: int) -> bool:
-    """付方單位現在還欠 ≥ amount，而且收方單位現在應收 ≥ amount。不看這筆還在不在最新的轉帳配對裡
+    """付方單位現在還欠 ≥ amount，而且收方單位現在應收 ≥ amount；台幣的單子湊過整數元，容許差不到 1 元
+    （settle.slack；看的是沒湊整的淨額：別人先還之後，湊整後的數字可能差 1 元）。不看這筆還在不在最新的轉帳配對裡
     （別人先登記後配對可能換對象，照舊卡轉了帳的人仍要能登記）。"""
     d = next((d for d in derivs if d.currency == currency), None)
     if d is None:
@@ -80,7 +81,8 @@ def covers(conn, group_id: str, derivs, currency: str, payer: int, payee: int, a
     net = d.balances
     owes = -sum(net.get(m, 0) for m in unit(conn, group_id, payer))
     due = sum(net.get(m, 0) for m in unit(conn, group_id, payee))
-    return owes >= amount and due >= amount
+    extra = settle.slack(currency)
+    return min(owes, due) > 0 and min(owes, due) + extra >= amount
 
 
 def _on_roster(conn, group_id: str, member_id: int) -> bool:

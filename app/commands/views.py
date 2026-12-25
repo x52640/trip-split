@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
-from .. import entries, group_conf, joint, ledger
+from .. import entries, group_conf, joint, ledger, settle
 from .. import format as fmt
 from ..config import Settings
 from ..context import Ctx, Reply, local_date
@@ -33,10 +33,8 @@ def details(conn, settings: Settings, ctx: Ctx, arg: str, page: int = 1) -> Repl
             return Reply(["格式：明細／明細 今天／明細 2027-01-09"], {"error": "format"})
         heading, command, token = f"{day} 明細", f"明細 {day}", day
     rows = ledger.list_expenses(conn, ctx.group_id, day)
-    from .. import settle as st
-    units = joint.units(conn, ctx.group_id)
-    reports, _ = st.settle(ledger.settle_expenses(conn, ctx.group_id), units=units)
-    summary = st.balance_summary(reports, joint.short_names(conn, ctx.group_id, units), units)
+    derivs, *_ = compute(conn, settings, ctx.group_id, ledger.settle_expenses(conn, ctx.group_id))
+    summary = settle.balance_summary(derivs, joint.short_names(conn, ctx.group_id, joint.units(conn, ctx.group_id)))
     text = fmt.details(rows, heading, page, command)
     if summary:
         text += "\n" + summary + "（@我 結算 看誰給誰）"

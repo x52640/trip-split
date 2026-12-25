@@ -527,7 +527,7 @@ def test_xlsx_detail_has_history(booked, client, settings):
 @pytest.fixture
 def trip2(bot, client, settings):
     """住宿 3000（Remus 付）、晚餐 800（阿明付）、阿明還 Remus 500、拉麵 JPY 5,200（Remus 付）；都是兩人平分。
-    TWD：阿明 → Remus 600；JPY：阿明 → Remus 2,600；1 JPY = 0.2089 TWD → 拉麵 1,086.28，合併 1,143.14。"""
+    TWD：阿明 → Remus 600；JPY：阿明 → Remus 2,600；1 JPY = 0.2089 TWD → 拉麵 1,086.28，合併 1,143.14（轉帳 1,143）。"""
     bot.setup_roster()
     bot.send("住宿 TWD 3000 我跟阿明分")
     bot.send("晚餐 TWD 800 阿明付 我跟阿明分")
@@ -602,14 +602,14 @@ def test_readable_settlement_by_hand(trip2):
     _original_setting(data.snap)
     text = settle_part(data)
     cards = [
-        PICK + "A各幣別分開付TWD600.00＋JPY2,600B全部換成台幣，一次付TWD1,143.14",
+        PICK + "A各幣別分開付TWD600.00＋JPY2,600B全部換成台幣，一次付TWD1,143.00",
         "A各幣別分開付｜TWDRemus還要收600.00付了3,000.00−已收到還款500.00−該負擔1,900.00"
         "阿明還要付600.00付了800.00＋已還款500.00−該負擔1,900.00👉阿明→RemusTWD600.00",
         "A各幣別分開付｜JPYRemus還要收2,600付了5,200−該負擔2,600阿明還要付2,600付了0−該負擔2,600"
         "👉阿明→RemusJPY2,600",
         "B全部換成台幣，一次付用的匯率：1JPY=0.2089TWD（管理員設定）"
         "Remus還要收1,143.14付了4,086.28−已收到還款500.00−該負擔2,443.14"
-        "阿明還要付1,143.14付了800.00＋已還款500.00−該負擔2,443.14👉阿明→RemusTWD1,143.14",
+        "阿明還要付1,143.14付了800.00＋已還款500.00−該負擔2,443.14👉阿明→RemusTWD1,143.00",
         "A🧮每筆怎麼算（TWD）", "A🧮每筆怎麼算（JPY）",
         "B🧮每筆怎麼算（全部換成台幣）每人那欄＝這筆他該負擔多少。人多時往右滑看其他人→項目金額Remus阿明"
         "#1住宿Remus付3,000.001,500.001,500.00#2晚餐阿明付800.00400.00400.00"
@@ -627,7 +627,7 @@ def test_folded_settlement_by_hand(trip2):
     assert text.startswith(
         "全部換成台幣用的匯率：1JPY=0.2089TWD（管理員設定）"
         "Remus還要收1,143.14付了4,086.28−已收到還款500.00−該負擔2,443.14"
-        "阿明還要付1,143.14付了800.00＋已還款500.00−該負擔2,443.14👉阿明→RemusTWD1,143.14" + FOLD +
+        "阿明還要付1,143.14付了800.00＋已還款500.00−該負擔2,443.14👉阿明→RemusTWD1,143.00" + FOLD +
         "各幣別分開付｜TWDRemus還要收600.00付了3,000.00−已收到還款500.00−該負擔1,900.00"
         "阿明還要付600.00付了800.00＋已還款500.00−該負擔1,900.00👉阿明→RemusTWD600.00"
         "各幣別分開付｜JPYRemus還要收2,600付了5,200−該負擔2,600阿明還要付2,600付了0−該負擔2,600"
@@ -673,7 +673,7 @@ def _received_more(snap):
 def _all_square(snap):
     for d in snap["settlements"] + snap["merged"]["settlements"]:
         for p in d["people"]:
-            p["net"] = 0
+            p["net"] = p["due"] = 0
 
 
 def _to_usd(snap):
@@ -735,7 +735,7 @@ def test_pick_box_amounts_only_same_direction(trip2, change):
     data = trip2[1]()
     assert report.two_ways(data.snap) is None                       # 群組設合併：原幣收起來，不用二選一
     _original_setting(data.snap)
-    assert report.two_ways(data.snap) == {"a": ["TWD 600.00", "JPY 2,600"], "b": "TWD 1,143.14"}
+    assert report.two_ways(data.snap) == {"a": ["TWD 600.00", "JPY 2,600"], "b": "TWD 1,143.00"}
     change(data.snap)
     assert report.two_ways(data.snap) == {"a": [], "b": ""}
     assert settle_part(data).startswith(PICK + "A各幣別分開付B全部換成台幣，一次付A各幣別分開付｜TWD")
@@ -923,7 +923,7 @@ def test_xlsx_can_be_checked_by_hand(trip2):
         ["成員", "幣別", "付的帳", "還出去", "收到還款", "該負擔", "還要收(+)／付(−)"],
         ["Remus", "TWD", "4086.28", "0.00", "500.00", "2443.14", "1143.14"],
         ["阿明", "TWD", "800.00", "500.00", "0.00", "2443.14", "-1143.14"],
-        ["轉帳：付款的人", "幣別", "金額", "收款的人"], ["阿明", "TWD", "1143.14", "Remus"]]
+        ["轉帳：付款的人", "幣別", "金額", "收款的人"], ["阿明", "TWD", "1143.00", "Remus"]]
     assert at < rows.index(["各幣別分開付｜TWD"]) < rows.index(["各幣別分開付｜JPY"])
     net = [row[-1] for row in sheet_cells(z, 2)[at + 3:at + 5]]
     assert [s for _, s, _ in net] == [str(report.S_DEC_SIGNED)] * 2                                # 正數也寫 +

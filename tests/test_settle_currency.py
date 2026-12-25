@@ -170,7 +170,7 @@ def test_live_quote_saved_then_cached_when_mega_fails(ready, fake_fx):
     fake_fx.body = board()
     out = ready.send("結算")
     assert "兆豐現鈔賣出 1 MYR = 8.515 TWD（2026-12-08 11:07 牌價，" in out and "查）" in out
-    assert "牌價每天變，要固定請管理員打：匯率 MYR 8.515" in out and "👉 阿明 → Remus 425.75" in out
+    assert "牌價每天變，要固定請管理員打：匯率 MYR 8.515" in out and "👉 阿明 → Remus 426.00" in out
     (sell, quoted, fetched), = ready.rows("SELECT cash_sell, quoted_at, fetched_at FROM fx_live_quotes WHERE code='MYR'")
     assert (sell, quoted) == ("8.5150", "2026-12-08 11:07") and fetched.endswith("Z")
     assert ready.rows("SELECT MAX(num) FROM fx_rates_set WHERE code='MYR' AND base='TWD'")[0][0] is None       # 不設成結算匯率
@@ -178,7 +178,7 @@ def test_live_quote_saved_then_cached_when_mega_fails(ready, fake_fx):
     ready.client.app_state.worker.fx._cache = None
     fake_fx.body = None
     out = ready.send("結算")
-    assert "兆豐現鈔賣出 1 MYR = 8.515 TWD（2026-12-08 11:07 牌價，" in out and "👉 阿明 → Remus 425.75" in out
+    assert "兆豐現鈔賣出 1 MYR = 8.515 TWD（2026-12-08 11:07 牌價，" in out and "👉 阿明 → Remus 426.00" in out
 
 
 def test_choose_rate_cached_quote_then_admin(ready):

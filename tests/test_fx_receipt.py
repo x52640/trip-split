@@ -146,7 +146,7 @@ def test_rate_tier_admin_then_receipts_then_mega(ready, fake_extractor, fake_fx)
     fake_fx.body = board()                                               # 兆豐賣出 8.5150
     out = ready.send("結算 台幣")
     assert "兆豐現鈔賣出 1 MYR = 8.515 TWD（2026-12-08 11:07 牌價，" in out
-    assert "牌價每天變，要固定請管理員打：匯率 MYR 8.515" in out and "👉 阿明 → Remus 425.75" in out
+    assert "牌價每天變，要固定請管理員打：匯率 MYR 8.515" in out and "👉 阿明 → Remus 426.00" in out
     assert ready.rows("SELECT MAX(num) FROM fx_rates_set WHERE code='MYR' AND base='TWD'")[0][0] is None         # 不設成結算匯率
     assert tuple(ready.rows("SELECT cash_sell, quoted_at FROM fx_live_quotes WHERE code='MYR'")[0]) == \
         ("8.5150", "2026-12-08 11:07")                                   # 只存進牌價快取（網頁帳本用）
