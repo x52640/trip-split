@@ -11,7 +11,7 @@ from decimal import Decimal
 from .. import format as fmt
 from .. import ledger
 from ..config import Settings
-from ..currency import is_supported
+from ..currency import is_supported, unit
 from ..context import Ctx, Reply, close_job, ensure_open, local_date, respond
 from ..db import Database
 from .. import group_conf
@@ -279,16 +279,17 @@ def _written_sum(roster: Roster, result: ExtractionResult, currency: str | None)
 
 
 def _sum_reason(roster: Roster, result: ExtractionResult, amount: int, currency: str | None,
-                override: bool) -> str | None:
+                override: bool, summed: bool) -> str | None:
     """指定金額加總跟總額對不上時，講清楚對不上在哪（擁有者裁決 Q2 的第一行）：
     「收據總額 170，你寫的 Remus 100＋帥哥馬克 80＝180，多了 10」／「少了 10」／rest 有人而已經分完 →
-    「…，已經分完，其他人分不到」。加總其實對得上（例如是零小數幣別的問題）或算不出來 → None。"""
+    「…，已經分完，其他人分不到」；summed＝總額是品項加總 → 寫「品項加總 796」。
+    加總其實對得上（例如是零小數幣別的問題）或算不出來 → None。"""
     got = _written_sum(roster, result, currency)
     if got is None:
         return None
     terms, taken = got
     wrote ="＋".join(terms) + (f"＝{_short(taken, currency)}" if len(terms) > 1 or "各" in terms[0] else "")
-    head = f"{'你寫的實付金額' if override else '收據總額'} {_short(amount, currency)}，你寫的 {wrote}"
+    head = f"{'你寫的實付金額' if override else '品項加總' if summed else '收據總額'} {_short(amount, currency)}，你寫的 {wrote}"
     if not result.rest_keys:
         if taken > amount:
             return f"{head}，多了 {_short(taken - amount, currency)}"
@@ -299,14 +300,14 @@ def _sum_reason(roster: Roster, result: ExtractionResult, amount: int, currency:
 
 
 def _people(settings: Settings, ctx: Ctx, p: EntryPlan, result: ExtractionResult, roster: Roster, amount: int,
-            currency: str | None, override: bool) -> tuple[int, list[int], dict | None]:
+            currency: str | None, override: bool, summed: bool = False) -> tuple[int, list[int], dict | None]:
     """付款人、分攤者、分法：跟文字記帳同一套事實檢查（intent.resolve_people；§5.0、§5.2），總額用這張的。
     對不上或要問 → _Clarify；不能記（名單沒確認、超過人數、@ 的人沒登記）→ EntryError。"""
     from .. import intent
     try:
         return intent.resolve_people(settings, ctx, p, result, roster, amount, currency)
     except intent.NeedsAnswer as exc:
-        mismatch = _sum_reason(roster, result, amount, currency, override) if exc.field == "sum" else None
+        mismatch = _sum_reason(roster, result, amount, currency, override, summed) if exc.field == "sum" else None
         raise _Clarify(mismatch or result.clarification_reason or exc.question,
                        (amount, currency) if mismatch else None, per_image=exc.field == "sum") from None
 
@@ -322,6 +323,39 @@ def _sum_confirms(p: EntryPlan, result: ExtractionResult, r: Receipt) -> bool:
     使用者的數字獨立印證了總額 → 不標「辨識信心低」（驗算不符照標；§5.2「待確認」）。"""
     written = _all_written(p, result)
     return written is not None and r.total is not None and written == Decimal(r.total)
+
+
+def wants_items(p: EntryPlan, result: ExtractionResult, r: Receipt) -> bool:
+    """這張沒讀到總額、使用者也沒給 → 要再讀品項加總（worker/image_flow.py `_sum_missing_totals`）。
+    多筆消費的清單、寫了實付總額、每個人都寫了金額（用寫的加總）都不用。"""
+    return (r.is_receipt and r.total is None and len(r.line_items) < 2 and result.total_override is None
+            and _all_written(p, result) is None)
+
+
+def receipt_currency(p: EntryPlan, r: Receipt) -> str | None:
+    """已知的幣別：使用者明寫的 → 收據讀到的；不知道或不支援 → None。"""
+    return p.override_currency or (r.currency if is_supported(r.currency) else None)
+
+
+def _amount_example(settings: Settings, p: EntryPlan, currencies: set[str | None]) -> str:
+    """補金額的例子「金額 TWD 86.40」：使用者寫的幣別（沒貼著金額的「都是台幣」也算，只用在例子）→ 收據讀到的
+    （currencies；好幾張不一樣就不用）→ 群組預設。"""
+    weak, read = p.parsed.weak, currencies - {None}
+    code = (p.override_currency or (weak[0] if len(weak) == 1 else None)
+            or (next(iter(read)) if len(read) == 1 else None) or settings.default_currency)
+    return f"金額 {code} {'350' if unit(code) == 100 else '86.40'}"
+
+
+def _summed_note(r: Receipt, currency: str | None) -> str:
+    """總額是品項加總的待確認原因：「圖上讀不到總額，用 9 樣品項加起來扣折扣 91」。"""
+    read = r.summed_items
+    tax = read["tax"] if read["tax_included"] is False else None
+    parts = []
+    for name, value, sign in (("服務費", read["service_charge"], 1), ("稅", tax, 1),
+                              ("尾數", read["rounding"], 1), ("折扣", read["discount"], -1)):
+        if v := Decimal(value or 0) * sign:
+            parts.append(f"{'加' if v > 0 else '扣'}{name} {_short(int(abs(v) * 100), currency)}")
+    return f"圖上讀不到總額，用 {len(read['items'])} 樣品項加起來{'、'.join(parts)}"
 
 
 def _override_amount(settings: Settings, p: EntryPlan, result: ExtractionResult) -> int:
@@ -392,23 +426,25 @@ def _image_item(settings, ctx, p: EntryPlan, r: Receipt, img: ImageRef, idx: int
                             **({"foreign": foreign} if foreign else {})})
     if override:
         amount = forced_total if forced_total is not None else _override_amount(settings, p, result)
-        ocr = f"{r.currency or ''} {r.total}".strip() if r.total else "讀不到"
+        ocr = f"{r.currency or ''} {r.total}".strip() if r.total and not r.summed_items else "讀不到"
         notes.append(f"金額為手動指定（OCR：{ocr}）")
         arith = (None, None)
     elif r.total is not None:
         try:
             amount = ledger.parse_amount_minor(r.total, currency, max_minor=settings.max_amount_minor)
         except AmountError as exc:
-            return f"{tag}讀到的總額 {r.total} 不合法（{exc.message}），請引用這張圖補金額"
-        arith = arithmetic_check(r)
-        if arith[0] == "mismatch":
+            return f"{tag}{'品項加起來' if r.summed_items else '讀到的總額'} {r.total} 不合法（{exc.message}），請引用這張圖補金額"
+        arith = arithmetic_check(r) if not r.summed_items else (None, None)
+        if r.summed_items:
+            review.append(_summed_note(r, currency))
+        elif arith[0] == "mismatch":
             review.append(f"驗算不符，讀到：{_read_items(r)}")
     else:
         # 總額讀不到：只有「每個人都寫了金額」（不用總額−其他的容錯）才用加總當總額（§5.2「收據讀到的不完整」）；
         # 多筆品項的收據（清單驗證沒過才走到這）照舊請補金額
         written = _all_written(p, result) if len(r.line_items) < 2 else None
         if written is None:
-            return f"{tag}讀不到總額，請引用這張圖並補「金額 MYR 86.40」"
+            return f"{tag}讀不到總額，請引用這張圖並補「{_amount_example(settings, p, {receipt_currency(p, r)})}」"
         try:
             amount = ledger.parse_amount_minor(str(written), currency, max_minor=settings.max_amount_minor)
         except AmountError as exc:
@@ -416,11 +452,12 @@ def _image_item(settings, ctx, p: EntryPlan, r: Receipt, img: ImageRef, idx: int
         notes.append(f"收據總額讀不到，總額用你寫的加總 {_short(amount, currency)}")
         arith = (None, None)
     try:
-        payer, ids, split = _people(settings, ctx, p, result, roster, amount, currency, override)
+        payer, ids, split = _people(settings, ctx, p, result, roster, amount, currency, override,
+                                    bool(r.summed_items))
     except _Clarify as exc:
         exc.review = list(review)
         raise
-    if r.confidence == "low" and not override and not _sum_confirms(p, result, r):
+    if r.confidence == "low" and not override and not r.summed_items and not _sum_confirms(p, result, r):
         review.append("辨識信心低")
     occurred, date_note = (p.occurred_on, None) if p.date_explicit else \
         _receipt_date(settings, ctx, r, p.occurred_on)
@@ -431,6 +468,9 @@ def _image_item(settings, ctx, p: EntryPlan, r: Receipt, img: ImageRef, idx: int
     raw = {"receipt": r.as_dict(), "arith": arith[0], "arith_alt": arith[1], "review": review,
            "override": {"amount_minor": amount if override else None, "currency": p.override_currency}
            if override or p.override_currency else None}
+    if r.summed_items:      # receipt 只留圖上讀到的（沒有總額）；品項存成逐項分帳那份，按〔🧾 逐項分〕不用再讀
+        raw["receipt"] = {**r.as_dict(), "total": None}
+        raw["items_read"] = {**raw["receipt"].pop("summed_items"), "ok": True}
     item = NewExpense(
         payer_member_id=payer, participant_ids=ids, amount_minor=amount, currency=currency or "",
         occurred_on=occurred, source="image", source_item_index=idx,
@@ -491,15 +531,19 @@ def _pinned_still_usable(conn, ctx: Ctx) -> None:
         raise _Abort(bad)
 
 
-IMAGE_EXAMPLE = "長按照片回覆：@我 金額 MYR 86.40 全部分"
 TEXT_EXAMPLE = "@我 晚餐 120 全部分"
 
 
-def _clarify(db: Database, settings: Settings, ctx: Ctx, reason: str, images: list[ImageRef]) -> Reply:
+def _clarify(db: Database, settings: Settings, ctx: Ctx, reason: str, p: EntryPlan, result: ExtractionResult,
+             images: list[ImageRef]) -> Reply:
+    example = TEXT_EXAMPLE
+    if images:
+        money = _amount_example(settings, p, {receipt_currency(p, r) for r in result.receipts})
+        example = f"長按照片回覆：@我 {money} 全部分"
     with db.write() as conn:
         ensure_open(conn, ctx, settings)
         _pinned_still_usable(conn, ctx)
-        reply = clarify_reply(conn, settings, ctx, "需要確認：" + reason, IMAGE_EXAMPLE if images else TEXT_EXAMPLE)
+        reply = clarify_reply(conn, settings, ctx, "需要確認：" + reason, example)
         close_job(conn, ctx, reply)
         return reply
 
@@ -535,7 +579,7 @@ def commit_extraction(db: Database, settings: Settings, ctx: Ctx, p: EntryPlan,
             sp = receipt_ask.spec(settings, ctx, p, images[0], 0, result.receipts[0], roster, result, reason, None,
                                   [], follow, follow_n)
             return _finish(db, settings, ctx, [], [], [image_queue.receipt_entry(sp)], follow)
-        return _clarify(db, settings, ctx, reason, images)
+        return _clarify(db, settings, ctx, reason, p, result, images)
 
     planned: list[tuple[NewExpense, list[str]]] = []
     pending: list[dict] = []           # 要按按鈕的：排隊（image_queue 的項目）
@@ -558,7 +602,7 @@ def commit_extraction(db: Database, settings: Settings, ctx: Ctx, p: EntryPlan,
             else:
                 blocks.append(out)
     except _Clarify as exc:
-        return _clarify(db, settings, ctx, exc.reason, images)
+        return _clarify(db, settings, ctx, exc.reason, p, result, images)
     except EntryError as exc:
         return Reply([str(exc)], {"error": "entry"})
     return _finish(db, settings, ctx, planned, blocks, pending, follow)

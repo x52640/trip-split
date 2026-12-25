@@ -58,9 +58,12 @@ class Receipt:
     note: str | None = None
     # 一張圖是「多筆不同消費的清單」（不同日期／店家、沒有一個總額）時才有；每筆 {date, merchant, amount}
     line_items: list[dict] = field(default_factory=list)
+    # 圖上沒印總額、total 是程式把品項加起來的（items.sum_items）：讀到的品項（ItemsReceipt.as_dict()）。None＝total 是讀到的
+    summed_items: dict | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return dict(self.__dict__)
+        """summed_items 沒有就不列：其他收據存的內容跟以前一樣。"""
+        return {k: v for k, v in self.__dict__.items() if k != "summed_items" or v is not None}
 
 
 @dataclass

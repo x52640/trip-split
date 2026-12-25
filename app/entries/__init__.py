@@ -31,9 +31,9 @@ from .images import _owner_text, _pending_image_jobs, image_paths, latest_unreco
 from .foreign import (SUPPORTED, Pick, _foreign_money, _short, foreign_card, foreign_label, foreign_targets,
                       pick_currency, unknown_choices)
 from .asks import _split_text, ask_reply, clarify_reply, currency_choice, foreign_choice, member_choice
-from .commit import (IMAGE_EXAMPLE, TEXT_EXAMPLE, _card, _created_text, _image_item, _line_items,
+from .commit import (TEXT_EXAMPLE, _card, _created_text, _image_item, _line_items,
                      _read_items, _receipt_date, _with_cards, commit_extraction, commit_extraction_safe,
-                     commit_items, commit_text, items_reply)
+                     commit_items, commit_text, items_reply, receipt_currency, wants_items)
 from .plan import _CN, RECENT_N, _llm_text, plan
 from . import receipt_ask  # noqa: E402
 from . import recent_receipt  # noqa: E402

@@ -1134,7 +1134,7 @@ def items_data(db, settings: Settings, group_id: str, user_id: str, seq: int, tr
     """逐項分網頁的資料。錯誤字串、None（旅程記號不符）同 edit_data。state：
     - unread：還沒讀過品項（呼叫端去讀，讀完再呼叫一次）。
     - mismatch：品項跟總額對不上；editUrl＝這筆的修改表單。
-    - ready：金額都是 ×100 的整數；品項編號 i 從 1 起算；picks＝上次點的 {品項編號: [成員編號]}，沒列的＝大家；
+    - ready：金額都是 ×100 的整數（receiptTotal＝收據印的總額，沒印是 None）；品項編號 i 從 1 起算；picks＝上次點的 {品項編號: [成員編號]}，沒列的＝大家；
       members 是可以點的人，「大家」（pool）排前面；custom＝目前是逐項分以外的自訂分法（完成後會被取代）。"""
     from .group_conf import LEGACY_TRIP_REF
     with db.snapshot() as conn:

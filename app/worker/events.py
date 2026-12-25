@@ -20,6 +20,7 @@ RETRY_IMAGE_HINT = "\n長按那張收據照片按回覆，@我 再打一次"
 RETRY_RECENT_HINT = "\n照片不用重傳，照原句 @我 再打一次"      # 記最近 N 張：引用一張只會記那一張
 MIN_EXTRACT_SEC = 3       # 剩餘工作時間少於此值就不呼叫 LLM
 RULES_RESERVE_SEC = 2     # 文字理解逾時後，至少留給規則備援（或引用改帳退回一般路由）的秒數
+ITEMS_RESERVE_SEC = 5     # 讀不到總額再讀品項時，至少留給寫帳的秒數（逾時砍模型程序最多要 4 秒）
 MIN_RETRY_SEC = 8         # 解析失敗重試需要的最少剩餘時間
 DOWNLOAD_WAIT_RESERVE = 10  # 等圖片下載時，至少留給 LLM 的秒數
 CLEANUP_INTERVAL_SEC = 60

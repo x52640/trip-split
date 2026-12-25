@@ -290,7 +290,7 @@ def build_receipt_followup_message(receipts: list[dict], user_text: str, members
     """收據接續的輸入：存起來的收據欄位（不送圖）、名單、原句、每一輪問答（見 prompt_receipt_followup.md）。"""
     fixed = {k: v for k, v in {"currency": constraints.currency}.items() if v is not None}
     context = {
-        "receipts": [{k: v for k, v in r.items() if k != "image_index"} for r in receipts],
+        "receipts": [{k: v for k, v in r.items() if k not in ("image_index", "summed_items")} for r in receipts],
         "members": [_member(m) for m in members],
         "sender": sender_key,
         "fixed": fixed,

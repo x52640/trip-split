@@ -154,6 +154,19 @@ def test_fees_and_difference_text():
         "收據 127.60，這筆記 130.00，差額照比例分。", "", "收據 1000，這筆記 980，差額照比例分。"]
 
 
+@needs_node
+def test_no_printed_total_shows_no_null():
+    """收據沒印總額：不寫差額；稅含不含跟這筆帳的總額比。"""
+    def d(amount, f):
+        return {"items": [{"i": 1, "n": "a", "a": 10000}], "receiptTotal": None, "amount": amount, "decimals": 2, "fees": f}
+    cases = [d(9100, fees(discount=900)), d(10000, fees(tax=600)), d(10600, fees(tax=600))]
+    assert js("feesText", [[c] for c in cases]) == ["折扣 9.00 會照每個人點的金額自動分。", "",
+                                                    "稅 6.00 會照每個人點的金額自動分。"]
+    assert js("diffText", [[c] for c in cases]) == ["", "", ""]
+    looks = json.dumps(show([], data(receiptTotal=None)), ensure_ascii=False)
+    assert "服務費 11.00、稅 6.60" in looks and "收據 " not in looks and "NaN" not in looks
+
+
 def test_pool_named_when_not_everyone():
     people = [{"id": 1, "name": "小安"}, {"id": 2, "name": "阿明"}, {"id": 3, "name": "小美"}]
     assert js("poolText", [[{"members": people, "pool": [1, 2]}], [{"members": people, "pool": [1, 2, 3]}]]) == [

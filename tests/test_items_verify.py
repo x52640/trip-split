@@ -65,11 +65,24 @@ def test_total_must_match_first_read_or_expense():
     assert not ok(read, first=None, amount=None)
 
 
+def test_no_printed_total_compares_sum_with_known_totals():
+    """收據沒印總額：加總要對得上第一次讀到的總額或這筆帳現在的總額。"""
+    read = items_read(total=None, discount="10.00")                 # 110 − 10
+    assert ok(read, first="100.00") and ok(read, first=None, amount=10000) and ok(read, first="1.00", amount=10000)
+    assert ok(read, first=None, amount=10005) and not ok(read, first=None, amount=10006)      # 容許差一樣
+    assert not ok(read, first=None, amount=10005, currency="JPY")
+    assert not ok(read, first="110.00", amount=11000) and not ok(read, first=None, amount=None)
+    taxed = dict(total=None, tax="6.00")
+    assert ok(items_read(**taxed), first=None, amount=11600) and ok(items_read(**taxed), first=None, amount=11000)
+    assert not ok(items_read(**taxed, tax_included=False), first=None, amount=11000)
+    assert not ok(items_read(("合菜", "110.00"), total=None), first=None, amount=11000)
+
+
 def test_refuses_unusable():
     good = items_read(total="110.00")
     assert ok(good, first="110.00")
     assert not ok({**good, "is_receipt": False}, first="110.00")
-    assert not ok({**good, "total": None}, first="110.00", amount=11000)
+    assert not ok({**good, "total": None}, first=None, amount=None)
     one = items_read(("合菜", "110.00"), total="110.00")
     assert not ok(one, first="110.00")
     assert not ok(items_read(("a", "115.00"), ("b", "-5.00"), total="110.00"), first="110.00")

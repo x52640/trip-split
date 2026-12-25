@@ -10,9 +10,10 @@ from ..context import BudgetExceeded, Ctx, JobClosed, Reply, respond
 from ..db import utc_iso
 from ..entries import PENDING, EntryPlan, IntentPlan
 from ..extractor import ExtractorError
+from ..extractor import items as receipt_items
 from ..line_client import DownloadError
-from .events import (_MESSAGE_ID_RE, BUSY_TEXT, DOWNLOAD_WAIT_RESERVE, EXTRACT_FAILED_TEXT, MIN_RETRY_SEC,
-                     RETRY_IMAGE_HINT, RETRY_RECENT_HINT, TIMEOUT_TEXT)
+from .events import (_MESSAGE_ID_RE, BUSY_TEXT, DOWNLOAD_WAIT_RESERVE, EXTRACT_FAILED_TEXT,
+                     ITEMS_RESERVE_SEC, MIN_RETRY_SEC, RETRY_IMAGE_HINT, RETRY_RECENT_HINT, TIMEOUT_TEXT)
 
 # work_left、MIN_EXTRACT_SEC 執行時才從套件（app.worker）取：測試 monkeypatch 套件上的名稱，這裡才看得到
 from .. import worker as _pkg
@@ -106,6 +107,7 @@ class ImageFlowMixin:
             plan.images = selected
             self._images_in_use.update(i.message_id for i in selected)
         result = await self._extract(ctx, plan)
+        await self._sum_missing_totals(ctx, plan, result)
         return await asyncio.to_thread(
             entries.commit_extraction_safe, self.db, self.settings, ctx, plan, plan.images, result)
 
@@ -142,6 +144,26 @@ class ImageFlowMixin:
                     raise
                 log.info("抽取結果不合 schema，重試一次 event=%s", ctx.event_id)
         raise AssertionError("unreachable")
+
+    async def _sum_missing_totals(self, ctx: Ctx, plan: EntryPlan, result) -> None:
+        """圖上沒印總額的收據（載具截圖…）：再讀一次品項，加得出來就當這張的總額（同一個 LLM 名額，一張一張來）。
+        讀不到、逾時、時間不夠、加不出來 → 那張照舊「讀不到總額」，不影響其他張與寫帳。"""
+        for r, path in zip(result.receipts, entries.image_paths(plan.images)):
+            if not entries.wants_items(plan, result, r):
+                continue
+            left = _pkg.work_left(self.settings, ctx.deadline_at) - ITEMS_RESERVE_SEC
+            if left <= _pkg.MIN_EXTRACT_SEC:
+                log.info("時間不夠，不讀品項加總 event=%s", ctx.event_id)
+                return
+            try:
+                read = await self.extractor.extract_items(path, timeout=min(self.settings.extract_timeout_sec, left))
+            except ExtractorError as exc:
+                log.warning("讀品項加總失敗 event=%s code=%s", ctx.event_id, exc.code)
+                continue
+            total = receipt_items.sum_items(read, entries.receipt_currency(plan, r))
+            log.info("讀品項加總 event=%s 列數=%d 加得出來=%s", ctx.event_id, len(read.items), total is not None)
+            if total is not None:
+                r.total, r.summed_items = total, read.as_dict()
 
     # ---- 長按回覆收據分攤提問卡（image-custom-split §5.4）----
 
