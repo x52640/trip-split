@@ -35,17 +35,21 @@ def custom_card(seq, amount, payer, ids, split, desc, names=None, **kw):
 
 
 def items_card(names=None, big: bool = False) -> dict:
-    """收據逐項分改好後的記帳卡（§8.4d）：誰吃了哪幾項寫在分攤區下面；還能再按〔🧾 逐項分〕。big＝超過 6 項、名字最長、待確認。"""
+    """收據逐項分改好後的記帳卡（§8.4d）：每人金額下面寫他的品項；還能再按〔🧾 逐項分〕。big＝有人超過 5 樣、名字最長、待確認。"""
     from .item_split import item_split
+    from .ledger import compute_shares, item_notes
     names = names or NAMES
     ids = list(names)
     rows = [("海南雞飯", 1200, []), ("叻沙", 1500, []), ("炒粿條", 1300, [ids[1]]), ("肉骨茶", 1800, []),
             ("冰咖啡", 500, [ids[3]]), ("啤酒", 1500, ids[1:3]), ("薏米水", 400, [ids[3]])]
     if big:
-        rows = [(f"超級豪華海鮮大餐含龍蝦帝王蟹{i} x4", 1000 * i, ids[i % len(ids):][:3]) for i in range(1, 10)] + rows
-    got, split = item_split(99999999 if big else 12760, ids[0], [{"n": n, "a": a, "m": m} for n, a, m in rows], ids, 1)
+        rows = [(f"超級豪華海鮮大餐含龍蝦帝王蟹{i} x4", 1000 * i, ids[i % len(ids):][:3]) for i in range(1, 25)] + rows
+    amount = 99999999 if big else 12760
+    got, split = item_split(amount, ids[0], [{"n": n, "a": a, "m": m} for n, a, m in rows], ids, 1)
     seq = 9999 if big else 18
-    return dict(custom_card(seq, 99999999 if big else 12760, ids[0], got, split, "晚餐", names=names, review=big),
+    who = [m for m, _ in compute_shares(amount, got, ids[0], split)]
+    return dict(custom_card(seq, amount, ids[0], got, split, "晚餐", names=names, review=big),
+                **item_notes(split, who, lambda m: names[m]),
                 edit_url=LIFF_URL + f"&e={seq}", items_url=ITEMS_URL + f"&e={seq}",
                 group_size=len(names), everyone=True, **({} if big else {"status": ("✏️ 已修改", flex.BLUE)}))
 

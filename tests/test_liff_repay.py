@@ -215,7 +215,7 @@ def test_signed_message_still_rechecked(ready, settings):
     lunch(ready)
     s = lambda *a, **k: signed(ready, settings, *a, **k)                      # noqa: E731
     changed = "帳有變動，金額不一樣了"
-    assert changed in say(ready, s("Remus", "阿明", 30001), "Uuser1")           # 超過欠的
+    assert changed in say(ready, s("Remus", "阿明", 30100), "Uuser1")           # 超過欠的（台幣容許差不到 1 元）
     assert changed in say(ready, s("Remus", "小王", 30000), "Uuser1")           # 收方不用收
     assert changed in say(ready, s("阿傑", "阿明", 100), "Ujie")                # 付方不欠
     assert "已經過期" in say(ready, s("Remus", "Remus", 30000), "Uuser1")
@@ -405,7 +405,7 @@ def test_transfer_over_single_entry_limit_can_register(ready, settings):
 # ---- 任意順序都登記得完 ----
 
 @pytest.mark.parametrize("way,seed", [("TWD", 1), ("TWD", 2), ("original", 3), ("original", 4)])
-def test_any_order_settles_exactly_twelve(bot, settings, way, seed):
+def test_any_order_settles_twelve(bot, settings, way, seed):
     rnd = random.Random(seed)
     bot.setup_roster(TWELVE, confirm=False)
     with bot.db() as conn:
@@ -429,7 +429,8 @@ def test_any_order_settles_exactly_twelve(bot, settings, way, seed):
     with bot.db() as conn:
         exps = ledger.settle_expenses(conn, GROUP)
         derivs = settle_fx.compute(conn, _gs(conn, settings), GROUP, exps)[0]
-    assert len(repays(bot)) == len(todo) and all(not any(d.balances.values()) for d in derivs)
+    assert len(repays(bot)) == len(todo) and not any(d.transfers for d in derivs)
+    assert all(abs(v) < (100 if d.currency == "TWD" else 1) for d in derivs for v in d.balances.values())
 
 
 def _gs(conn, settings):

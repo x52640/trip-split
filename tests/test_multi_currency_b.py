@@ -131,7 +131,8 @@ OLD_SHARES = {"Remus": [(1, 26161), (2, 28246), (3, 50000), (4, 169500), (8, 9)]
               "阿傑": [(1, 26152), (3, 50000), (4, 338984), (5, 2195), (9, 50)]}
 OLD_PAID = {"Remus": [(1, 104619), (5, 6585), (8, 25)], "阿明": [(2, 84738), (9, 101)],
             "小王": [(3, 150000)], "阿傑": [(4, 847468)]}
-OLD_TRANSFERS = [("Remus", "阿傑", 374552), ("阿明", "小王", 255263), ("阿明", "阿傑", 55535)]
+# 舊版轉帳 3,745.52／2,552.63／555.35；RP-02 起淨額先湊整數元（−3,746、−3,108、2,553、4,301）再配對
+OLD_TRANSFERS = [("Remus", "阿傑", 374600), ("阿明", "小王", 255300), ("阿明", "阿傑", 55500)]
 
 
 NOW = "2027-01-10T04:00:00.000Z"
@@ -173,7 +174,7 @@ def test_production_group_settles_identically(ready, settings, client, fake_fx):
     out = ready.send("結算")
     assert out.splitlines()[:8] == ["💰 結算（TWD，8 筆，含 1 筆還款，匯率 1 MYR = 8.4746 TWD（管理員設定））",
                                     "阿傑 +4,300.87", "小王 +2,552.63", "阿明 −3,107.98", "Remus −3,745.52",
-                                    "👉 Remus → 阿傑 3,745.52", "👉 阿明 → 小王 2,552.63", "👉 阿明 → 阿傑 555.35"]
+                                    "👉 Remus → 阿傑 3,746.00", "👉 阿明 → 小王 2,553.00", "👉 阿明 → 阿傑 555.00"]
     assert fake_fx.requests == []
     detail = ready.send("結算 明細")
     assert "Remus：-1,006.36 − 2,739.16 = −3,745.52" in detail and "④ 驗算：加總 = 0.00 ✅" in detail
@@ -186,7 +187,7 @@ def test_production_group_settles_identically(ready, settings, client, fake_fx):
     with ready.db() as conn:
         reply = commands.query_view(conn, gs(ready, settings), Ctx(GROUP, "x", "Uuser1", "我要付多少", event_at=NOW),
                                     "personal", "all")
-    assert "要付 TWD 3,745.52" in reply.texts[0] and "合併台幣：匯率 1 MYR = 8.4746 TWD（管理員設定）" in reply.texts[0]
+    assert "要付 TWD 3,746.00" in reply.texts[0] and "合併台幣：匯率 1 MYR = 8.4746 TWD（管理員設定）" in reply.texts[0]
 
 
 def _old_convert(amount_minor: int, shares, payer: int, rate: Decimal):
@@ -387,7 +388,7 @@ def test_live_quote_low_precision_note(ready, fake_fx):
                                "update": "20261208110700"}]}
     out = ready.send("結算")
     assert "兆豐現鈔賣出 1 IDR = 0.0021 TWD" in out and "IDR 牌價精度低" in out
-    assert "👉 阿明 → Remus 1,312.50" in out                          # 1,250,000 × 0.0021 = 2,625.00 ÷ 2
+    assert "👉 阿明 → Remus 1,313.00" in out                          # 1,250,000 × 0.0021 = 2,625.00 ÷ 2＝1,312.50 → 湊整
 
 
 # ---- §5.7 換匯收據 ----

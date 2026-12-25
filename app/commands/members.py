@@ -12,6 +12,7 @@ from ..entries import Roster
 from ..text_parser import PLACEHOLDER, norm_name, normalize
 
 from .common import _is_admin
+from .settle_fx import compute
 
 ADD_MEMBER_WORDS = {"加人", "新增成員", "加成員"}   # 加人步驟卡；口語問法（「新朋友怎麼加入」）由 LLM 對應到「加人」
 WELCOME_MAX = 12                                      # 一次加入多人：一張卡最多幾顆登記按鈕
@@ -629,9 +630,9 @@ def set_active(conn, settings: Settings, ctx: Ctx, active: bool, target: str) ->
         released = release_caretaker(conn, ctx, row["member_id"])         # 鐵則 4：停用當下解除負責關係
         # 還有沒有錢要收付看一起結算的單位（joint-settlement §5.2）；組不會因為停用而解散
         units = joint.units(conn, ctx.group_id)
-        derivs, _ = settle.derive(ledger.settle_expenses(conn, ctx.group_id), units=units)
+        derivs, *_ = compute(conn, settings, ctx.group_id, ledger.settle_expenses(conn, ctx.group_id))
         amounts = [f"{currency.format_money(d.currency, abs(net))} {'應收' if net > 0 else '應付'}"
-                   for d in derivs if (net := settle.unit_net(d.balances, units, row["member_id"]))]
+                   for d in derivs if (net := settle.unit_pay(d, units, row["member_id"]))]
         if amounts:
             who = joint.short_names(conn, ctx.group_id, units).get(row["member_id"], name)
             done += f"\n{who}還有 {'、'.join(amounts)}；停用後不分新帳，舊的錢照樣可以登記還款"

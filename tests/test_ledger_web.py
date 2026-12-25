@@ -183,7 +183,7 @@ def test_snapshot_matches_line_settle(booked, client, settings):
     body = api(client, settings).json()
     with booked.db() as conn:
         derivs, pending = st.derive(ledger.settle_expenses(conn, GROUP))
-    assert body["settlements"] == json.loads(json.dumps([ledger_web._derivation_json(d) for d in derivs]))
+    assert body["settlements"] == json.loads(json.dumps([ledger_web._derivation_json(d, {}) for d in derivs]))
     assert body["pending"]["count"] == pending == 1
     names = {m["id"]: m["name"] for m in body["members"]}
     text = booked.send("結算")                                # 同一份 DB 的 LINE 結算

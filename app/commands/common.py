@@ -128,7 +128,7 @@ def entry_card(conn, settings: Settings, ctx: Ctx, reply: Reply, seq: int, statu
             "amount_minor": v["amount_minor"], "payer": v["payer"], "shares": v["shares"],
             "needs_review": bool(v["needs_review"]), "notes": [], "status": status,
             "repayment": v.get("kind") == "repayment", "custom": v.get("custom", False),
-            "split_note": v.get("split_note"),
+            "split_note": v.get("split_note"), "share_items": v.get("share_items"), "share_tail": v.get("share_tail"),
             "edit_url": edit_url(settings, ctx.group_id, seq, v.get("kind") == "repayment"),
             "items_url": items_url(conn, settings, ctx.group_id, seq),
             "tr": group_conf.trip_ref_of(settings), "left": left, "between": between,

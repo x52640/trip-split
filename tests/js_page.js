@@ -6,11 +6,12 @@
  * 選擇器只認 #id、.class、標籤、空白（後代）、結尾 @n（第 n 個）。
  * 選項：page＝"add"（預設）／"items"；group＝false 不在群組裡；
  *   replies＝每次 fetch 依序回什麼 [{status, body}／"hang" 不回，等 answer／"down" 連不上]，沒給或用完＝200＋資料；
+ *   存選擇（…/draft）沒給 replies 時回 opts.draft（預設「草稿文字」）；
  *   sends＝每次 sendMessages 依序的結果 [null 成功／"錯誤訊息"]，沒給或用完＝成功。 */
 "use strict";
 const fs = require("fs");
 const [dir, dataJson, stepsJson, search, optsJson] = process.argv.slice(2);
-const opts = Object.assign({ page: "add", group: true, replies: [], sends: [] }, JSON.parse(optsJson || "{}"));
+const opts = Object.assign({ page: "add", group: true, replies: [], sends: [], draft: "草稿文字" }, JSON.parse(optsJson || "{}"));
 
 class El {
   constructor(tag) { this.tag = tag; this.children = []; this.parent = null; this.dataset = {}; this.attrs = {}; this.on = {};
@@ -74,7 +75,7 @@ global.liff = { init: async () => {}, isLoggedIn: () => true, getIDToken: () => 
 global.fetch = async (url, req) => {
   asked.push({ url, body: JSON.parse(req.body) });
   const answer = (r) => ({ ok: r.status === 200, json: async () => r.body });
-  const r = opts.replies.shift() || { status: 200, body: JSON.parse(dataJson) };
+  const r = opts.replies.shift() || { status: 200, body: url.endsWith("/draft") ? { text: opts.draft } : JSON.parse(dataJson) };
   if (r === "down") throw new Error("down");
   if (r === "hang") return new Promise((done) => hung.push((x) => done(answer(x))));
   return answer(r);

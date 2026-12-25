@@ -670,6 +670,7 @@ def _expense_rows(conn, where: str, args: list) -> list[dict]:
             "status": r["status"], "kind": r["kind"],
             "custom": spec is not None,                                       # 指定金額分攤（§8.4a）
             "split_note": split_note(spec, r["amount_minor"], lambda m: names.get(m, f"成員{m}"), r["currency"]) if spec else None,
+            **item_notes(spec, [s["member_id"] for s in ordered], lambda m: names.get(m, f"成員{m}")),
         })
     return out
 
@@ -770,21 +771,12 @@ def load_split(text: str | None) -> dict | None:
     return split
 
 
-NOTE_ITEMS = 6      # 逐項分的說明與訊息最多列幾項
-
-
 def split_note(split: dict, amount_minor: int, name, currency: str | None = None) -> str:
     """分攤規格的說明（卡片小字、文字回覆）：「阿明、小王 分 2000.00；其餘 6000.00 由 4 人平分」；
     份數：「其餘 2700.00 由 8 人分（阿傑 2 份）」；每人金額：「阿明、小明 各 500.00」。
-    逐項分：「啤酒：阿明；榴槤冰：小美、小王；其他大家平分」，點過的最多列 NOTE_ITEMS 項，再多寫「等 9 項」。"""
+    逐項分照人寫：「阿明：啤酒；小美：榴槤冰（2 人分）；小王：榴槤冰（2 人分）；其他大家平分」（item_split.note_lines）。"""
     if item_split.has_items(split):
-        picked = [it for it in split["items"] if it["m"]]
-        lines = [f"{it['n']}：{'、'.join(name(m) for m in it['m'])}" for it in picked[:NOTE_ITEMS]]
-        if len(picked) > NOTE_ITEMS:
-            lines.append(f"等 {len(picked)} 項")
-        if len(picked) < len(split["items"]):
-            lines.append("其他大家平分")
-        return "；".join(lines)
+        return "；".join(item_split.note_lines(split["items"], split["pool"], name))
 
     def shares_of(w: dict | None) -> str:
         w = {m: n for m, n in (w or {}).items() if n != 1}
@@ -808,6 +800,17 @@ def split_note(split: dict, amount_minor: int, name, currency: str | None = None
         head = "其餘 " if split.get("portions") else ""
         parts.append(f"{head}{format_amount(currency, left)} 由 {who}{'分' + w if w else '平分'}")
     return "；".join(parts)
+
+
+def item_notes(split: dict | None, share_ids: list[int], name) -> dict:
+    """逐項分的帳，記帳卡每人一列要的：share_items＝每個分攤者（照 share_ids）點了什麼（沒點＝None）；
+    share_tail＝最後幾行：點了東西但分到 0 元的人（沒有金額那一列）、「其他大家平分」。不是逐項分 → {}。"""
+    if not item_split.has_items(split):
+        return {}
+    mine = item_split.by_person(split["items"], split["pool"])
+    tail = [f"{item_split.plain(name(m), f'成員{m}')}：{what}" for m, what in mine.items() if m not in share_ids]
+    rest = item_split.shared_line(split["items"])
+    return {"share_items": [mine.get(m) for m in share_ids], "share_tail": tail + ([rest] if rest else [])}
 
 
 def expense_snapshot(conn, expense) -> dict:

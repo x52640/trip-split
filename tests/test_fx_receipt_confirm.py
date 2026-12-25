@@ -1,5 +1,6 @@
 """FX-03 換匯收據要管理員確認才生效：成員傳的不進 fx_quotes（結算看不到），管理員按〔確認這張〕才存。
-結算金額手算：MYR 100 兩人分；兆豐賣出 8.515 → 每人 425.75；收據 10,000 ÷ 1,180 → 每人 423.73。"""
+結算金額手算：MYR 100 兩人分；兆豐賣出 8.515 → 每人 425.75；收據 10,000 ÷ 1,180 → 每人 423.73；
+轉帳湊整數元 → 426、424。"""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from .test_fx_receipt import fxr, send_receipt
 from .test_multi_currency_b import add, flex_on, gs, last_result, put_quote, snap, tap
 
 WAIT = "⏳ 還沒生效，要管理員按〔確認這張〕才會用來結算"
-MEGA, RECEIPT = "👉 阿明 → Remus 425.75", "👉 阿明 → Remus 423.73"
+MEGA, RECEIPT = "👉 阿明 → Remus 426.00", "👉 阿明 → Remus 424.00"
 ALREADY, NOT_FOUND = "這張已經確認過了", "找不到這張換匯收據，請重新引用照片 @我 匯率"
 USD_ONLY = {"rates": [{"currKey": "USD|1", "cash": {"bid": "31.2", "ask": "31.87"}, "update": "20261221093000"}]}
 
@@ -243,7 +244,7 @@ def test_cleared_or_broken_event_not_written(ready, fake_extractor, stored):
 
 
 def test_usd_bridge_only_after_confirm(ready, fake_extractor, fake_fx):
-    """印度盧比（沒有兆豐牌價）：未確認 → 結算缺匯率；確認後 → 100 USD = 8,300 INR、美金 31.87 → 每人 1,593.50。"""
+    """印度盧比（沒有兆豐牌價）：未確認 → 結算缺匯率；確認後 → 100 USD = 8,300 INR、美金 31.87 → 每人 1,593.50（轉帳 1,594）。"""
     with ready.db() as conn:
         conn.execute("UPDATE expenses SET status='deleted'")
         conn.commit()
@@ -257,7 +258,7 @@ def test_usd_bridge_only_after_confirm(ready, fake_extractor, fake_fx):
     assert "INR 還沒有匯率" in out and "1,593.50" not in out
     out = tap(ready, data, user=ADMIN)
     assert "結算會用這張經美金換算成 TWD" in out
-    assert "👉 阿明 → Remus 1,593.50" in ready.send("結算")
+    assert "👉 阿明 → Remus 1,594.00" in ready.send("結算")
 
 
 def test_postback_format():

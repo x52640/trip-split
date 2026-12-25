@@ -10,7 +10,7 @@ import pytest
 from app import liff
 from app.commands import common
 from tests.conftest import GROUP, image_at, post_events, receipt, result
-from tests.items_util import book, page, store
+from tests.items_util import book, draft, store
 from tests.test_liff import LIFF_ID, form, make_app, verifier  # noqa: F401
 from tests.test_liff import settings as liff_settings  # noqa: F401
 from tests.test_liff_items import picks_of
@@ -66,11 +66,10 @@ def test_flex_on_edited_quoted_and_unchanged_cards(ready, client, settings, fake
         assert items_uri(cards(fake_line)[0]) is not None, text
     store(ready)
     ready.send("改 #1 金額 110")
-    data = page(client, settings)
-    form(ready, liff.format_items(data, picks_of(ready, i4=["阿明"])), "S1")       # 逐項分結果卡：可以再改
+    form(ready, draft(client, settings, picks_of(ready, i4=["阿明"])), "S1")       # 逐項分結果卡：可以再改
     (done,) = cards(fake_line)
     assert "已修改" in done["header"]["contents"][0]["text"] and items_uri(done)
-    form(ready, liff.format_items(page(client, settings), picks_of(ready, i4=["阿明"])), "S2")
+    form(ready, draft(client, settings, picks_of(ready, i4=["阿明"])), "S2")
     (same,) = cards(fake_line)
     assert same["header"]["contents"][0]["text"] == "沒有變更" and items_uri(same)
 
@@ -190,5 +189,5 @@ def test_samples_cover_the_button():
     assert small[-1] == [LABEL] and big == [["✅ 確認"], ["✏️ 修改", "🗑 刪除"], [LABEL]]
     assert "其他大家平分" in str(usual["entry_items"])
     small, big = (str(b) for b in stress["entry_items"]["contents"]["contents"])
-    assert "已修改" in small and "等 " not in small and "等 13 項" in big and "待確認" in big
+    assert "已修改" in small and "等 " not in small and "等 10 樣" in big and "待確認" in big
     assert "分攤（自訂）" in big and len(card_samples.BIG8) >= 6

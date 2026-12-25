@@ -27,6 +27,18 @@ def apply(balances, plan):
     return bal
 
 
+def check_pays_off(exps, rates, rep):
+    """照單轉完：台幣每筆都是整數元、每人差不到 1 元；其他幣別剛好 0。把轉帳記成還款再算一次 → 沒有轉帳。"""
+    left = apply(rep.balances, rep.transfers).values()
+    if rep.currency == "TWD":
+        assert all(amt % 100 == 0 for _, _, amt in rep.transfers) and all(abs(v) < 100 for v in left)
+    else:
+        assert not any(left)
+    paid = [repay(1000 + i, rep.currency, amt, a, b) for i, (a, b, amt) in enumerate(rep.transfers)]
+    (after,) = [r for r in settle([*exps, *paid], rates)[0] if r.currency == rep.currency]
+    assert after.transfers == [] and list(after.balances.values()) == list(apply(rep.balances, rep.transfers).values())
+
+
 def test_myr_and_twd_settled_separately():
     reports, pending = settle([exp(1, "MYR", 12000, 1, [1, 2, 3, 4]), exp(2, "TWD", 90000, 2, [1, 2, 3])])
     assert pending == 0
@@ -109,7 +121,7 @@ def test_randomized_zero_sum_and_transfers(seed):
         for rep in reports:
             assert sum(rep.balances.values()) == 0
             assert all(amt > 0 for _, _, amt in rep.transfers)
-            assert all(v == 0 for v in apply(rep.balances, rep.transfers).values())
+            check_pays_off(exps, r_, rep)
             nonzero = sum(1 for v in rep.balances.values() if v)
             assert len(rep.transfers) <= max(nonzero - 1, 0)
             for d, c, _ in rep.transfers:                       # 只有欠錢的人付、應收的人收
@@ -201,7 +213,7 @@ def test_randomized_with_repayments_derivation_matches_settle(seed):
             assert sum(rep.balances.values()) == 0
             assert rep.balances == {m: p.owed * -1 + p.outlay for m, p in d.people.items()}
             assert rep.transfers == d.transfers
-            assert all(v == 0 for v in apply(rep.balances, rep.transfers).values())
+            check_pays_off(exps, r_, rep)
             assert rep.repayments == sum(1 for e in exps if e.kind == "repayment" and not e.needs_review
                                          and (r_ is not None or e.currency == rep.currency))
         text = "\n".join(format_derivation(derivs, pending, NAMES, r_))

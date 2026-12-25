@@ -11,8 +11,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+import unicodedata
+from collections.abc import Callable, Iterable
 from math import lcm
+
+NOTE_ITEMS = 5          # 給人看的訊息、卡片、說明：每個人的品項最多列幾樣，再多寫「等 12 樣」
+NOTE_NAME = 20          # 裡面的名字、品名最多幾個字
+REST_SHARED, ALL_SHARED = "其他大家平分", "大家平分"
 
 
 def filter_pool(pool: Iterable[int], allowed: set[int], current: Iterable[int]) -> list[int]:
@@ -72,3 +78,47 @@ def item_split(amount: int, payer: int, items: list[dict], pool: list[int],
     portions = [{"amount": got[m] * unit, "members": [m]} for m in order if got[m]]
     return ([p["members"][0] for p in portions],
             {"portions": portions, "rest": [], "items": [dict(it) for it in items], "pool": list(pool)})
+
+
+# ---- 給人看的樣子：照人整理（訊息、記帳卡、說明文字共用）----
+
+_BREAKS = re.compile(r"[｜、：；]")        # 訊息與說明用來分段的字
+
+
+def plain(text: str, empty: str) -> str:
+    """名字、品名（外部內容）放進訊息前：換行與控制字元、分段用的字換成空白，看不見的字拿掉，空白收成一格——
+    一個怪品名不能多出一行、假裝成另一個人的。"""
+    out = []
+    for c in text:
+        kind = unicodedata.category(c)
+        if kind in ("Cf", "Cs") and c != "\u200d":       # \u200d：組合表情符號要用
+            continue
+        out.append(" " if kind == "Cc" else c)
+    return " ".join(_BREAKS.sub(" ", "".join(out)).split())[:NOTE_NAME].rstrip(" \u200d") or empty
+
+
+def by_person(items: list[dict], pool: Iterable[int], limit: int = NOTE_ITEMS) -> dict[int, str]:
+    """每個人點了什麼 {member_id: 「文蛤、榴槤冰（2 人分）」}，超過 limit 樣的寫「… 等 12 樣」（他全部的數量）。
+    沒點的人不列；「大家」（pool）排前面。items：[{"n", "m"}]。"""
+    mine: dict[int, list[str]] = {}
+    for i, it in enumerate(items, 1):
+        name = plain(it["n"], f"品項{i}") + (f"（{len(it['m'])} 人分）" if len(it["m"]) > 1 else "")
+        for m in it["m"]:
+            mine.setdefault(m, []).append(name)
+    first = list(pool)
+    order = [m for m in first if m in mine] + sorted(set(mine) - set(first))
+    return {m: ("、".join(mine[m][:limit]) + (f" 等 {len(mine[m])} 樣" if len(mine[m]) > limit else ""))
+            .lstrip() for m in order}
+
+
+def shared_line(items: list[dict]) -> str | None:
+    """最後一行：有沒點的 →「其他大家平分」；一樣都沒點 →「大家平分」；全部都點了 → None。"""
+    left = sum(not it["m"] for it in items)
+    return None if not left else ALL_SHARED if left == len(items) else REST_SHARED
+
+
+def note_lines(items: list[dict], pool: Iterable[int], name: Callable[[int], str], limit: int = NOTE_ITEMS) -> list[str]:
+    """每人一行「阿明：叻沙、啤酒」＋最後一行。"""
+    lines = [f"{plain(name(m), f'成員{m}')}：{what}" for m, what in by_person(items, pool, limit).items()]
+    tail = shared_line(items)
+    return lines + ([tail] if tail else [])

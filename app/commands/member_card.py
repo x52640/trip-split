@@ -29,6 +29,7 @@ from .common import _is_admin, _sender_ok
 from .members import (NAMED_ONLY, family_action, _bad_nickname, _name_owner, confirmed_line, confirmed_reply,
                       join_action_pair, join_web_action, over_limit, roster_action, roster_changed, roster_sets,
                       with_action)
+from .settle_fx import compute
 
 CARD, TAKE, DROP, DEFAULT, BACK, VOID, RENAME, ENTRIES = (
     "vm_card", "vm_take", "vm_drop", "vm_default", "vm_back", "vm_void", "vm_rename", "vm_entries")
@@ -125,11 +126,14 @@ def _entries_line(seqs: list, money: list[str], pending: int) -> str:
     return f"{len(seqs)} 筆帳，{'、'.join(money) or '不用收付'}{note}"
 
 
-def _balance(conn, gid: str, mid: int) -> list[str]:
-    """正式結算的個人淨額（原幣分開）：「應收 MYR 16.00」…；0 → []。一起結算也照個人列（卡上另有一行寫跟誰一起算）。"""
-    derivs, _ = settle.derive(ledger.settle_expenses(conn, gid), units=joint.units(conn, gid))
+def _balance(conn, settings: Settings, gid: str, mid: int) -> list[str]:
+    """還要收付多少，跟「結算」同一個計算（照群組設定的結算幣別）：「應收 MYR 16.00」…；0 → []。
+    一起結算的人照個人淨額列（卡上另有一行寫跟誰一起算），台幣不到 1 元不列。"""
+    derivs, *_ = compute(conn, settings, gid, ledger.settle_expenses(conn, gid))
+    units = joint.units(conn, gid)
+    amount = settle.person_due if mid in units else settle.unit_pay
     return [f"{'應收' if net > 0 else '應付'} {currency.format_money(d.currency, abs(net))}"
-            for d in derivs if (net := d.balances.get(mid, 0))]
+            for d in derivs if (net := amount(d, units, mid))]
 
 
 def _toggle_button(conn, row) -> tuple[str, str]:
@@ -164,7 +168,7 @@ def card(conn, settings: Settings, ctx: Ctx, row) -> Reply:
     name, mid = ledger.label(row), row["member_id"]
     title = title_of(conn, row) + ("" if row["active"] else "（停用）")
     seqs = used_seqs(conn, ctx.group_id, mid)
-    money = _balance(conn, ctx.group_id, mid)
+    money = _balance(conn, settings, ctx.group_id, mid)
     lines = [_entries_line(seqs, money, _pending_count(conn, ctx.group_id, mid)),
              f"全部分：{'算' if row['in_default'] else '不算'}{name}"]
     if aliases := entries.aliases_of(row):

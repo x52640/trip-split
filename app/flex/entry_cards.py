@@ -55,6 +55,7 @@ def _compact_shares(card: dict) -> list[dict]:
 
 def entry_bubble(card: dict) -> dict:
     """card：seq_no, description, merchant, currency, amount_minor, payer, shares[(名, 分)], needs_review, notes；
+    share_items、share_tail（選填；逐項分，ledger.item_notes）＝每人那一列下面的品項、最後幾行，取代 split_note；
     edit_url（選填）＝〔✏️ 修改〕開的 LIFF 表單（沒設定 LIFF／還款 → 不出這顆）；
     items_url（選填）＝〔🧾 逐項分〕開的網頁（能不能逐項分由呼叫端判斷；commands.common.items_url）；
     left（選填；登記還款網頁登記的還款）＝「還有 1 筆沒還」「🎉 全部結清了」：藍底一行，並多一顆〔看最新結算〕；
@@ -82,9 +83,14 @@ def entry_bubble(card: dict) -> dict:
         body += _compact_shares(card)
     elif card.get("custom"):              # 特殊分法（指定金額、份數、每人金額，§8.4a）：一律標「自訂」，每人一列
         body.append(_t("分攤（自訂）", "xxs", color=GREY, margin="sm"))
-        for name, v in card["shares"]:
+        items = card.get("share_items")
+        for i, (name, v) in enumerate(card["shares"]):
             body.append(_row([_t(name, flex=1, wrap=True), _fit(format_amount(card['currency'], v), margin="md")]))
-        if card.get("split_note"):
+            if items and items[i]:
+                body.append(_t(items[i], "xxs", color=GREY, wrap=True))
+        if items:
+            body += [_t(line, "xxs", color=GREY, wrap=True, margin="sm") for line in card["share_tail"]]
+        elif card.get("split_note"):
             body.append(_t(card["split_note"], "xxs", color=GREY, wrap=True, margin="sm"))
     elif len(amounts) == 1 and len(card["shares"]) > 1:
         body.append(_t(f"分攤：{'、'.join(n for n, _ in card['shares'])}（每人 {format_amount(card['currency'], card['shares'][0][1])}）",

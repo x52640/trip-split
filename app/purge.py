@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import parse_qs, urlencode
 
-from . import flex, group_conf, joint, ledger, liff
+from . import flex, group_conf, ledger, liff
 from .config import Settings
 from .context import Ctx, Reply
 from .db import utc_iso
@@ -334,15 +334,15 @@ def now_view(settings: Settings, conf: GroupConf, at: int) -> tuple:
 
 
 def end_view(conn, settings: Settings, conf: GroupConf, at: int) -> tuple:
-    from . import settle as st
+    from .commands.settle_fx import compute
     gid, tr = conf.group_id, conf.trip_ref
     n = conn.execute("SELECT COUNT(*) FROM expenses WHERE group_id=? AND status='active'", (gid,)).fetchone()[0]
     m = conn.execute("SELECT COUNT(*) FROM images WHERE group_id=? AND expense_id IS NOT NULL AND purged_at IS NULL",
                      (gid,)).fetchone()[0]
-    reports, _ = st.settle(ledger.settle_expenses(conn, gid), units=joint.units(conn, gid))
+    derivs, *_ = compute(conn, group_conf.apply(settings, conf), gid, ledger.settle_expenses(conn, gid))   # 同「結算」
     family = conn.execute("SELECT 1 FROM members WHERE group_id=? AND kind='virtual' AND registered=1 LIMIT 1",
                           (gid,)).fetchone() is not None
-    return end_card(settings, conf, at, n, m, any(r.transfers for r in reports), family)
+    return end_card(settings, conf, at, n, m, any(d.transfers for d in derivs), family)
 
 
 FAMILY_LINE = "幫忙加入的家人朋友，新旅程按一下就能加回。"     # virtual-members §5.12（不說「代加入」，§5.0）

@@ -7,12 +7,12 @@ import json
 import pytest
 
 from app import group_conf, ledger, liff
-from app.liff import FormatError, ItemsEntry, format_items, parse_items
+from app.liff import FormatError, ItemsEntry, parse_items
 from tests.conftest import GROUP, post_events, text_event
-from tests.items_util import book, exp, items_read, page, shares, split_of, store
+from tests.items_util import book, coded, draft, exp, items_read, page, shares, split_of, store
 from tests.test_liff import form, make_app, settings, verifier  # noqa: F401
 
-DATA = {"seq": 12, "ver": "0123456789", "tr": "ab12cd",
+DATA = {"seq": 12, "ver": "0123456789", "tr": "ab12cd", "pool": [15, 16, 17],
         "members": [{"id": 15, "name": "阿明"}, {"id": 16, "name": "小美"}, {"id": 17, "name": "小王"}],
         "items": [{"i": i, "n": n, "a": 100} for i, n in enumerate(("雞飯", "叻沙", "炒粿條", "茶", "冰", "啤酒", "水", "湯"), 1)]}
 
@@ -31,10 +31,14 @@ def picks_of(bot, **who) -> dict[int, list[int]]:
     return {int(k[1:]): [bot.member_id(n) for n in names] for k, names in who.items()}
 
 
-def send(bot, client, settings, picks, eid="S1", user="Uuser1", edit=lambda t: t) -> dict:
-    """開網頁拿資料、照網頁的格式送出 → 這次事件的結果。"""
-    form(bot, edit(format_items(page(client, settings), picks)), eid, user)
+def send(bot, client, settings, picks, eid="S1", user="Uuser1", edit=None) -> dict:
+    """開網頁、存選擇、把伺服器給的文字送進群組 → 這次事件的結果。
+    edit：改用舊網頁帶代碼的訊息，送出前先改過（竄改、壞掉的格式）。"""
+    form(bot, edit(coded(client, settings, picks)) if edit else draft(client, settings, picks), eid, user)
     return outcome(bot, eid)
+
+
+BOTH = pytest.mark.parametrize("message", [draft, coded])        # 新訊息（草稿）、舊網頁帶代碼的訊息：檢查與寫入都一樣
 
 
 def outcome(bot, eid) -> dict:
@@ -43,25 +47,21 @@ def outcome(bot, eid) -> dict:
 
 # ---- 格式 ----
 
-def test_format_and_parse():
-    text = format_items(DATA, {6: [15], 3: [17, 16], 2: [15], 1: []})
-    assert text == ("🧾 逐項分 #12\n阿明：叻沙、啤酒\n小美：炒粿條\n小王：炒粿條\n其他大家平分\n"
-                    "｜項 2-15_3-16.17_6-15｜版本 0123456789｜旅程碼 ab12cd")
+def test_code_and_parse():
+    text = liff.items_code(DATA, {6: [15], 3: [17, 16], 2: [15], 1: []})
+    assert text == "🧾 逐項分 #12\n｜項 2-15_3-16.17_6-15｜版本 0123456789｜旅程碼 ab12cd"
     assert parse_items(text) == ItemsEntry(12, {2: (15,), 3: (16, 17), 6: (15,)}, "0123456789", "ab12cd")
     assert liff.is_items_message(text) and not liff.is_edit_message(text) and not liff.is_form_message(text)
-
-
-def test_format_none_picked_and_legacy_trip():
-    text = format_items({**DATA, "tr": None}, {})
-    assert text == "🧾 逐項分 #12\n大家平分\n｜項 0｜版本 0123456789"
+    text = liff.items_code({**DATA, "tr": None}, {})
+    assert text == "🧾 逐項分 #12\n｜項 0｜版本 0123456789"
     assert parse_items(text) == ItemsEntry(12, {}, "0123456789", None)
 
 
-def test_format_lists_at_most_six_items():
-    text = format_items(DATA, {i: [15] for i in range(1, 8)} | {8: [16]})
-    assert text.split("\n")[1:3] == ["阿明：雞飯、叻沙、炒粿條、茶、冰、啤酒", "等 8 項"]
-    assert "其他大家平分" not in text and "小美" not in text
-    assert len(parse_items(text).picks) == 8                        # 給人看的有省略，最後一行沒有
+def test_which_messages_carry_a_code():
+    assert liff.has_items_code("🧾 逐項分 #1\n大家平分\n｜項 0｜版本 0123456789\n")
+    assert liff.has_items_code("🧾 逐項分 #1\n｜項 壞掉的")                       # 照舊回「格式不對」
+    assert not liff.has_items_code("🧾 逐項分 #1\n｜項 0｜版本 0123456789\n大家平分")
+    assert not liff.has_items_code("🧾 逐項分 #1\n大家平分")
 
 
 @pytest.mark.parametrize("tail", [
@@ -85,16 +85,18 @@ def test_parse_only_reads_last_line():
 
 # ---- 寫入 ----
 
-def test_write_split_and_reply(ready, client, settings, fake_extractor):
+@BOTH
+def test_write_split_and_reply(ready, client, settings, fake_extractor, message):
     calls = len(fake_extractor.text_calls)
-    res = send(ready, client, settings, picks_of(ready, i4=["阿明"], i5=["小王", "阿傑"]))
+    form(ready, message(client, settings, picks_of(ready, i4=["阿明"], i5=["小王", "阿傑"])), "S1")
+    res = outcome(ready, "S1")
     assert res["command"] == "liff_items" and res["seq_no"] == 1 and "error" not in res
     assert shares(ready) == {"Remus": 1750, "阿明": 4750, "小王": 2250, "阿傑": 2250}
     split = split_of(ready)
     assert split["items"][3] == {"n": "啤酒", "a": 3000, "m": [ready.member_id("阿明")]} and split["rest"] == []
     assert len(split["items"]) == 5 and split["pool"] == sorted(ready.member_id(n) for n in shares(ready))
     out = ready.line.texts()[-1]
-    assert out.startswith("✏️ 已修改") and "啤酒：阿明；榴槤冰：小王、阿傑；其他大家平分" in out
+    assert out.startswith("✏️ 已修改") and "阿明：啤酒；小王：榴槤冰（2 人分）；阿傑：榴槤冰（2 人分）；其他大家平分" in out
     assert len(fake_extractor.text_calls) == calls                  # 不進模型
     audit = ready.rows("SELECT action, by_user FROM audit_log ORDER BY id DESC LIMIT 1")[0]
     assert tuple(audit) == ("update", "Uuser1")
@@ -161,21 +163,23 @@ def before(ready):
     return shares(ready), split_of(ready)
 
 
-def test_stale_version(ready, before, client, settings):
-    text = format_items(page(client, settings), picks_of(ready, i4=["阿明"]))
+@BOTH
+def test_stale_version(ready, before, client, settings, message):
+    text = message(client, settings, picks_of(ready, i4=["阿明"]))
     ready.send("改 #1 說明 聚餐")
     form(ready, text, "S1")
     assert "在你打開網頁之後被改過" in refused(ready, before, "S1", "stale_version", True)
 
 
-def test_resent_message_does_not_write_twice(ready, client, settings):
-    text = format_items(page(client, settings), picks_of(ready, i4=["阿明"]))
+@pytest.mark.parametrize("message,again", [(draft, "no_draft"), (coded, "stale_version")])
+def test_resent_message_does_not_write_twice(ready, client, settings, message, again):
+    text = message(client, settings, picks_of(ready, i4=["阿明"]))
     form(ready, text, "S1")
     after, audits = shares(ready), ready.rows("SELECT COUNT(*) FROM audit_log")[0][0]
     post_events(client, [text_event(eid="S1", text=text)])           # LINE 重送同一個事件
     ready.drain()
     form(ready, text, "S2")                                          # 使用者自己再貼一次
-    assert outcome(ready, "S2")["error"] == "stale_version"
+    assert outcome(ready, "S2")["error"] == again
     assert shares(ready) == after and ready.rows("SELECT COUNT(*) FROM audit_log")[0][0] == audits
 
 
@@ -225,12 +229,13 @@ def test_bad_format_gives_no_link(ready, before, client, settings):
 
 
 def test_only_creator_or_admin(ready, before, client, settings):
-    send(ready, client, settings, picks_of(ready, i4=["阿明"]), user="Uming")
+    send(ready, client, settings, picks_of(ready, i4=["阿明"]), user="Uming", edit=lambda t: t)
     assert "只有建立者或管理員可以修改 #1" in refused(ready, before, "S1", "forbidden", False)
 
 
-def test_deleted(ready, client, settings):
-    text = format_items(page(client, settings), {})
+@BOTH
+def test_deleted(ready, client, settings, message):
+    text = message(client, settings, {})
     ready.send("刪 #1")
     form(ready, text, "S1")
     assert outcome(ready, "S1")["error"] == "deleted"
@@ -238,15 +243,17 @@ def test_deleted(ready, client, settings):
     assert "#1 已刪除" in out and "重新開啟" not in out
 
 
-def test_mismatched_receipt_cannot_be_written(ready, before, client, settings):
-    text = format_items(page(client, settings), picks_of(ready, i4=["阿明"]))
+@BOTH
+def test_mismatched_receipt_cannot_be_written(ready, before, client, settings, message):
+    text = message(client, settings, picks_of(ready, i4=["阿明"]))
     store(ready, read=items_read(total="99.00"), ok=False)
     form(ready, text, "S1")
     assert "對不上" in refused(ready, before, "S1", "mismatch", True)
 
 
-def test_no_items_read(ready, before, client, settings):
-    text = format_items(page(client, settings), picks_of(ready, i4=["阿明"]))
+@BOTH
+def test_no_items_read(ready, before, client, settings, message):
+    text = message(client, settings, picks_of(ready, i4=["阿明"]))
     with ready.db() as conn:
         conn.execute("UPDATE expenses SET raw_extraction='{}'")
         conn.commit()
@@ -254,9 +261,10 @@ def test_no_items_read(ready, before, client, settings):
     refused(ready, before, "S1", "no_items", True)
 
 
-def test_source_gone_refused(ready, before, client, settings):
+@BOTH
+def test_source_gone_refused(ready, before, client, settings, message):
     """網頁開著時收據照片沒了（或變成分開記的帳）：寫入時再驗一次。"""
-    text = format_items(page(client, settings), picks_of(ready, i4=["阿明"]))
+    text = message(client, settings, picks_of(ready, i4=["阿明"]))
     with ready.db() as conn:
         conn.execute("UPDATE images SET purged_at='x'")
         conn.commit()
@@ -274,7 +282,7 @@ def test_mentioned_or_liff_off_not_handled_liff_off(bot, settings):
 
 def test_error_without_liff_has_no_link(ready, client, settings, monkeypatch):
     """拿不到連結時（例如網頁剛好關掉）只回文字，不印出「None」。"""
-    text = format_items(page(client, settings), {}).replace("｜項 0｜", "｜項 9-1｜")
+    text = coded(client, settings, {}).replace("｜項 0｜", "｜項 9-1｜")
     monkeypatch.setattr(liff, "items_url", lambda *_a: None)
     form(ready, text, "S1")
     out = ready.line.texts()[-1]
@@ -314,4 +322,3 @@ def test_items_url_only_when_liff_and_group_on(ready, client, settings):
     gs = group_conf.for_group(Database(settings.db_path), settings, GROUP)
     assert liff.items_url(gs, GROUP, 3).endswith(f"&e=3&tr={ready.tr}")
     assert liff.items_url(gs, "Cother", 3) is None
-    assert ledger.NOTE_ITEMS == 6

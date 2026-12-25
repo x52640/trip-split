@@ -329,7 +329,7 @@ def test_receipt_end_to_end(ready, fake_extractor, fake_fx):
     out = send_receipt(ready, fake_extractor, "900", fxr(frm="USD", fa="100", to="INR", ta="8300"), user=ADMIN)
     assert "沒有 INR↔TWD 的收據、管理員也沒設 INR 匯率時，結算會用這張經美金換算成 TWD" in out
     assert ready.rows("SELECT cur1, excluded FROM fx_quotes")[0][:] == ("INR", 0)
-    assert "👉 阿明 → Remus 1,593.50" in ready.send("結算")                    # 3,187 ÷ 2
+    assert "👉 阿明 → Remus 1,594.00" in ready.send("結算")                    # 3,187 ÷ 2＝1,593.50 → 湊整 1,594
 
 
 # ---- §5.4 沒匯率時問一次 ----
@@ -461,8 +461,10 @@ def test_web_hint_command_works(ready, settings, monkeypatch, code):
     assert "✅ 匯率設為 " in tap(ready, force_data(ready), user=ADMIN)
     s = snap(ready, settings)
     assert s["merged"]["base"] == "TWD" and s["fx_hint"] is None
-    (t,) = s["merged"]["settlements"][0]["transfers"]
-    assert t["amount"] == {"INR": 9599, "TRY": 15935}[code]                # 500 ÷ 83（50）× 31.87＝191.99（318.70）；零頭 1 分歸付款人
+    (d,) = s["merged"]["settlements"]
+    owes = {"INR": 9599, "TRY": 15935}[code]                # 500 ÷ 83（50）× 31.87＝191.99（318.70）；零頭 1 分歸付款人
+    assert sorted(p["net"] for p in d["people"]) == [-owes, owes]
+    assert [t["amount"] for t in d["transfers"]] == [{"INR": 9600, "TRY": 15900}[code]]                # 轉帳湊整數元
 
 
 def test_fx_query_text(ready, fake_fx):

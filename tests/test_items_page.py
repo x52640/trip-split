@@ -1,4 +1,4 @@
-"""逐項分網頁（items.html＋items.js）：每人金額跟 item_split 逐分相同、訊息跟 liff.format_items 一字不差、點法、整頁行為。
+"""逐項分網頁（items.html＋items.js）：每人金額跟 item_split 逐分相同、先存選擇、送伺服器給的文字、點法、整頁行為。
 
 JS 用 node 直接呼叫 items.js 匯出的函式；整頁用 tests/js_page.js 的最小假畫面。"""
 
@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from app import item_split, ledger, liff
+from tests.conftest import GROUP
 from tests.items_util import book, page, store
 from tests.test_liff import make_app, settings, verifier  # noqa: F401
 
@@ -97,35 +98,6 @@ def test_toggle():
         ([{"4": [1]}, 5, 2, pool], [2]),                          # 別項不影響
     ]
     assert js("toggle", [a for a, _ in calls]) == [want for _, want in calls]
-
-
-# ---- 訊息 ----
-
-MEMBERS = [{"id": 15, "name": "阿明"}, {"id": 16, "name": "小美"}, {"id": 7, "name": "小王"}, {"id": 101, "name": "奶奶"}]
-
-
-def message_data(n: int, tr="ab12cd") -> dict:
-    return {"seq": 12, "ver": "0123456789", "tr": tr, "members": MEMBERS,
-            "items": [{"i": i, "n": f"菜{i} x2", "a": 100} for i in range(1, n + 1)]}
-
-
-@needs_node
-def test_message_matches_python():
-    picks = [
-        {}, {2: []},                                              # 一項都沒點
-        {2: [15]}, {3: [101, 7, 16], 1: [15]},
-        {i: [15] for i in range(1, 7)},                           # 剛好 6 項
-        {i: [15, 16] if i % 2 else [7] for i in range(1, 8)},     # 超過 6 項
-        {i: [16] for i in range(1, 13)},                          # 全部都點了，12 項（編號不能照字串排）
-        {12: [101, 16], 10: [7], 9: [15], 2: [16], 1: [7]},
-    ]
-    datas = [message_data(12), message_data(12, None), message_data(6)]
-    calls = [(d, p) for d in datas for p in picks if all(i <= len(d["items"]) for i in p)]
-    texts = js("composeItems", [[d, {str(i): w for i, w in p.items()}] for d, p in calls])
-    assert texts == [liff.format_items(d, p) for d, p in calls]
-    assert "｜項 0｜" in texts[0] and "等 7 項" in "".join(texts) and "旅程碼" not in texts[len(picks)]
-    for (d, p), t in zip(calls, texts, strict=True):
-        assert liff.parse_items(t).picks == {i: tuple(sorted(w)) for i, w in p.items() if w}
 
 
 # ---- 收據上的費用、差額 ----
@@ -281,31 +253,68 @@ def test_receipt_text_is_only_text():
     assert not {"img", "i"} & set(look["tags"])
 
 
+DRAFT = "/liff/api/items/draft"
+
+
 @needs_node
 def test_send_to_group():
+    """先存選擇，再把伺服器給的文字原封不動送出（網頁自己不組字）。"""
     body = data()
     *_, last = show([["click", "#people button@1"], ["click", "#list .row@2"], ["click", "#send"], ["click", "#send"],
-                     ["click", "#list .row@3"]], body)
-    assert last["sent"] == [liff.format_items(body, {3: [2]})] and last["closed"] == 1
+                     ["click", "#list .row@3"]], body, draft="伺服器給的\n文字")
+    assert last["asked"][1:] == [{"url": DRAFT, "body": {"t": "x", "idToken": "x", "e": "12", "tr": "ab12",
+                                                         "ver": body["ver"], "picks": {"3": [2]}}}]
+    assert last["sent"] == ["伺服器給的\n文字"] and last["closed"] == 1
     assert last["off"] and who(last) == {"炒粿條": "阿明"}             # 送出後不能再送、也不能再改
 
 
 @needs_node
+def test_legacy_link_has_no_trip():
+    last = show([["click", "#send"]], search="?t=x&e=12")[-1]
+    assert "tr" not in last["asked"][1]["body"] and len(last["sent"]) == 1
+
+
+READY = {"status": 200, "body": data()}
+
+
+@needs_node
+@pytest.mark.parametrize("reply,text", [
+    ({"status": 409, "body": {"error": "#12 在你打開網頁之後被改過"}}, "#12 在你打開網頁之後被改過"),
+    ("down", "連不上記帳機器人，請再按一次〔完成〕。"),
+    ({"status": 200, "body": {}}, "沒有存成功，請再按一次〔完成〕。")])
+def test_save_failure_sends_nothing_and_can_retry(reply, text):
+    _, failed, again = show([["click", "#send"], ["click", "#send"]], replies=[READY, reply])
+    assert failed["error"] == text and failed["sent"] == [] and failed["closed"] == 0 and failed["copy"] is None
+    assert failed["page"] and failed["bar"] and not failed["off"] and failed["send"] == "完成"
+    assert again["error"] == "" and again["sent"] == ["草稿文字"] and again["closed"] == 1
+
+
+@needs_node
+def test_save_too_slow_gives_up_and_late_answer_is_ignored():
+    late = {"status": 200, "body": {"text": "晚到"}}
+    _, waiting, slow, after = show([["click", "#send"], ["wait", 15000], ["answer", 0, late]], replies=[READY, "hang"])
+    assert waiting["off"] and waiting["send"] == "送出中…" and waiting["sent"] == []
+    assert "連不上" in slow["error"] and not slow["off"]
+    assert after["sent"] == [] and after["closed"] == 0
+
+
+@needs_node
 def test_send_failure_recovers():
-    body = data()
-    _, failed, changed, sent = show([["click", "#send"], ["click", "#list .row@0"], ["click", "#send"]], body,
+    _, failed, changed, sent = show([["click", "#send"], ["click", "#list .row@0"], ["click", "#send"]],
                                     sends=["no permission"])
     assert "直接送出失敗（no permission）" in failed["error"] and not failed["off"] and failed["send"] == "完成"
-    assert failed["copy"] == liff.format_items(body, {}) and failed["page"] and failed["sent"] == []
+    assert failed["copy"] == "草稿文字" and failed["page"] and failed["sent"] == []
     assert changed["error"] == "" and changed["copy"] is None          # 改了點選，舊的文字就不能留著
-    assert sent["sent"] == [liff.format_items(body, {1: [1]})] and sent["closed"] == 1
+    assert [a["body"]["picks"] for a in sent["asked"][1:]] == [{}, {"1": [1]}]        # 再按＝照新的點選重存
+    assert sent["sent"] == ["草稿文字"] and sent["closed"] == 1
 
 
 @needs_node
 def test_outside_group_shows_text_to_copy():
-    body = data()
-    look = show([["click", "#send"]], body, group=False)[-1]
-    assert look["copy"] == liff.format_items(body, {}) and look["sent"] == [] and not look["page"] and not look["bar"]
+    """不在群組裡開：一樣先存，本人 30 分鐘內貼到群組就有效。"""
+    look = show([["click", "#send"]], group=False)[-1]
+    assert look["asked"][1]["url"] == DRAFT and look["copy"] == "草稿文字"
+    assert look["sent"] == [] and not look["page"] and not look["bar"]
 
 
 READING = {"status": 200, "body": {"state": "reading"}}
@@ -384,8 +393,13 @@ def test_page_to_ledger_end_to_end(bot, client, settings, fake_extractor):
     book(bot, fake_extractor)
     store(bot)
     body = page(client, settings)
-    last = show([["click", "#people button@1"], ["click", "#list .row@3"], ["click", "#people button@2"],
-                 ["click", "#list .row@4"], ["click", "#send"]], body)[-1]
+    steps = [["click", "#people button@1"], ["click", "#list .row@3"], ["click", "#people button@2"],
+             ["click", "#list .row@4"], ["click", "#send"]]
+    asked = show(steps, body)[-1]["asked"][1]                # 網頁真的送出的內容 → 真的 API → 網頁送進群組的字
+    r = client.post(asked["url"], json={**asked["body"], "t": liff.make_token(settings, GROUP), "idToken": "tok-remus",
+                                        "e": "1", "tr": bot.tr})
+    last = show(steps, body, draft=r.json()["text"])[-1]
+    assert last["sent"] == ["🧾 逐項分 #1\n阿明：啤酒\n小王：榴槤冰\n其他大家平分"]
     form(bot, last["sent"][0], "S1")
     assert {n: f"{v / 100:.2f}" for n, v in shares(bot).items()} == dict(last["people"])
     assert page(client, settings)["picks"] == {"4": [bot.member_id("阿明")], "5": [body["members"][2]["id"]]}

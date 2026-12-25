@@ -1,13 +1,13 @@
 /* LIFF 逐項分網頁（記帳卡〔🧾 逐項分〕）：點誰吃了什麼，沒點的品項＝大家（pool）平分。
- * 送出＝用使用者名義在群組發「🧾 逐項分 #N …」；機器人只認最後一行的編號，金額由伺服器重算，這裡只是預覽。
- * itemShares 跟 app/item_split.py 的 item_split、composeItems 跟 app/liff.py 的 format_items 必須完全相同
- * （tests/test_items_page.py 用 node 比對）。金額都是 ×100 的整數。
+ * 送出＝先把選了什麼存到伺服器（/liff/api/items/draft），再用使用者名義在群組發伺服器給的文字，機器人照文字找回來；
+ * 文字一個字都不能改。金額由伺服器重算，這裡只是預覽。
+ * itemShares 跟 app/item_split.py 的 item_split 必須完全相同（tests/test_items_page.py 用 node 比對）。金額都是 ×100 的整數。
  * picks＝{品項編號: [成員編號]}，沒列或空的＝大家。
  * 品名、名字是外來內容，一律 textContent。下面到 module.exports 為止都不碰畫面。 */
 "use strict";
 
-const NOTE_ITEMS = 6;             // 訊息裡給人看的最多幾項（ledger.NOTE_ITEMS）
 const GIVE_UP_MS = 45000;         // 讀品項等超過這麼久就先停
+const SAVE_MS = 15000;            // 存選擇等超過這麼久就當失敗，可以再按
 
 function picked(picks, i) { return picks[i] || []; }
 
@@ -44,24 +44,6 @@ function toggle(picks, i, id, pool) {
   const now = picked(picks, i);
   const next = now.includes(id) ? now.filter((m) => m !== id) : now.concat([id]).sort(byNumber);
   return next.length === pool.length && next.every((m) => pool.includes(m)) ? [] : next;
-}
-
-/* 要送出的訊息：中間幾行給人看，機器人只認第一行的編號與最後一行。 */
-function composeItems(data, picks) {
-  const chosen = data.items.map((it) => ({ i: it.i, n: it.n, who: picked(picks, it.i).slice().sort(byNumber) }))
-    .filter((c) => c.who.length).sort((a, b) => a.i - b.i);
-  const shown = chosen.slice(0, NOTE_ITEMS);
-  const lines = [`🧾 逐項分 #${data.seq}`];
-  data.members.forEach((m) => {
-    const mine = shown.filter((c) => c.who.includes(m.id)).map((c) => c.n);
-    if (mine.length) lines.push(`${m.name}：${mine.join("、")}`);
-  });
-  if (chosen.length > shown.length) lines.push(`等 ${chosen.length} 項`);
-  if (!chosen.length) lines.push("大家平分");
-  else if (chosen.length < data.items.length) lines.push("其他大家平分");
-  const code = chosen.map((c) => `${c.i}-${c.who.join(".")}`).join("_") || "0";
-  lines.push(`｜項 ${code}｜版本 ${data.ver}` + (data.tr ? `｜旅程碼 ${data.tr}` : ""));
-  return lines.join("\n");
 }
 
 /* ×100 的整數 → 顯示（零小數幣別不帶小數，收據上真的有零頭才寫）。 */
@@ -102,7 +84,7 @@ function diffText(data) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { itemShares, toggle, composeItems, money, whoText, feesText, diffText, poolText };
+  module.exports = { itemShares, toggle, money, whoText, feesText, diffText, poolText };
 }
 
 if (typeof document !== "undefined") (function () {
@@ -290,19 +272,49 @@ if (typeof document !== "undefined") (function () {
     $("send").textContent = on ? "送出中…" : "完成";
   }
 
+  /* 存選了什麼 → 要送進群組的文字；存不成就丟出給人看的原因。 */
+  async function save() {
+    const down = new Error("連不上記帳機器人，請再按一次〔完成〕。");
+    let late, res, body;
+    try {
+      [res, body] = await Promise.race([
+        fetch("/liff/api/items/draft", {
+          method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(Object.assign({ t: param("t"), idToken: liff.getIDToken(), e: param("e"),
+            ver: data.ver, picks: s.picks }, param("tr") ? { tr: param("tr") } : {})),
+        }).then(async (r) => [r, await r.json()]),
+        new Promise((_, no) => { late = setTimeout(() => no(down), SAVE_MS); }),
+      ]);
+    } catch (e) {
+      throw down;
+    } finally {
+      clearTimeout(late);
+    }
+    if (!res.ok || !body.text) throw new Error(body.error || "沒有存成功，請再按一次〔完成〕。");
+    return body.text;
+  }
+
   async function send() {
     if (sending) return;
-    const text = composeItems(data, s.picks);
     $("error").hidden = true;
     $("fallback").hidden = true;
+    busy(true);                               // 先停用再存、再送：連按不會送兩次
+    let text;
+    try {
+      text = await save();
+    } catch (e) {
+      busy(false);
+      $("error").textContent = e.message;
+      $("error").hidden = false;
+      return;
+    }
     const ctx = liff.getContext();
     if (!liff.isInClient() || !ctx || ctx.type !== "group") {
       $("page").hidden = true;
       $("bar").hidden = true;
-      fallback(text, "這裡不能直接幫你送（不是在 LINE 群組裡開的）。");
+      fallback(text, "這裡不能直接幫你送（不是在 LINE 群組裡開的）。請在 30 分鐘內自己貼到群組，不要改內容。");
       return;
     }
-    busy(true);                               // 先停用再送：連按不會送兩次
     try {
       await liff.sendMessages([{ type: "text", text }]);
       liff.closeWindow();

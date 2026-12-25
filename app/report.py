@@ -257,12 +257,13 @@ def party(snap: dict, name):
 
 def unit_lines(snap: dict, d: dict) -> list[str]:
     """同 ledger.js unitLines：「一起結算」那段，每個單位一行「阿明 −1,200、小美 +300 → 合計 −900」。
-    在這個幣別都沒有帳的單位不列；0 寫「不用收付」，同聊天室（joint.net_parts）。"""
+    在這個幣別都沒有帳的單位不列；0 寫「不用收付」，同聊天室（joint.net_parts）；合計在轉帳裡沒有這個單位時也是 0（台幣只剩幾角）。"""
     cur, nets, out = d["currency"], {p["id"]: p["net"] for p in d["people"]}, []
+    due, moving = {p["id"]: p["due"] for p in d["people"]}, {m for t in d["transfers"] for m in (t["from"], t["to"])}
     for u in snap.get("units", []):
         if any(m in nets for m in u["ids"]):
-            total = sum(nets.get(m, 0) for m in u["ids"])
-            out.append(joint.net_parts(u["ids"], nets, cur, dict(zip(u["ids"], u["names"], strict=True)))
+            total = sum(nets.get(m, 0) for m in u["ids"]) if moving & set(u["ids"]) else 0
+            out.append(joint.net_parts(u["ids"], due, cur, dict(zip(u["ids"], u["names"], strict=True)))
                        + f" → 合計 {signed(total, cur) if total else '不用收付'}")
     return out
 
@@ -469,7 +470,7 @@ def _people(d: dict, name) -> str:
     cur = d["currency"]
     return "".join(
         f"<div class=person><div class=n><span>{_e(name(p['id']))}</span>"
-        f"<span class=\"{_sign_class(p['net'])}\">{net_text(p['net'], cur)}</span></div>"
+        f"<span class=\"{_sign_class(p['due'])}\">{net_text(p['due'], cur)}</span></div>"
         f"<div class=f>{person_formula(d, p)}</div></div>" for p in d["people"])
 
 
@@ -502,7 +503,7 @@ def _matrix(d: dict, name, exps: dict[int, dict], merged: dict | None) -> str:
         return f"<tr class=foot><td>{label}</td><td></td>" + "".join(cells) + "</tr>"
     feet = (foot("該負擔", [f"<td class=num>{_amt(cur, p['owed'])}</td>" for p in people])
             + foot("付了＋還出去−收到還款", [f"<td class=num>{_amt(cur, p['paid'])}</td>" for p in people])
-            + foot("還要收／付", [f"<td class=\"num {_sign_class(p['net'])}\">{net_cell(p['net'], cur)}</td>"
+            + foot("還要收／付", [f"<td class=\"num {_sign_class(p['due'])}\">{net_cell(p['due'], cur)}</td>"
                              for p in people]))
     return (f"<div class=sub>{MATRIX_SUB}</div><div class=scroll><table class=matrix>{head}{''.join(body)}{feet}"
             "</table></div>")
@@ -832,7 +833,7 @@ def xlsx_rows(data: ReportData) -> tuple[list[list], list[list], list[list]]:
         settle.append(["成員", "幣別", "付的帳", "還出去", "收到還款", "該負擔", "還要收(+)／付(−)"])
         for p in d["people"]:
             settle.append([name(p["id"]), cur, *[Num(v, cur) for v in paid_parts(d, p["id"])], Num(p["owed"], cur),
-                           Num(p["net"], cur, signed=True)])
+                           Num(p["due"], cur, signed=True)])
         settle += [[f"一起結算：{t}"] for t in unit_lines(snap, d)]
         settle.append(["轉帳：付款的人", "幣別", "金額", "收款的人"])
         if not d["transfers"]:

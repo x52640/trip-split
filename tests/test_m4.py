@@ -55,7 +55,7 @@ def test_settle_twd_needs_fx_then_combines(ready):
     assert before is None and by == ADMIN                                # 新格式：幣別對＋分數（§5.3.2）
     assert json.loads(after) == {"code": "MYR", "base": "TWD", "num": "7.05", "den": "1"}
     out = ready.send("結算 台幣")
-    assert "💰 結算（TWD，1 筆，匯率 1 MYR = 7.05 TWD（管理員設定））" in out and "👉 阿明 → Remus 352.50" in out
+    assert "💰 結算（TWD，1 筆，匯率 1 MYR = 7.05 TWD（管理員設定））" in out and "👉 阿明 → Remus 353.00" in out
     ready.send("匯率 8", user=ADMIN)
     assert "👉 阿明 → Remus 400.00" in ready.send("結算 TWD")
     assert "目前結算匯率：1 MYR = 8 TWD" in ready.send("匯率")

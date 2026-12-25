@@ -170,17 +170,18 @@ def _random_units(rnd, n=12) -> dict:
 
 @pytest.mark.parametrize("seed", range(20))
 def test_no_units_same_as_before(seed):
-    """沒有任何組：結果跟原本的演算法完全一樣（個人淨額直接貪婪配對）。"""
+    """沒有任何組：結果跟原本的演算法完全一樣（個人淨額直接貪婪配對；台幣先湊整數元）。"""
     exps = _random_exps(random.Random(seed))
     for kw in ({}, {"rates": settle.as_rates(settle.Decimal("7.5"))}):
         a, b = derive(exps, **kw), derive(exps, units={}, **kw)
         assert a == b
         for d in a[0]:
-            assert d.transfers == settle.transfers({m: p.net for m, p in d.people.items()})
+            net = {m: p.net for m, p in d.people.items()}
+            assert d.transfers == settle.transfers(settle.whole_twd(net) if d.currency == "TWD" else net)
 
 
 @pytest.mark.parametrize("seed", range(20))
-def test_units_settle_exactly_and_keep_personal_net(seed):
+def test_units_settle_and_keep_personal_net(seed):
     rnd = random.Random(seed)
     exps, units = _random_exps(rnd), _random_units(rnd)
     plain, joined = derive(exps)[0], derive(exps, units=units)[0]
@@ -193,7 +194,11 @@ def test_units_settle_exactly_and_keep_personal_net(seed):
             assert v > 0 and settle.unit_ids(units, a) != settle.unit_ids(units, b)     # 組內互欠不出現
             left[settle.unit_ids(units, a)] += v
             left[settle.unit_ids(units, b)] -= v
-        assert not any(left.values())
+            assert d.currency != "TWD" or v % 100 == 0
+        assert all(abs(v) < (100 if d.currency == "TWD" else 1) for v in left.values())    # 台幣差不到 1 元，其他剛好 0
+        paid = [exp(100 + i, d.currency, v, a, {b: v}, "repayment") for i, (a, b, v) in enumerate(d.transfers)]
+        (again,) = [x for x in derive([*exps, *paid], units=units)[0] if x.currency == d.currency]
+        assert again.transfers == []
 
 
 def test_representative_order():
@@ -255,8 +260,10 @@ def test_every_derive_caller_passes_units():
                 missing.append(f"{path.relative_to(ROOT)}:{line}")
     assert not missing, missing
     # 掃得到東西（改了 import 寫法就要改掃描）
-    assert {"settle_fx.py", "ledger_web.py", "purge.py", "views.py", "intent.py", "members.py", "member_card.py",
-            "summary.py", "help_menu.py", "card_samples.py", "settle.py", "flex_preview.py"} <= set(found)
+    assert {"settle_fx.py", "ledger_web.py", "summary.py", "help_menu.py", "card_samples.py", "settle.py",
+            "flex_preview.py"} <= set(found)
+    # 判斷「還有沒有錢要收付」的五處用 settle_fx.compute（照群組設定），不自己算一份原幣的
+    assert not {"purge.py", "views.py", "intent.py", "members.py", "member_card.py"} & set(found)
     assert found["settle_fx.py"] == 3 and found["ledger_web.py"] == 2
 
 
