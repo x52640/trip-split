@@ -24,7 +24,7 @@ from app.extractor import ExtractorError
 from app.extractor import claude_cli, quota
 from app.extractor.claude_cli import ClaudeCliExtractor, build_env, read_api_key, read_token
 from app.extractor.route import Observation, RouteStore
-from app.notify import Notifier, msg_api_failed, msg_auth, msg_back, msg_missing_report, msg_switch_usage
+from app.notify import Notifier, msg_api_failed, msg_auth, msg_back, msg_missing_report, msg_model_failed, msg_switch_usage
 
 from .conftest import intent
 
@@ -374,7 +374,7 @@ def test_no_signal_cli_failure_leaves_state(env):
     env.run.sub.append((0, b"garbage\n", b""))                  # 沒有 result 事件
     with pytest.raises(ExtractorError):
         env.go()
-    assert env.state() == before and env.notes.sent == []
+    assert env.state() == before and env.notes.sent == [msg_model_failed("cli", 1)]    # 狀態不動，只通知模型出錯（RD-09）
 
 
 def test_schema_mismatch_after_success_still_updates_state(env):
@@ -836,13 +836,13 @@ def test_api_failure_notice_at_most_hourly(env):
         env.go()
     assert exc.value.code == "token" and env.notes.sent[-1] == msg_api_failed("key")
     assert env.run.modes() == ["api", "api"]
-    # 逾時不算 API 失敗
+    # 逾時不算 API 失敗：發的是「模型逾時」（RD-09）
     env.ex._api_fail_noticed -= 3601
     env.key_file.write_text(KEY)
     env.run.api.append(ExtractorError("timeout", "x"))
     with pytest.raises(ExtractorError):
         env.go()
-    assert len(env.notes.sent) == 2
+    assert len(env.notes.sent) == 3 and env.notes.sent[-1] == msg_model_failed("timeout", 1)
 
 
 def test_api_failure_kinds():

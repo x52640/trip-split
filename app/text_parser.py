@@ -217,6 +217,9 @@ class Parsed:
     # 當說明、全部分；規則備援的文字記帳看到才先問。maybe_at＝那個詞是 normalize(text) 用空白切開後的第幾個
     maybe_name: str | None = None
     maybe_at: int | None = None
+    # 規則挑剩的字（RD-09）：規則備援看這裡還有沒有在講誰分、誰付（entries/unsure.py）；其他路徑不看
+    unread: str = ""                   # 沒截短的 description
+    starts_with_connector: bool = False   # 「跟阿明分」：分攤子句開頭是跟／和、前面沒有人（people 只有阿明，可能漏了「我」）
 
     @property
     def needs_llm(self) -> bool:
@@ -513,9 +516,14 @@ def parse_entry(text: str, names: list[str], today: date) -> Parsed:
             if prefix and not _is_clause(prefix, people, names):
                 continue                      # 「我們分一分」：不是分攤子句
             used[i] = True
+            first = i
             for j, more in _names_before(tokens, used, i, names):
                 people = more + people
                 used[j] = True
+                first = j
+            if people and (tokens[first].startswith(_CONNECTORS)
+                           or (first > 0 and not used[first - 1] and tokens[first - 1] in _CONNECTORS)):
+                p.starts_with_connector = True
             splits.append(Split("list", people=people) if people else Split("default"))
             if not people and tok in DEFAULT_SPLIT_WORDS and i > 0 and not used[i - 1] \
                     and (name := _maybe_name(tokens[i - 1], names)):
@@ -557,8 +565,8 @@ def parse_entry(text: str, names: list[str], today: date) -> Parsed:
     rest = _take_amount(rest, p)
 
     # 6. 描述
-    desc = " ".join(rest.split()).strip(" :：,-")
-    p.description = desc[:40] or None
+    p.unread = " ".join(rest.split()).strip(" :：,-")
+    p.description = p.unread[:40] or None
     if maybe and p.split is not None:
         # 拿掉這個詞還有別的說明才算（「400 奶奶 分」的奶奶只能是說明）；兩個詞一起拿掉，不會再判斷到前一個詞
         others = " ".join(w for k, w in enumerate(words) if k not in (maybe[1], maybe[1] + 1))

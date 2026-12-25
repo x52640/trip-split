@@ -13,7 +13,7 @@ CLAUDE_TEXT_MODEL（空白＝CLAUDE_MODEL，再空白＝sonnet）、EXTRACT_TEXT
 
 每一句：新的暫存 SQLite（不碰 data/ledger.db）→ 用固定格式指令登記 case 的 roster（沒寫＝Remus（R，管理員）、
 帥哥馬克（M）；"eight"＝前 8 人、"twelve"＝全部 12 人，見 MEMBERS／ROSTERS；登記順序固定＝SEED_ORDER，member_id 由小到大，零頭照這個順序）、
-名單確認、群組 TWD／Asia/Kuala_Lumpur／人數＝roster 人數 → 組一個跟 LINE 一樣的 webhook 事件
+名單確認、群組 TWD（case 可寫 "currency": "MYR" 換群組預設幣別；結算幣別一律台幣）／Asia/Kuala_Lumpur／人數＝roster 人數 → 組一個跟 LINE 一樣的 webhook 事件
 （@Splitty 與 @成員 的 mention 位置都照 LINE 格式）→ persist_events() 寫入 event_jobs → Worker.drain()
 跑完整條路（指令分派、LLM 意圖、護欄、寫帳、回覆）→ 從 event_jobs.result_json、expenses、pending_choices
 判斷結果。LINE 是假的（httpx.MockTransport；push 類 API 一律擋下並判 FAIL），匯率一律回 503。
@@ -72,7 +72,7 @@ ROSTERS = {"eight": SEED_ORDER[:8], "twelve": SEED_ORDER[:12]}   # 具名的 ros
 KINDS = {"expense", "expense_preview", "repay", "command", "command_card", "query", "settle", "chat",
          "clarify", "unclear", "error", "ignored", "other", "new_person"}
 CASE_KEYS = {"id", "text", "sender", "quoted", "expect", "note", "mentions", "to_bot", "seed", "skip", "roster",
-             "category", "whole_payer_ok"}
+             "category", "whole_payer_ok", "currency"}
 # 多人一起付的句子（id 是 mp- 開頭）：反問的選項不能把總額整筆算給一個人付——按了一定記錯（MP-03）。
 # whole_payer_ok＝這句裡由他付整筆也說得通的人（例「租車 6000 阿明跟小王各付一半」的傳訊者先付）
 MULTI_PAYER_ID = "mp-"
@@ -215,6 +215,10 @@ def validate_case(c: dict) -> list[str]:
     ok = c.get("whole_payer_ok", [])
     if not (isinstance(ok, list) and all(m in names for m in ok)):
         err.append("whole_payer_ok 要是 roster 成員名字清單")
+    if "currency" in c:                     # 群組預設幣別（沒寫＝TWD）
+        from app import currency
+        if not (isinstance(c["currency"], str) and currency.is_supported(c["currency"])):
+            err.append("currency 要是支援的幣別代碼")
     if "to_bot" in c and not isinstance(c["to_bot"], bool):
         err.append("to_bot 要是 true/false")
     seed = c.get("seed", {})
@@ -437,22 +441,23 @@ def load_config(args) -> Config:
     return cfg
 
 
-def build_extractor(cfg: Config, sandbox: Path):
+def build_extractor(cfg: Config, sandbox: Path, image_model: str | None = None):
+    """image_model：讀圖用的模型（沒給＝跟文字同一個；這支只跑文字）。"""
     if cfg.offline:
         return None
     from app.extractor.claude_cli import ClaudeCliExtractor
     claude = os.path.abspath(os.path.expanduser(cfg.claude_bin))
     token = os.path.abspath(os.path.expanduser(cfg.token_file))
-    return ClaudeCliExtractor(claude, token, cfg.model, sandbox, text_model=cfg.model)
+    return ClaudeCliExtractor(claude, token, image_model or cfg.model, sandbox, text_model=cfg.model)
 
 
-def make_settings(tmp: Path, cfg: Config, members: int = len(DEFAULT_ROSTER)):
+def make_settings(tmp: Path, cfg: Config, members: int = len(DEFAULT_ROSTER), currency: str = "TWD"):
     from app.config import Settings
     return Settings(
         line_channel_secret="regress-secret", line_channel_access_token="regress-token",
         allowed_group_ids=frozenset({GROUP}), data_dir=tmp / "data",
         admin_user_ids=frozenset({MEMBERS[ADMIN].user_id}),
-        expected_member_count=members, default_currency="TWD", tz_display=TZ,
+        expected_member_count=members, default_currency=currency, tz_display=TZ,
         command_budget_sec=cfg.budget, extract_text_timeout_sec=cfg.text_timeout,
         claude_bin=cfg.claude_bin, claude_token_file=cfg.token_file, claude_model=cfg.model,
         claude_text_model=cfg.model, sandbox_dir=tmp / "sandbox",
@@ -465,7 +470,8 @@ def make_settings(tmp: Path, cfg: Config, members: int = len(DEFAULT_ROSTER)):
 class Env:
     """一個暫存群組：Settings、DB、Worker、假 LINE。"""
 
-    def __init__(self, tmp: Path, cfg: Config, extractor, roster: list[str] | None = None):
+    def __init__(self, tmp: Path, cfg: Config, extractor, roster: list[str] | None = None,
+                 currency: str = "TWD"):
         import httpx
         from app import group_conf
         from app.db import Database, migrate
@@ -473,7 +479,7 @@ class Env:
         from app.line_client import LineClient
         from app.worker import Worker
         self.roster = roster or list(DEFAULT_ROSTER)
-        self.settings = make_settings(tmp, cfg, len(self.roster))
+        self.settings = make_settings(tmp, cfg, len(self.roster), currency)
         migrate(self.settings.db_path)
         self.db = Database(self.settings.db_path)
         group_conf.bootstrap(self.db, self.settings)
@@ -1123,7 +1129,7 @@ async def run_case(case: dict, cfg: Config, extractor) -> dict:
     rec = Recorder(extractor) if extractor is not None else None
     secs = 0.0
     with tempfile.TemporaryDirectory(prefix="regress-") as tmp:
-        env = Env(Path(tmp), cfg, rec, roster_of(case))
+        env = Env(Path(tmp), cfg, rec, roster_of(case), case.get("currency", "TWD"))
         try:
             await env.seed(case.get("seed", {}))
             before = len(env.fake.replies)

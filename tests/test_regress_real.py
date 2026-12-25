@@ -63,6 +63,8 @@ def test_validate_catches_mistakes():
     assert rr.validate_case({**ok, "quoted": "123"})
     assert rr.validate_case({**ok, "note": "U" + "0" * 32})
     assert rr.validate_case({**ok, "skip": ""})
+    assert rr.validate_case({**ok, "currency": "MYR"}) == []
+    assert rr.validate_case({**ok, "currency": "馬幣"}) and rr.validate_case({**ok, "currency": 1})
 
 
 # ---- 事件組裝：跟 worker 解析 mention 的結果要一致 ----
@@ -239,6 +241,16 @@ def test_seed_state():
             finally:
                 await env.aclose()
     asyncio.run(go())
+
+
+def test_group_currency_defaults_to_twd_and_can_be_myr(cases):
+    """題目可以換群組預設幣別（馬來西亞行）；沒寫的照舊是台幣。"""
+    ok = {"id": "x", "text": "午餐 120 全部分", "sender": "Remus", "quoted": None}
+    for extra, code in (({}, "TWD"), ({"currency": "MYR"}, "MYR")):
+        r = run({**ok, **extra, "expect": {"kind": "expense", "amount": "120", "currency": code, "participants": "all"}})
+        assert r["status"] == "PASS", r["problems"]
+    mine = [c for c in cases if c["id"].startswith("my-")]
+    assert len(mine) == 8 and all(c["currency"] == "MYR" for c in mine)
 
 
 def test_main_offline_never_exits_zero(tmp_path):

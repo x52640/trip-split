@@ -16,6 +16,7 @@ from .commit import commit_text
 from .images import pinned_images, select_images
 from .model import NO_SIGNAL, NOT_REGISTERED, PENDING, EntryError, EntryPlan, IntentPlan, QuotedEntry, UnknownMember
 from .roster import Roster, member_refs, resolve_split, similar_members
+from .unsure import UNSURE, unsure
 
 RECENT_N = re.compile(r"記最近\s*(\d+|[一二兩三四五])\s*張\s*(.*)")
 _CN = {"一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5}
@@ -23,11 +24,13 @@ _CN = {"一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5}
 
 def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
          lookback: bool = True, quote_entry: bool = False) -> Reply | EntryPlan | IntentPlan | QuotedEntry:
-    """intent=False：規則備援路徑（LLM 失敗、逾時或名額滿）。
+    """intent=False：規則備援路徑（LLM 失敗、逾時或名額滿）。文字記帳還有讀不懂的分法、付款 → 先不記（unsure.py）。
     lookback=False：不回找之前的圖片（按了提問卡答案、學到的說法：已知是文字記帳）。
     quote_entry=True（只有 @ 機器人的一般指令路由傳）：引用的收據已記帳而且還有沒刪除的帳 → QuotedEntry＝當成引用那筆的記帳卡
     （image-custom-split §5.2）；已刪除、其他呼叫點 → 照舊由選圖回「已記為 #N…」文字。"""
     allow_lookback = lookback
+    # 按了新增卡的按鈕之後重跑：出卡前已經檢查過，而且是使用者選的，不再擋（rules_only 的重跑不是 intent=False，也不會進來）
+    check_unread = not intent and ctx.resume is None
     intent = intent and not ctx.rules_only
     with db.read() as conn:
         roster = Roster(conn, ctx.group_id)
@@ -89,6 +92,8 @@ def plan(db: Database, settings: Settings, ctx: Ctx, intent: bool = True,
     occurred = (parsed.occurred_on or today).isoformat()
     # 記最近 N 張＋金額：不在讀圖前擋，句子交給讀圖模型（§5.2）；寫了每人金額或總額 → 選一張的卡（recent_pick；Q3）
     if mode == "text":
+        if check_unread and unsure(parsed, roster.names()):
+            return Reply([UNSURE], {"error": "rules_unsure"})
         try:
             payer_id, participant_ids = resolve_split(roster, ctx, sender, parsed, roster.max_split(settings))
             # 文字記帳：幣別已決定（含沒寫＝預設幣別）→ 照該幣別驗；未定 → 最寬
