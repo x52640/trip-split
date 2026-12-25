@@ -82,7 +82,8 @@ function whoText(data, who) {
 function feesText(data) {
   const f = data.fees, or0 = (v) => v || 0;
   const bare = data.items.reduce((s, it) => s + it.a, 0) + or0(f.service) + or0(f.rounding) - or0(f.discount);
-  const included = f.taxIncluded === null ? Math.abs(bare - data.receiptTotal) <= 5 : f.taxIncluded;
+  const total = data.receiptTotal === null ? data.amount : data.receiptTotal;       // 收據沒印總額：跟這筆帳比
+  const included = f.taxIncluded === null ? Math.abs(bare - total) <= 5 : f.taxIncluded;
   const parts = [["服務費", f.service], ["稅", included ? null : f.tax], ["折扣", f.discount], ["尾數調整", f.rounding]]
     .filter(([, v]) => v).map(([name, v]) => `${name} ${money(v, data.decimals)}`);
   return parts.length ? `${parts.join("、")} 會照每個人點的金額自動分。` : "";
@@ -94,9 +95,9 @@ function poolText(data) {
   return `「大家」是${data.members.filter((m) => data.pool.includes(m.id)).map((m) => m.name).join("、")}。`;
 }
 
-/* 帳的總額跟收據不同時的說明；一樣 → ""。 */
+/* 帳的總額跟收據不同時的說明；一樣、收據沒印總額 → ""。 */
 function diffText(data) {
-  if (data.receiptTotal === data.amount) return "";
+  if (data.receiptTotal === null || data.receiptTotal === data.amount) return "";
   return `收據 ${money(data.receiptTotal, data.decimals)}，這筆記 ${money(data.amount, data.decimals)}，差額照比例分。`;
 }
 

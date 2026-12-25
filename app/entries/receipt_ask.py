@@ -355,4 +355,6 @@ def followup_plan(db: Database, settings: Settings, ctx: Ctx, asked: dict) -> tu
 def commit_followup(db: Database, settings: Settings, ctx: Ctx, fp: Followup, result: ExtractionResult) -> Reply:
     """模型理解了回答（交易外）→ 跟引用收據同一條驗證與入帳（commit_extraction；follow 讓它在同一個交易裡關題）。"""
     from .commit import commit_extraction_safe
+    for r, saved in zip(result.receipts, fp.receipts, strict=True):     # 總額是品項加總的記號不給模型，這裡接回來
+        r.summed_items = saved.get("summed_items")
     return commit_extraction_safe(db, settings, ctx, fp.plan, fp.plan.images, result, fp.follow)

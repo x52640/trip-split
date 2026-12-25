@@ -105,22 +105,63 @@ def _minor(value: str) -> int | None:
     return int(v) if v == v.to_integral_value() else None
 
 
+def _dec(value: str | None) -> Decimal:
+    return Decimal(value) if value is not None else Decimal(0)
+
+
+def _core(read: ItemsReceipt) -> Decimal:
+    """品項＋服務費＋尾數調整−折扣（還沒算稅）。"""
+    return (sum(Decimal(a) for _, a in read.items) + _dec(read.service_charge) + _dec(read.rounding)
+            - _dec(read.discount))
+
+
+def _tolerance(currency: str | None) -> Decimal:
+    return Decimal(0) if cur.unit(currency) == 100 else TOLERANCE
+
+
+def sum_items(read: ItemsReceipt, currency: str | None) -> str | None:
+    """圖上沒印總額 → 用品項加出總額（十進位字串）；有一點沒把握 → None（照舊請使用者補金額）。
+    這次讀到總額而且對得上（容許差內）→ 用印的那個。"""
+    if not read.is_receipt or not read.items or len(read.items) >= MAX_ITEMS:      # 剛好 60 列：後面可能被截掉
+        return None
+    if any((m := _minor(a)) is None or m <= 0 for _, a in read.items):
+        return None
+    # 折扣、服務費、稅照 prompt 都是正數；讀成負的不知道該加該扣
+    if any(_dec(v) < 0 for v in (read.discount, read.service_charge, read.tax)):
+        return None
+    if _dec(read.tax) and read.tax_included is None:         # 印了稅，看不出品項含不含
+        return None
+    tolerance = _tolerance(currency)
+    if read.subtotal is not None and abs(sum(Decimal(a) for _, a in read.items) - Decimal(read.subtotal)) > tolerance:
+        return None
+    total = _core(read) + (_dec(read.tax) if read.tax_included is False else 0)
+    if read.total is not None:
+        if abs(total - Decimal(read.total)) > tolerance:
+            return None
+        total = Decimal(read.total)
+    minor = _minor(str(total))
+    return f"{total:.2f}" if minor is not None and minor > 0 else None
+
+
 def verify_items(read: ItemsReceipt, first_total: str | None, expense_amount: int | None, currency: str | None) -> bool:
     """品項能不能拿來分帳：品項加總＋服務費＋尾數調整−折扣（＋稅，內含就不加）要接到收據總額，而且總額要等於
     第一次讀圖的總額（first_total）或這筆帳現在的總額（expense_amount，×100 的整數）。
-    只對得上小計不算：小計可能是模型自己加的，漏一列也會對。"""
-    if not read.is_receipt or read.total is None or len(read.items) < 2:
+    只對得上小計不算：小計可能是模型自己加的，漏一列也會對。
+    這次沒讀到總額（圖上沒印）→ 加總直接跟那兩個總額比，容許差一樣；兩個都沒有或對不上 → 不行。"""
+    if not read.is_receipt or len(read.items) < 2:
         return False
-    if any(not (m := _minor(a)) or m < 0 for _, a in read.items) or _minor(read.total) is None:
+    if any(not (m := _minor(a)) or m < 0 for _, a in read.items):
         return False
-
-    def dec(v: str | None) -> Decimal:
-        return Decimal(v) if v is not None else Decimal(0)
-
+    core, tolerance = _core(read), _tolerance(currency)
+    sums = {True: [core], False: [core + _dec(read.tax)], None: [core, core + _dec(read.tax)]}[read.tax_included]
+    if read.total is None:
+        known = [Decimal(first_total)] if first_total is not None else []
+        if expense_amount is not None:
+            known.append(Decimal(expense_amount) / 100)
+        return any(abs(s - k) <= tolerance for s in sums for k in known)
+    if _minor(read.total) is None:
+        return False
     total = Decimal(read.total)
-    core = sum(Decimal(a) for _, a in read.items) + dec(read.service_charge) + dec(read.rounding) - dec(read.discount)
-    sums = {True: [core], False: [core + dec(read.tax)], None: [core, core + dec(read.tax)]}[read.tax_included]
-    tolerance = Decimal(0) if cur.unit(currency) == 100 else TOLERANCE
     if not any(abs(s - total) <= tolerance for s in sums):
         return False
     return ((first_total is not None and Decimal(first_total) == total)
