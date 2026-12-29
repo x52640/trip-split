@@ -16,7 +16,7 @@ from .. import group_conf, hosts, system_status, usage
 from ..config import Settings
 from ..context import Ctx, JobClosed, Reply
 from ..db import Database, finish_job, parse_iso, utc_iso
-from ..extractor import Extractor
+from ..extractor import Extractor, prefer
 from ..fx_rates import FxClient
 from ..line_client import LineClient
 from ..notify import Notifier
@@ -45,6 +45,7 @@ class CoreMixin:
         self.line = line
         self.extractor = extractor
         self.fx = fx
+        self.prefer_file: Path | None = None        # 先用哪個 AI 的開關檔；main.create_app 掛上，None＝不讀（只用 Claude）
         self._wake = asyncio.Event()
         self._download_slots = asyncio.Semaphore(settings.image_download_concurrency)
         self._image_tasks: set[asyncio.Task] = set()
@@ -188,7 +189,7 @@ class CoreMixin:
                 await self._run_job(job, payload, self._handle_non_image)
 
     async def _run_job(self, job, payload, handler) -> None:
-        token = group_token = None
+        token = group_token = prefer_token = None
         self._kick_bot_name()
         try:
             self._kick_group_name(job["group_id"])
@@ -198,15 +199,23 @@ class CoreMixin:
             gs = await asyncio.to_thread(group_conf.for_group, self.db, self._settings, job["group_id"])
             token = _GROUP_SETTINGS.set(gs)
             group_token = usage.CURRENT_GROUP.set(job["group_id"])   # 模型用量記在這個群組
+            prefer_token = prefer.CURRENT.set(await self._read_prefer())   # 先用哪個 AI：這一則從頭到尾用同一個
             await handler(job, payload)
         except Exception:
             log.exception("事件處理失敗 event=%s", job["webhook_event_id"])
             await self._fail_open(job, payload, "internal_error", "處理失敗，請稍後再試")
         finally:
+            if prefer_token is not None:
+                prefer.CURRENT.reset(prefer_token)
             if group_token is not None:
                 usage.CURRENT_GROUP.reset(group_token)
             if token is not None:
                 _GROUP_SETTINGS.reset(token)
+
+    async def _read_prefer(self) -> str:
+        if self.prefer_file is None:
+            return prefer.UNSET
+        return await asyncio.to_thread(prefer.read, self.prefer_file)
 
     async def _fail_open(self, job, payload, code: str, text: str | None) -> None:
         """事件仍在 processing 才標 failed（不覆蓋已提交的結果），盡力回覆。"""

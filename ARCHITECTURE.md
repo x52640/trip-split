@@ -221,11 +221,22 @@ LIFF 是在 LINE 裡開啟的網頁，可以用 LINE 身分登入。本專案的
 
 > ⚠️ 訂閱權杖（CLAUDE_CODE_OAUTH_TOKEN）只適合個人、小範圍自用測試；使用前請自行確認 Anthropic 的使用條款是否允許。多人、公開或商業營運務必改用 Anthropic API 金鑰，否則可能違反使用條款並有法律風險。
 
+### ChatGPT 備援（選配）
+
+訂閱和 API 金鑰都連到 Anthropic，它自己當機時兩條會一起斷，所以可以再接一家。設了 `OPENAI_CREDENTIALS_FILE` 才會啟用：
+
+- **什麼時候改問**：先問的那家報錯就馬上問另一家；用掉一半時間還沒回，就兩家同時問（`app/extractor/race.py`）。輸出通過解析才算答完，先答完的算數、另一個停掉。記帳在這之後才發生，所以只會記一次；驗算與護欄兩家共用。
+- **先用哪一家**：擁有者在後台切換，存在 `DATA_DIR/llm-prefer.json`（`app/extractor/prefer.py`）。每則訊息開始時讀一次、整則用同一個選擇。選「先用 ChatGPT」時，備援是 Anthropic API，不用 Claude 訂閱。
+- **沒有涵蓋的**：換匯收據沒有 ChatGPT 備援；選「先用 ChatGPT」時，讀收據品項和換匯收據一律走 Anthropic API。
+- **登入檔**（`app/extractor/openai_auth.py`）：更新用的權杖只能用一次，所以更新時用檔案鎖排隊，新權杖存好才算完成，關機也會等它。這份檔只能放在一台機器上。
+
+> ⚠️ 用 ChatGPT 方案登入也一樣：只適合個人、小範圍自用，使用前請自行確認 OpenAI 的使用條款是否允許。
+
 ## 9. 測試策略
 
 | 層次 | 內容 |
 |---|---|
-| 單元與整合測試 | pytest 約 6,300 個案例（`tests/`；GitHub Actions 每次推送自動跑）：分攤零頭、結算淨額為零、匯率換算、收據驗算、事件重送與重啟恢復、權限、網頁帳本不外洩欄位等。全部用假的 LINE 與假的 `claude` 腳本，不連網、不花模型費用 |
+| 單元與整合測試 | pytest 約 6,800 個案例（`tests/`；GitHub Actions 每次推送自動跑）：分攤零頭、結算淨額為零、匯率換算、收據驗算、事件重送與重啟恢復、權限、網頁帳本不外洩欄位等。全部用假的 LINE 與假的 `claude` 腳本，不連網、不花模型費用 |
 | 真模型回歸 | `scripts/regress_real.py` 用真模型跑完整文字流程（從 webhook 事件到寫帳），比對預期結果；題庫在 `tests/fixtures/`：真實群組句子，以及 8 人、12 人的壓力題庫（複雜分法、中文數字、一句多筆）。任何一句失敗就不部署 |
 | 讀圖 benchmark | `scripts/bench_extract.py` 走跟機器人相同的讀圖程式（同一份提示詞、schema、驗算），對收據圖片逐張比對總額與幣別、量耗時；需專案 venv，訂閱權杖或只用 API 金鑰皆可（測試圖片需自備） |
 | Flex 卡片 | `scripts/flex_preview.py --stress` 產生每種卡片的極端版本（長名字、6 位數金額、12 人）；測試檢查每張卡不超過 LINE 的大小限制，超過時自動退回純文字或精簡卡 |

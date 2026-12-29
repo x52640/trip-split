@@ -19,9 +19,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
-import hmac
 import json
 import logging
 import re
@@ -34,26 +31,23 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import admin_usage, group_conf, hosts, item_drafts, ledger, ledger_web, liff, report, system_status
+from . import admin_ai, admin_usage, group_conf, hosts, item_drafts, ledger, ledger_web, liff, report, system_status
 from .config import Settings
 from .db import Database, finish_job, migrate, utc_iso
 from .extractor import Extractor
-from .extractor.claude_cli import ClaudeCliExtractor
+from .extractor.claude_cli import BACKUP_MODELS, PRIMARY_MODELS, Backup, ClaudeCliExtractor
+from .extractor.openai_auth import ChatGPTLogin
+from .extractor.openai_client import ChatGPTClient
 from .line_client import LineClient
 from .notify import Notifier
 from .usage import AlertConfig, UsageRecorder
+from .webhook_http import WEBHOOK_MAX_BODY, verify_signature  # noqa: F401 — 轉出，舊的 import 照用
+from .webhook_http import webhook_body as _webhook_body
 from .fx_rates import FxClient
 from .worker import Worker, deadline_for, event_type_of
 
 log = logging.getLogger(__name__)
 NOTIFY_WAIT_SEC = 3          # 關機時等 Telegram 通知最多幾秒
-
-
-def verify_signature(secret: str, body: bytes, signature: str | None) -> bool:
-    if not signature:
-        return False
-    digest = hmac.new(secret.encode(), body, hashlib.sha256).digest()
-    return hmac.compare_digest(base64.b64encode(digest).decode(), signature)
 
 
 def setup_event(settings: Settings, ev: dict) -> bool:
@@ -241,6 +235,17 @@ def build_extractor(settings: Settings, db: Database | None = None) -> Extractor
                               notifier=notifier, usage=recorder, **fallback)
 
 
+def build_openai(settings: Settings, db: Database, extractor: Extractor | None) -> ChatGPTClient | None:
+    """有設 OPENAI_CREDENTIALS_FILE 才有；用量與通知跟 extractor 用同一組（它沒有就自己建）。"""
+    if not settings.openai_credentials_file:
+        return None
+    recorder = getattr(extractor, "usage", None)
+    if not isinstance(recorder, UsageRecorder):
+        recorder = UsageRecorder(db, AlertConfig.from_settings(settings), Notifier(
+            settings.telegram_bot_token_file, settings.telegram_chat_id, settings.tz_display))
+    return ChatGPTClient(ChatGPTLogin(settings.openai_credentials_file, recorder.notifier), recorder)
+
+
 _TOKEN_PATH = re.compile(r"(/liff/(?:report|receipt)/)[^/?#\s\"]+")
 
 
@@ -285,24 +290,42 @@ def create_app(
     fx = fx or FxClient()
     worker = Worker(settings, db, line, extractor if extractor is not None else build_extractor(settings, db),
                     fx)
+    openai = build_openai(settings, db, worker.extractor)
+    if openai is not None and isinstance(worker.extractor, ClaudeCliExtractor):
+        worker.extractor.backup = Backup(openai, settings.openai_model, BACKUP_MODELS, PRIMARY_MODELS)
+        worker.prefer_file = settings.llm_prefer_file
     if liff_verifier is None and (settings.liff_enabled or settings.ledger_enabled):
         liff_verifier = liff.LineIdTokenVerifier(settings.line_login_channel_id)
+
+    async def stop_models() -> None:
+        try:
+            await worker.shutdown()
+        finally:
+            if hasattr(worker.extractor, "settle"):
+                await worker.extractor.settle()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         system_status.record_start(db, settings)     # 啟動時間、版本；清掉上一個程序的 worker 心跳
         worker.recover()
         task = asyncio.create_task(worker.run_forever()) if start_worker else None
+        if openai is not None:
+            openai.start()
         try:
             yield
         finally:
             # 關機順序（擁有者後台規格 §5.1）：取消主迴圈 → 取消並等進行中的背景工作（被取消的模型呼叫
-            # 這時送出 cancelled 用量）→ 等用量寫入最多 3 秒
+            # 這時送出 cancelled 用量），再等被搶先的模型呼叫收尾；同時等 ChatGPT 的新權杖存好檔 → 等用量寫入最多 3 秒
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-            await worker.shutdown()
+            closing = [stop_models(), *([openai.aclose()] if openai is not None else [])]
+            for exc in await asyncio.gather(*closing, return_exceptions=True):      # 一個出錯也要等另一個做完
+                if isinstance(exc, BaseException):
+                    log.error("關機：收尾出錯", exc_info=exc)
             recorder = getattr(worker.extractor, "usage", None)
+            if not isinstance(recorder, UsageRecorder) and openai is not None:
+                recorder = openai.usage
             if isinstance(recorder, UsageRecorder):
                 await recorder.drain()
                 # 用量偏高通知已記成「發過」（usage_alerts），關機前給它送出的時間，否則當天就不會再通知
@@ -316,6 +339,7 @@ def create_app(
     app.state.settings = settings
     app.state.db = db
     app.state.worker = worker
+    app.state.openai = openai
 
     @app.exception_handler(StarletteHTTPException)
     async def not_found(request: Request, exc: StarletteHTTPException):
@@ -352,7 +376,7 @@ def create_app(
 
     _liff_routes(app, settings, db, liff_verifier, line, worker)
     _ledger_routes(app, settings, db, liff_verifier, ledger_dev)
-    _host_routes(app, settings, db, liff_verifier, ledger_dev, line)
+    _host_routes(app, settings, db, liff_verifier, ledger_dev, line, worker.extractor)
     _help_routes(app, settings)
     return app
 
@@ -378,26 +402,6 @@ REMIT_EXPIRED = "連結無效或已過期，請回群組 @我 收款帳號 重�
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
 RECEIPT_HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
                    "Referrer-Policy": "no-referrer"}
-
-
-WEBHOOK_MAX_BODY = 1_000_000     # LINE 的 webhook body 遠小於此（ISS-0013、WH-01）
-
-
-async def _webhook_body(request: Request) -> bytes | int:
-    """webhook 的 body；太大 → 413、content-length 不合法 → 400（都不讀完、不算 HMAC）。
-    邊讀邊數：沒帶或謊報 content-length 的分塊傳送也在超過上限時停下。"""
-    try:
-        if int(request.headers.get("content-length") or 0) > WEBHOOK_MAX_BODY:
-            return 413
-    except ValueError:
-        return 400
-    chunks, size = [], 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > WEBHOOK_MAX_BODY:
-            return 413
-        chunks.append(chunk)
-    return b"".join(chunks)
 
 
 async def _token_body(request: Request, limit: int = LIFF_MAX_BODY) -> tuple[str, str] | tuple[int, str]:
@@ -947,7 +951,7 @@ def _ledger_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev
 
 
 ADMIN_ACTIONS = {"list", "approve", "reject", "revoke", "restore", "invite", "invite_cancel", "set_limit",
-                 "group_suspend", "group_resume"}
+                 "group_suspend", "group_resume", "prefer", "claude_status"}
 _REQ_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 
 
@@ -987,9 +991,12 @@ def _safe(what: str, fn):
         return None
 
 
-def _host_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev: bool, line) -> None:
+def _host_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev: bool, line,
+                 extractor: Extractor | None = None) -> None:
     """擁有者後台（/liff/ledger/admin）與群組管理者邀請頁（/liff/ledger/invite）：放在網頁帳本 LIFF app 的子路徑，
     不用另建 LIFF app。沒設定 LIFF_LEDGER_ID → 一律 404。API 都驗 LIFF ID token；後台另外要是 ADMIN_USER_IDS。"""
+
+    claude_status = app.state.claude_status = admin_ai.ClaudeStatus()
 
     def enabled() -> None:
         if not settings.ledger_enabled:
@@ -1030,9 +1037,14 @@ def _host_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev: 
         return script("invite.js")
 
     def run_admin(action: str, data: dict, uid: str) -> dict:
-        """變更在 db.write()（list 不開寫入交易）；提交後用唯讀 snapshot 讀整份資料（擁有者後台規格 §5.5）。"""
+        """變更在 db.write()（list、prefer 不開寫入交易）；提交後用唯讀 snapshot 讀整份資料（擁有者後台規格 §5.5）。"""
         msg, ok, invite = None, True, None
-        if action != "list":
+        if action == "prefer":                     # 只寫開關檔，不碰資料庫
+            out = admin_ai.choose(extractor, settings.llm_prefer_file, data.get("value"))
+            if "_status" in out:
+                return out
+            msg, ok = out["message"], out["ok"]
+        elif action != "list":
             with db.write() as conn:
                 out = _admin_change(conn, action, data, uid)
             if "_status" in out:
@@ -1080,7 +1092,10 @@ def _host_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev: 
             out = hosts.admin_data(conn, settings)
             out["usage"] = _safe("用量", lambda: admin_usage.build(conn, settings, now))
             system = _safe("系統狀態", lambda: system_status.db_part(conn, settings, now))
+            used = _safe("AI 次數", lambda: admin_ai.db_part(conn, settings.tz_display, now)) \
+                if admin_ai.enabled(extractor) else None
         out["system"] = _safe("系統狀態", lambda: system_status.finish(system, settings, now)) if system else None
+        out["ai"] = _safe("AI 卡", lambda: admin_ai.build(extractor, settings.llm_prefer_file, used, now))
         return out
 
     @app.post("/liff/api/admin")
@@ -1100,6 +1115,9 @@ def _host_routes(app: FastAPI, settings: Settings, db: Database, verifier, dev: 
         if not settings.is_global_owner(uid):
             log.warning("非擁有者嘗試開後台")
             return err(403, hosts.OWNER_ONLY)
+        if action == "claude_status":              # 網頁畫完才另外來問，不拖慢 list
+            text = await claude_status.text() if admin_ai.enabled(extractor) else ""
+            return JSONResponse({"text": text}, headers=NO_STORE)
         out = await asyncio.to_thread(run_admin, action, data, uid)
         if "_status" in out:
             return err(out["_status"], out["error"])

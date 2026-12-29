@@ -6,14 +6,18 @@
 
 設定：跟 scripts/backup.py 同一個讀法（ENV_FILE 或 <專案>/.env；環境變數只要存在、即使是空字串也蓋掉 .env，
 同 app/config.py 的 Settings.load）。DATA_DIR 相對路徑以專案根目錄為準。
+同一台機器跑好幾份服務時，每份各自的 .env 可以改這三個（沒設或值不合法＝用預設；不合法另寫一行 stderr）：
+  HEALTHCHECK_APP_PORT  查本機哪個 port（預設 8790）
+  HEALTHCHECK_DB_NAME   <DATA_DIR> 底下的資料庫檔名，不能帶路徑（預設 ledger.db）
+  HEALTHCHECK_PREFIX    通知的開頭，一行、最多 40 字（預設「🧾 記帳機器人｜」）
 
 檢查項（每項：ok 正常／bad 異常／unknown 未知／skip 略過）：
-  app     GET http://127.0.0.1:8790/healthz → 200 且 JSON 是 {"ok": true}
+  app     GET http://127.0.0.1:<HEALTHCHECK_APP_PORT>/healthz → 200 且 JSON 是 {"ok": true}
   public  GET <PUBLIC_BASE_URL>/healthz → 同上；沒設 PUBLIC_BASE_URL 就略過
   worker  app_heartbeat.worker_at 在 2 分鐘內（started_at 不到 2 分鐘的不算）
   stuck   event_jobs 沒有 queued／processing 超過 10 分鐘的事件
   backup  <DATA_DIR>/backup-status.json 讀得到、最後一次本機成功在 26 小時內、最後一次不是本機失敗，
-          而且備份的 DB（LEDGER_DB）就是 bot 用的 DB（<DATA_DIR>/ledger.db）
+          而且備份的 DB（LEDGER_DB）就是 bot 用的 DB（<DATA_DIR>/<HEALTHCHECK_DB_NAME>）
   disk    DATA_DIR 所在磁碟剩餘 ≥ 2 GB
 DB 用唯讀連線（mode=ro＋query_only）開，查完立刻關，之後才做網路動作；DB 鎖住或打不開 → worker、stuck 算未知。
 
@@ -61,11 +65,13 @@ except Exception as _exc:   # noqa: BLE001 — 統計模組壞掉，其他檢查
     print(f"[healthcheck] 載入 app.usage_stats 失敗：{type(_exc).__name__}", file=sys.stderr)
     usage_stats = None
 
-LOCAL_HEALTHZ = "http://127.0.0.1:8790/healthz"
+DEFAULT_APP_PORT = 8790
+DEFAULT_DB_NAME = "ledger.db"
 TELEGRAM_API = "https://api.telegram.org"
 HTTP_TIMEOUT_SEC = 5
 DB_TIMEOUT_SEC = 5
-PREFIX = "🧾 記帳機器人｜"
+DEFAULT_PREFIX = "🧾 記帳機器人｜"
+MAX_PREFIX = 40
 DEFAULT_TZ = "Asia/Kuala_Lumpur"
 STATE_FILE = "healthcheck.json"
 # <DATA_DIR> 建不起來或寫不進去時的備援位置（不然計數每輪歸零，永遠到不了「連續 2 次」）
@@ -110,10 +116,17 @@ class Config:
     claude_bin: str = ""
     claude_token_file: str = ""
     api_key_file: str = ""
+    app_port: int = DEFAULT_APP_PORT
+    db_name: str = DEFAULT_DB_NAME
+    prefix: str = DEFAULT_PREFIX
 
     @property
     def app_db(self) -> Path:
-        return self.data_dir / "ledger.db"
+        return self.data_dir / self.db_name
+
+    @property
+    def local_healthz(self) -> str:
+        return f"http://127.0.0.1:{self.app_port}/healthz"
 
 
 def _data_dir(value: str) -> Path:
@@ -138,6 +151,33 @@ def _usd_twd(value: str) -> float:
     return v if 0 < v < float("inf") else 32.0
 
 
+def _app_port(value: str) -> int:
+    if not value:
+        return DEFAULT_APP_PORT
+    if value.isascii() and value.isdigit() and len(value) <= 5 and 1 <= int(value) <= 65535:
+        return int(value)
+    print(f"[healthcheck] HEALTHCHECK_APP_PORT 不是 1～65535 的整數，改用 {DEFAULT_APP_PORT}", file=sys.stderr)
+    return DEFAULT_APP_PORT
+
+
+def _db_name(value: str) -> str:
+    if not value:
+        return DEFAULT_DB_NAME
+    if value.isprintable() and value not in (".", "..") and Path(value).name == value:
+        return value
+    print(f"[healthcheck] HEALTHCHECK_DB_NAME 只能是檔名（不含路徑），改用 {DEFAULT_DB_NAME}", file=sys.stderr)
+    return DEFAULT_DB_NAME
+
+
+def _prefix(value: str) -> str:
+    if not value:
+        return DEFAULT_PREFIX
+    if value.isprintable() and len(value) <= MAX_PREFIX:
+        return value
+    print(f"[healthcheck] HEALTHCHECK_PREFIX 要是一行、最多 {MAX_PREFIX} 字，改用預設", file=sys.stderr)
+    return DEFAULT_PREFIX
+
+
 def load_config() -> Config:
     s = backup.setting
     return Config(
@@ -153,6 +193,9 @@ def load_config() -> Config:
         claude_bin=s("CLAUDE_BIN"),
         claude_token_file=s("CLAUDE_CODE_OAUTH_TOKEN_FILE"),
         api_key_file=s("ANTHROPIC_API_KEY_FILE"),
+        app_port=_app_port(s("HEALTHCHECK_APP_PORT")),
+        db_name=_db_name(s("HEALTHCHECK_DB_NAME")),
+        prefix=_prefix(s("HEALTHCHECK_PREFIX")),
     )
 
 
@@ -343,7 +386,7 @@ def read_backup_status(cfg: Config) -> dict | None:
 
 
 def same_db(cfg: Config) -> bool:
-    """備份的 DB（LEDGER_DB，預設 <專案>/data/ledger.db）跟 bot 用的（<DATA_DIR>/ledger.db）是不是同一個檔。"""
+    """備份的 DB（LEDGER_DB，預設 <專案>/data/ledger.db）跟 bot 用的（cfg.app_db）是不是同一個檔。"""
     try:
         return cfg.backup_db.resolve() == cfg.app_db.resolve()
     except OSError:
@@ -378,7 +421,7 @@ def run_checks(cfg: Config, facts: DbFacts | None, backup_status: dict | None, c
                now: datetime) -> dict[str, tuple[str, str]]:
     public = (check_http(client, f"{cfg.public_base_url}/healthz") if cfg.public_base_url
               else (SKIP, "沒設 PUBLIC_BASE_URL"))
-    return {"app": check_http(client, LOCAL_HEALTHZ), "public": public,
+    return {"app": check_http(client, cfg.local_healthz), "public": public,
             "worker": check_worker(facts, now), "stuck": check_stuck(facts),
             "backup": check_backup(cfg, backup_status, now), "disk": check_disk(cfg)}
 
@@ -454,7 +497,7 @@ def mark_sent(item: dict, kind: str, now: datetime) -> None:
 
 def alert_text(state: dict, todo: dict[str, str], cfg: Config, now: datetime) -> str:
     heads = {"alert": "⚠️ 異常", "remind": "⏰ 仍然異常", "recover": "✅ 已恢復"}
-    lines = [f"{PREFIX}健康檢查"]
+    lines = [f"{cfg.prefix}健康檢查"]
     for kind in ("alert", "remind", "recover"):
         names = [n for n in ITEMS if todo.get(n) == kind]
         if not names:
@@ -526,7 +569,7 @@ def _money(usd: float, cfg: Config) -> str:
 def summary_text(cfg: Config, facts: DbFacts | None, results: dict, backup_status: dict | None,
                  now: datetime) -> str:
     yesterday = now.astimezone(ZoneInfo(cfg.tz)).date() - timedelta(days=1)
-    lines = [f"{PREFIX}昨日彙總（{yesterday.month}/{yesterday.day}）"]
+    lines = [f"{cfg.prefix}昨日彙總（{yesterday.month}/{yesterday.day}）"]
     lines += _usage_lines(facts, cfg)
     lines.append("系統：")
     if results["app"][0] != OK:

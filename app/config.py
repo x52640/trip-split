@@ -181,6 +181,9 @@ class Settings:
     quota_switch_seven_day: float = 0.95
     telegram_bot_token_file: str = ""    # 兩個都設才發 Telegram 通知；沒設只寫 log
     telegram_chat_id: str = ""
+    # ChatGPT（openai-fallback 規格 §5.9）：空白＝關閉
+    openai_credentials_file: str = ""    # 只存路徑；憑證每次用時才讀
+    openai_model: str = "gpt-6.2-sol"
     # 模型用量（擁有者後台規格 §5.2、§5.3）：暴增通知只看呼叫次數；金額估算的台幣匯率
     usage_alert_group_daily_calls: int = 100     # 單一群組一天（TZ_DISPLAY）的模型呼叫次數門檻
     usage_alert_total_daily_calls: int = 300     # 全部群組一天的門檻
@@ -242,6 +245,11 @@ class Settings:
         return self.data_dir / "ledger.db"
 
     @property
+    def llm_prefer_file(self) -> Path:
+        """擁有者選「先用哪個 AI」的開關檔（app/extractor/prefer.py）；有設 openai_credentials_file 才會讀。"""
+        return self.data_dir / "llm-prefer.json"
+
+    @property
     def learning_log(self) -> Path:
         """語義不明／學到的說法審查紀錄（不含 userId）。"""
         return self.data_dir.parent / "logs" / "learning.jsonl"
@@ -294,6 +302,8 @@ class Settings:
             quota_switch_seven_day=_fraction(env.get("QUOTA_SWITCH_SEVEN_DAY", ""), "QUOTA_SWITCH_SEVEN_DAY", 0.95),
             telegram_bot_token_file=_path_or_empty(env, "TELEGRAM_BOT_TOKEN_FILE"),
             telegram_chat_id=(env.get("TELEGRAM_CHAT_ID") or "").strip(),
+            openai_credentials_file=_path_or_empty(env, "OPENAI_CREDENTIALS_FILE"),
+            openai_model=(env.get("OPENAI_MODEL") or "").strip() or "gpt-6.2-sol",
             usage_alert_group_daily_calls=_positive_int(env.get("USAGE_ALERT_GROUP_DAILY_CALLS", ""),
                                                         "USAGE_ALERT_GROUP_DAILY_CALLS", 100),
             usage_alert_total_daily_calls=_positive_int(env.get("USAGE_ALERT_TOTAL_DAILY_CALLS", ""),

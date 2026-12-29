@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import contextvars
 import json
 import logging
@@ -17,6 +18,9 @@ import shutil
 import signal
 import tempfile
 import time
+from collections.abc import Callable, Coroutine
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from .. import notify, usage
@@ -31,9 +35,11 @@ from .base import (
     TextIntent, drop_internal, parse_result, parse_text_intent,
 )
 from .items import ITEMS_SCHEMA, ItemsReceipt, parse_items_result
+from .openai_client import ChatGPTClient, NotSent
 from .parse import parse_receipt_followup
 from .schemas import RECEIPT_FOLLOWUP_SCHEMA
-from . import quota
+from . import prefer, quota
+from .race import Outcome, Side, race, track
 from .route import Applied, Choice, Observation, RouteStore, now_utc
 
 log = logging.getLogger(__name__)
@@ -66,6 +72,14 @@ MIN_START_SEC = 1           # 起任何 claude -p 子程序前，剩餘不到這
 REDO_MIN_SEC = 10           # 訂閱被拒／權杖失效後，剩餘 ≥ 這個秒數才用 API 重做（D11，所有功能統一）
 API_FAIL_NOTICE_SEC = 3600  # 「API 呼叫失敗」通知最多每小時一次
 MODEL_FAIL_NOTICE_SEC = 3600  # 「模型逾時或出錯」通知最多每小時一次（RD-09）
+# 備援 ChatGPT（openai-fallback 規格）
+CLAUDE, CHATGPT = "Claude", "ChatGPT"
+BACKUP_NOTICE_SEC = 3600    # 「用了備援」「備援失敗」「改走付費 API」「讀不到選擇」通知各自最多每小時一次
+SETTLE_SEC = 5              # 關機時等被搶先的那邊收尾（kill_tree 最多約 4 秒）
+# 哪個入口用哪個 OpenAI 模型當備援：題庫測過才放進來（規格 §5.18）；換匯沒有題庫，不開
+BACKUP_MODELS = dict.fromkeys(("text", "image", "followup", "items"), "gpt-6.2-sol")
+# 選「先用 ChatGPT」時哪些入口先問它；沒在這裡的（讀品項、換匯）直接走 Anthropic API
+PRIMARY_MODELS = dict.fromkeys(("text", "image", "followup"), "gpt-6.2-sol")
 # 這一次 _call 的失敗已經由別的通知負責（額度切換、權杖失效、API 失敗）→ 不再發「模型逾時或出錯」
 _NOTICED: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("model_failure_noticed", default=None)
 _BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{200,}={0,2}")
@@ -218,6 +232,10 @@ async def kill_tree(proc: asyncio.subprocess.Process) -> None:
             return
         except TimeoutError:
             continue
+        except asyncio.CancelledError:         # 等的時候又被取消：不等了，但不能留它在背景跑
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
 
 
 def structured_output(stdout: bytes, returncode: int | None, token: str) -> dict:
@@ -269,6 +287,68 @@ class _NotStarted(ExtractorError):
 
 class _NoResult(ExtractorError):
     """子程序結束了卻沒有回任何結果（code=schema，worker 照舊會重試）：算模型出錯。"""
+
+
+def _answer(out: bytes, err: bytes, code: int | None, cred: str) -> dict:
+    """structured_output；失敗時在錯誤上標 down：claude 自己沒跑成（例：error_during_execution，is_error 卻是 false）
+    也會變成 schema，跟「有回、只是不合格式」分不出來。code 不改，worker 照舊會重試。"""
+    try:
+        return structured_output(out, code, cred)
+    except ExtractorError as exc:
+        exc.down = quota.outcome(code, out, err).cli_failed
+        raise
+
+
+def _no_answer(exc: ExtractorError) -> bool:
+    """真的叫了模型卻沒得到結果（RD-09 的通知條件）：沒啟動、有回但內容不合格式都不算。"""
+    return not isinstance(exc, _NotStarted) and (exc.code != "schema" or isinstance(exc, _NoResult))
+
+
+def _why(exc: Exception | None) -> str:
+    """ChatGPT 為什麼不行（放進通知）。只有 code＝cli 的說明是我們自己寫的字，其他可能有模型的輸出，不放。"""
+    if exc is None:
+        return "太慢"
+    return {"timeout": "逾時沒回應", "schema": "回的內容不能用", "cli": getattr(exc, "detail", "")}.get(
+        getattr(exc, "code", "")) or "出錯了"
+
+
+def _ask_backup(exc: Exception) -> bool:
+    """Claude 先失敗了，要不要馬上問備援（規格 §5.1）：沒啟動、有回只是不合格式不問，其他都問。"""
+    return not isinstance(exc, ExtractorError) or _no_answer(exc) or getattr(exc, "down", False)
+
+
+OK, SLOW, DOWN = "ok", "slow", "down"
+
+
+@dataclass(frozen=True)
+class Seen:
+    """某一家最近一次實際使用的結果（後台燈號）。state：OK 有回／SLOW 沒回應／DOWN 連不上。"""
+    state: str
+    at: datetime
+
+
+def _state(exc: Exception) -> str | None:
+    """一次失敗 → 燈號；None＝沒真的問到，不記。有回只是不合格式算有回：連得上。"""
+    if isinstance(exc, (NotSent, _NotStarted)):
+        return None
+    if not _ask_backup(exc):
+        return OK
+    return SLOW if getattr(exc, "code", None) == "timeout" else DOWN
+
+
+@dataclass(frozen=True)
+class Backup:
+    """跟 Claude 互相備援的 ChatGPT。model＝設定的模型；測過的 {入口: 模型}：models＝當備援、primary＝先問它。"""
+    client: ChatGPTClient
+    model: str
+    models: dict[str, str]
+    primary: dict[str, str]
+
+    def covers(self, use: str) -> bool:
+        return self.models.get(use) == self.model
+
+    def leads(self, use: str) -> bool:
+        return self.primary.get(use) == self.model
 
 
 def _check_tools(out: bytes) -> None:
@@ -323,7 +403,7 @@ def build_text_message(user_text: str, members: list[MemberRef], sender_key: str
 
 
 class ClaudeCliExtractor:
-    """所有模型功能都經過 _call。
+    """所有模型功能都經過 _call；掛了 backup 就照擁有者選的（prefer.CURRENT）跟 ChatGPT 搶先（_ask）。
 
     建構時給 api_key_file＋db ⇒ 啟用「額度快用完改用 API」（選路、用量判斷、狀態表 llm_route、通知；
     spec quota-api-fallback §5.3）；沒給 ⇒ 與原本完全相同（只用訂閱、不解析用量、不碰狀態表；
@@ -356,6 +436,12 @@ class ClaudeCliExtractor:
         self._model_fail_noticed: float | None = None  # 上次發「模型逾時或出錯」通知（同上）
         self._model_fails = 0                          # 上一則之後又失敗幾次
         self.usage = usage
+        self.backup: Backup | None = None              # main.create_app 掛上；None＝只用 Claude
+        self.tasks: set[asyncio.Task] = set()          # 搶先的兩邊、寫額度狀態：關機要等它們（settle）
+        self._backup_noticed: dict[str, float] = {}    # 備援的幾種通知上次發的時間（monotonic）
+        self._backup_uses = 0                          # 上一則「用了備援」之後又用了幾次
+        self._paid_uses = 0                            # 上一則「改走付費 API」之後又走了幾次
+        self.seen: dict[str, Seen] = {}                # 每家最近一次（CLAUDE／CHATGPT）；只在記憶體，整個換掉不就地改（後台在別的執行緒讀）
 
     @classmethod
     def api_only(cls, claude_bin: str, api_key_file: str, model: str, sandbox_root: Path,
@@ -449,30 +535,154 @@ class ClaudeCliExtractor:
             self._optional = optional
         return self._optional
 
+    async def _flags_by(self, deadline: float, env: dict, cwd: Path, cred: str) -> list[str]:
+        """--help 最多等 20 秒，而且不能超過這次呼叫的時限（規格 §5.3）。"""
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await self._flags(env, cwd, cred)
+        except TimeoutError:
+            raise ExtractorError("timeout", "claude --help 用完了這次的時間") from None
+
     async def _call(self, model: str, system_prompt: str, schema: dict, make_stdin,
                     timeout: float, kind: str) -> dict:
         """kind：image／text／fx（用量記錄用，由三個入口傳）。逾時、出錯沒得到結果 → 通知擁有者（_model_failed）。
         取消（關機）是 CancelledError，不算；模型有回、只是內容不合格式（schema）也不算：不是連不上。"""
+        return await self._tell_failed(self._route_call(model, system_prompt, schema, make_stdin, timeout, kind))
+
+    async def _tell_failed(self, call: Coroutine) -> dict:
         noticed: list[bool] = []
         mark = _NOTICED.set(noticed)
         try:
-            return await self._route_call(model, system_prompt, schema, make_stdin, timeout, kind)
+            return await call
         except ExtractorError as exc:
-            if not noticed and not isinstance(exc, _NotStarted) \
-                    and (exc.code != "schema" or isinstance(exc, _NoResult)):
+            if not noticed and _no_answer(exc):
                 self._model_failed(exc.code)
             raise
         finally:
             _NOTICED.reset(mark)
 
+    async def _ask(self, use: str, model: str, system_prompt: str, schema: dict, make_stdin,
+                   parse: Callable[[dict], object], timeout: float, kind: str):
+        """問模型並解析。use：text／image／followup／items／fx（kind 分不出讀品項、收據接續）。
+        沒掛備援 ⇒ 只問 Claude，不看擁有者選哪個。掛了 ⇒ 照這則訊息開始時的選擇（規格 §5.14）：
+        - 先用 Claude：兩家搶先；這個入口沒開給 ChatGPT ⇒ 只問 Claude。
+        - 先用 ChatGPT：跟 Anthropic API 搶先；沒開 ⇒ 直接 API。
+        - 讀不到或漏設：直接 API，通知他重選。
+        後兩種絕不能走 _route_call：它會用訂閱權杖、動 llm_route。都失敗 ⇒ 丟 Claude（訂閱或 API）那邊的錯。"""
+        backup, first = self.backup, prefer.CURRENT.get()
+        if backup is None or (first == prefer.CLAUDE and not backup.covers(use)):
+            return await self._alone(self._call(model, system_prompt, schema, make_stdin, timeout, kind), parse)
+        if first not in (prefer.CLAUDE, prefer.CHATGPT):
+            self._prefer_unreadable(first)
+        if first != prefer.CLAUDE and not (first == prefer.CHATGPT and backup.leads(use)):
+            return await self._alone(self._tell_failed(
+                self._api_within(model, system_prompt, schema, make_stdin, timeout, kind)), parse)
+        chatgpt = Side(CHATGPT, lambda left: backup.client.ask(
+            backup.model, system_prompt, schema, make_stdin, left, kind))
+        noticed: list[bool] = []
+        mark = _NOTICED.set(noticed)             # 要在建 task 之前設，task 裡才看得到同一個 list
+        try:
+            if first == prefer.CHATGPT:
+                got = await race(
+                    chatgpt,
+                    Side(CLAUDE, lambda left: self._api_within(model, system_prompt, schema, make_stdin, left, kind)),
+                    parse, timeout, ask_now=lambda _: True, tasks=self.tasks)
+            else:
+                got = await race(
+                    Side(CLAUDE, lambda left: self._route_call(model, system_prompt, schema, make_stdin, left, kind)),
+                    chatgpt, parse, timeout, ask_now=_ask_backup, tasks=self.tasks)
+        finally:
+            _NOTICED.reset(mark)
+        self._saw_race(got, *((CHATGPT, CLAUDE) if first == prefer.CHATGPT else (CLAUDE, CHATGPT)))
+        if first == prefer.CHATGPT:
+            self._after_paid_race(use, got, bool(noticed))
+        else:
+            self._after_race(use, got, bool(noticed))
+        if got.winner is None:
+            raise got.backup_error if first == prefer.CHATGPT else got.first_error
+        return got.value
+
+    async def _alone(self, call: Coroutine, parse: Callable[[dict], object]):
+        """只問 Claude（訂閱或 API）的路：解析，順便記這次怎樣。"""
+        try:
+            value = parse(await call)
+        except Exception as exc:   # noqa: BLE001 — 只記錄，照樣往外丟；取消不在這裡，不記
+            self._saw({CLAUDE: _state(exc)})
+            raise
+        self._saw({CLAUDE: OK})
+        return value
+
+    def _saw(self, states: dict[str, str | None]) -> None:
+        now = now_utc()
+        self.seen = {**self.seen, **{name: Seen(state, now) for name, state in states.items() if state}}
+
+    def _saw_race(self, got: Outcome, first: str, backup: str) -> None:
+        """搶先之後兩家各自怎樣：先問的還沒失敗就被搶先＝沒回應；備援還沒回就輸了＝不記。"""
+        def state(name: str, error: Exception | None, unfinished: str | None) -> str | None:
+            return OK if got.winner == name else unfinished if error is None else _state(error)
+        self._saw({first: state(first, got.first_error, SLOW), backup: state(backup, got.backup_error, None)})
+
+    def _after_race(self, use: str, got: Outcome, noticed: bool) -> None:
+        """先用 Claude，搶先之後的 log 與通知（規格 §5.7）。noticed：Claude 的失敗已經有別的通知。"""
+        claude, chatgpt = got.first_error, got.backup_error
+        if got.winner == CHATGPT:
+            slow = claude is None or getattr(claude, "code", None) == "timeout"
+            log.info("用了備援 ChatGPT 入口=%s 原因=%s", use, "太慢" if slow else "出錯")
+            self._backup_used(slow)
+        elif got.winner is None and not noticed and isinstance(claude, ExtractorError) and _no_answer(claude):
+            self._model_failed(claude.code)
+        # 沒送出去的不算；401 由登入那邊通知（附重新登入的指令）
+        if chatgpt is not None and not isinstance(chatgpt, NotSent) \
+                and not getattr(chatgpt, "detail", "").startswith("HTTP 401"):
+            self._backup_failed(chatgpt)
+
+    def _after_paid_race(self, use: str, got: Outcome, noticed: bool) -> None:
+        """先用 ChatGPT，搶先之後的 log 與通知。API 有回就會收錢：用了它的答案、或答案不能用，都發「會花錢」；
+        ChatGPT 的失敗寫在那則的原因裡，不另外發。noticed：API 的失敗已經自己通知過。"""
+        chatgpt, api = got.first_error, got.backup_error
+        unusable = isinstance(api, ExtractorError) and not isinstance(api, _NotStarted) and not _ask_backup(api)
+        if got.winner == CLAUDE or unusable:
+            why = _why(chatgpt)
+            log.info("改走 Anthropic API 入口=%s 原因=%s", use, why)
+            self._paid_uses += 1
+            if self._backup_notice_due("paid"):
+                count, self._paid_uses = self._paid_uses, 0
+                self._notify(notify.msg_paid_api(why, count, self._admin_url))
+        elif got.winner is None:
+            log.warning("ChatGPT 失敗（%s），Anthropic API 也不行 入口=%s", _why(chatgpt), use)
+            if not noticed and isinstance(api, ExtractorError) and _no_answer(api):
+                self._model_failed(api.code)
+
+    async def settle(self, timeout: float = SETTLE_SEC) -> None:
+        """關機用：等被搶先的那邊收尾（子程序結束、暫存目錄清掉、用量送出）。只等、不取消。"""
+        if not self.tasks:
+            return
+        _, left = await asyncio.wait(set(self.tasks), timeout=timeout)
+        if left:
+            log.warning("關機：%d 個模型呼叫 %s 秒內沒收尾完", len(left), timeout)
+
+    async def call_json(self, model: str, system_prompt: str, schema: dict, make_stdin,
+                        timeout: float, kind: str, parse: Callable[[dict], object] | None = None):
+        """給別的機器人用的入口：自己的提示詞與格式。選哪家、備援、逾時、用量、通知跟這裡的讀圖讀字一樣（_ask，use＝kind）。
+        kind 只能是 image／text／fx（llm_usage.kind 的 CHECK）；make_stdin：每次真的要呼叫時才組輸入，換路重做會再叫一次。
+        parse：檢查並轉換模型填好的 JSON，回傳它的結果；沒給＝原樣回傳。它丟例外＝這份答案不能用，可能改問另一家；
+        「讀懂了但不能做」是答案，要用回傳的。"""
+        return await self._ask(kind, model, system_prompt, schema, make_stdin, parse or (lambda output: output),
+                               timeout, kind)
+
     async def _route_call(self, model: str, system_prompt: str, schema: dict, make_stdin,
                           timeout: float, kind: str) -> dict:
         if self._api_only:
-            deadline = asyncio.get_running_loop().time() + timeout
-            return await self._api_call(model, system_prompt, schema, make_stdin, deadline, kind=kind)
+            return await self._api_within(model, system_prompt, schema, make_stdin, timeout, kind)
         if self.route is None:
             return await self._subscription_only_call(model, system_prompt, schema, make_stdin, timeout, kind)
         return await self._routed_call(model, system_prompt, schema, make_stdin, timeout, kind)
+
+    async def _api_within(self, model: str, system_prompt: str, schema: dict, make_stdin,
+                          timeout: float, kind: str) -> dict:
+        """只走 Anthropic API：不讀訂閱權杖、不選路、不動 llm_route。沒設金鑰 ⇒ token 錯，會通知。"""
+        deadline = asyncio.get_running_loop().time() + timeout
+        return await self._api_call(model, system_prompt, schema, make_stdin, deadline, kind=kind)
 
     async def _subscription_only_call(self, model: str, system_prompt: str, schema: dict, make_stdin,
                                       timeout: float, kind: str) -> dict:
@@ -488,14 +698,14 @@ class ClaudeCliExtractor:
             for d in (home, cfg, cwd):
                 d.mkdir(mode=0o700)
             env = build_env(self.claude_bin, home, cfg, token)
-            optional = await self._flags(env, cwd, token)
+            optional = await self._flags_by(deadline, env, cwd, token)
             stdin = make_stdin()
             args = build_args(self.claude_bin, model, optional, system_prompt, schema)
-            code, out, _ = await self._run(args, env, cwd, stdin, deadline - loop.time(), token,
-                                           call=_usage_call(kind, "subscription", model))
+            code, out, err = await self._run(args, env, cwd, stdin, deadline - loop.time(), token,
+                                             call=_usage_call(kind, "subscription", model))
             del stdin
             _check_tools(out)
-            return structured_output(out, code, token)
+            return _answer(out, err, code, token)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
@@ -514,7 +724,7 @@ class ClaudeCliExtractor:
             for d in (home, cfg, cwd):
                 d.mkdir(mode=0o700)
             env = build_env(self.claude_bin, home, cfg, token, api_key=api_key)
-            optional = await self._flags(env, cwd, cred)
+            optional = await self._flags_by(deadline, env, cwd, cred)
             stdin = make_stdin()
             args = build_args(self.claude_bin, model, optional, system_prompt, schema)
             remaining = deadline - loop.time()
@@ -542,6 +752,38 @@ class ClaudeCliExtractor:
             return
         count, self._model_fails, self._model_fail_noticed = self._model_fails, 0, now
         self._notify(notify.msg_model_failed(code, count))
+
+    def _backup_notice_due(self, kind: str) -> bool:
+        now, last = time.monotonic(), self._backup_noticed.get(kind)
+        if last is not None and now - last < BACKUP_NOTICE_SEC:
+            return False
+        self._backup_noticed[kind] = now
+        return True
+
+    @property
+    def _admin_url(self) -> str | None:
+        return getattr(getattr(self.usage, "config", None), "admin_url", None)
+
+    def _prefer_unreadable(self, first: str) -> None:
+        """不知道他選哪個：每小時最多通知一次。"""
+        if first == prefer.UNSET:
+            log.error("這條路沒有設定先用哪個 AI（prefer.CURRENT），改走 Anthropic API")
+        if self._backup_notice_due("prefer"):
+            self._notify(notify.msg_prefer_unreadable(self._admin_url))
+
+    def _backup_used(self, slow: bool) -> None:
+        """用了備援的通知：每小時最多一則，寫從上一則之後共幾次（記在記憶體）。"""
+        self._backup_uses += 1
+        if self._backup_notice_due("used"):
+            count, self._backup_uses = self._backup_uses, 0
+            self._notify(notify.msg_backup_used(slow, count, self._admin_url))
+
+    def _backup_failed(self, exc: Exception) -> None:
+        """備援自己失敗的通知：每小時最多一則。"""
+        why = _why(exc)
+        log.warning("備援 ChatGPT 失敗（%s）", why)
+        if self._backup_notice_due("failed"):
+            self._notify(notify.msg_backup_failed(why))
 
     def _notify(self, text: str) -> None:
         self._covered()
@@ -573,14 +815,14 @@ class ClaudeCliExtractor:
             code, out, err = await self._attempt(model, system_prompt, schema, make_stdin, deadline,
                                                  kind=kind, api_key=key, min_start=min_start)
         except ExtractorError as exc:
-            if exc.code == "cli":
+            if exc.code == "cli" and not isinstance(exc, _NotStarted):      # 圖檔不支援：沒有叫 API
                 self._api_failed("other")
             raise
         o = quota.outcome(code, out, err)
         if o.cli_failed:
             self._api_failed(quota.api_failure_kind(o))
         _check_tools(out)
-        return structured_output(out, code, key)
+        return _answer(out, err, code, key)
 
     async def _choose(self) -> Choice:
         try:
@@ -595,6 +837,23 @@ class ClaudeCliExtractor:
         except Exception:   # noqa: BLE001 — 寫不進去只記 log，不讓這次呼叫失敗
             log.warning("額度路由：寫入狀態失敗", exc_info=True)
             return None
+
+    async def _finish(self, coro: Coroutine) -> None:
+        """做完才走：途中被取消也先等它做完，再把取消往外丟（呼叫的人就不會往下用 API 重做）。"""
+        task = track(coro, self.tasks)
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.wait({task})
+            raise
+
+    async def _save_route(self, obs: Observation, now, switch: quota.Switch | None, sig: quota.Signals) -> None:
+        """寫額度狀態＋發切換通知：狀態寫了、通知沒發的話，之後不會再補。"""
+        applied = await self._apply(obs, now)
+        if applied is not None:
+            self._send_route_notices(applied, switch, sig)
+            if sig.rejected or sig.auth:
+                self._covered()       # 額度、權杖的通知只在切換時發一次；之後同樣原因不另外發
 
     def _token_changed(self, used: str) -> bool:
         """子程序回報權杖失效時再讀一次權杖檔：已經不是這次用的那把（擁有者途中換了）⇒ True。"""
@@ -615,7 +874,7 @@ class ClaudeCliExtractor:
         token: str | None = None
         token_error: ExtractorError | None = None
         o: quota.Outcome | None = None
-        code, out = None, b""
+        code, out, err = None, b"", b""
         try:
             token = read_token(self.token_file)
         except ExtractorError as exc:
@@ -637,12 +896,8 @@ class ClaudeCliExtractor:
         now = now_utc()
         switch = quota.decide(sig, now)
         cli_ok = o is not None and not o.cli_failed
-        applied = await self._apply(Observation(started, cli_ok, switch, sig.auth, bool(sig.usable),
-                                                choice.trial_version), now)
-        if applied is not None:
-            self._send_route_notices(applied, switch, sig)
-            if sig.rejected or sig.auth:
-                self._covered()       # 額度、權杖的通知只在切換時發一次；之後同樣原因不另外發
+        await self._finish(self._save_route(Observation(started, cli_ok, switch, sig.auth, bool(sig.usable),
+                                                        choice.trial_version), now, switch, sig))
         if o is not None:
             _check_tools(out)     # 不允許的工具 ⇒ 不重做（狀態已更新）
         if not cli_ok and (sig.rejected or sig.auth):
@@ -663,7 +918,7 @@ class ClaudeCliExtractor:
             raise orig
         if token_error is not None:
             raise token_error
-        return structured_output(out, code, token)
+        return _answer(out, err, code, token)
 
     def _send_route_notices(self, a: Applied, switch: quota.Switch | None, sig: quota.Signals) -> None:
         n = self.notifier
@@ -683,39 +938,36 @@ class ClaudeCliExtractor:
     async def extract(self, images: list[Path], user_text: str, members: list[MemberRef],
                       sender_key: str, constraints: CommandConstraints,
                       timeout: float) -> ExtractionResult:
-        output = await self._call(
-            self.model, SYSTEM_PROMPT, RESULT_SCHEMA,
-            lambda: build_user_message(images, user_text, members, sender_key, constraints), timeout, "image")
-        return parse_result(output, len(images))
+        return await self._ask(
+            "image", self.model, SYSTEM_PROMPT, RESULT_SCHEMA,
+            lambda: build_user_message(images, user_text, members, sender_key, constraints),
+            lambda output: parse_result(output, len(images)), timeout, "image")
 
     async def extract_text(self, user_text: str, members: list[MemberRef], sender_key: str,
                            today: str, timeout: float, examples: list[dict] | None = None,
                            quoted_entry: dict | None = None, followup: list[dict] | None = None) -> TextIntent:
-        output = await self._call(
-            self.text_model, text_prompt(), TEXT_SCHEMA,
+        return await self._ask(
+            "text", self.text_model, text_prompt(), TEXT_SCHEMA,
             lambda: build_text_message(user_text, members, sender_key, today, examples, quoted_entry, followup),
-            timeout, "text")
-        return parse_text_intent(drop_internal(output))
+            lambda output: parse_text_intent(drop_internal(output)), timeout, "text")
 
     async def extract_receipt_followup(self, receipts: list[dict], user_text: str, members: list[MemberRef],
                                        sender_key: str, constraints: CommandConstraints, followup: list[dict],
                                        timeout: float) -> ExtractionResult:
         """收據接續（長按回覆收據分攤提問卡）：讀圖模型、同一份讀圖 prompt＋接續說明；不送圖，收據用存起來的。"""
-        output = await self._call(
-            self.model, RECEIPT_FOLLOWUP_PROMPT, RECEIPT_FOLLOWUP_SCHEMA,
+        return await self._ask(
+            "followup", self.model, RECEIPT_FOLLOWUP_PROMPT, RECEIPT_FOLLOWUP_SCHEMA,
             lambda: build_receipt_followup_message(receipts, user_text, members, sender_key, constraints, followup),
-            timeout, "image")
-        return parse_receipt_followup(output, receipts)
+            lambda output: parse_receipt_followup(output, receipts), timeout, "image")
 
     async def extract_fx(self, image: Path, timeout: float) -> FxReceipt:
         """換匯收據：讀圖模型（CLAUDE_MODEL），無工具；只抄印出的數字，計算由程式做。"""
-        output = await self._call(self.model, FX_PROMPT, FX_SCHEMA, lambda: build_fx_message(image), timeout, "fx")
-        return parse_fx_result(output)
+        return await self._ask("fx", self.model, FX_PROMPT, FX_SCHEMA, lambda: build_fx_message(image),
+                               parse_fx_result, timeout, "fx")
 
     async def extract_items(self, image: Path, timeout: float) -> ItemsReceipt:
         """收據品項（逐項分帳）：讀圖模型，無工具；只照抄品項與金額，對不對得上由程式驗算。
         用量種類記成 image：llm_usage.kind 的 CHECK 只收 image／text／fx，送別的整列寫不進去；用下面這行 log 分辨。"""
         log.info("讀收據品項（用量記在 image）")
-        output = await self._call(self.model, ITEMS_PROMPT, ITEMS_SCHEMA, lambda: build_fx_message(image), timeout,
-                                  "image")
-        return parse_items_result(output)
+        return await self._ask("items", self.model, ITEMS_PROMPT, ITEMS_SCHEMA, lambda: build_fx_message(image),
+                               parse_items_result, timeout, "image")

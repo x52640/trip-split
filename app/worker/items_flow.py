@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .. import ledger, usage
 from ..db import utc_iso
-from ..extractor import ExtractorError
+from ..extractor import ExtractorError, prefer
 from ..extractor import items as receipt_items
 
 log = logging.getLogger(__package__)       # 與其他 worker 檔同名（app.worker）
@@ -74,6 +74,7 @@ class ItemsFlowMixin:
     async def _run_items(self, target: ItemsTarget) -> str:
         usage.CURRENT_GROUP.set(target.group_id)       # 這個 task 自己的 context，不用還原
         try:
+            prefer.CURRENT.set(await self._read_prefer())      # 不經過 _run_job，自己讀；重試也用同一個
             if not await asyncio.to_thread(self._reserve_items_slot, target.key):
                 return BUSY
             read = await self._extract_items(target)

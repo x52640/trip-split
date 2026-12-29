@@ -63,6 +63,21 @@
   dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 10px 0 0; font-size: 13px; }
   dl.kv dt { color: var(--grey); }
   dl.kv dd { margin: 0; overflow-wrap: anywhere; }
+  /* 用哪個 AI */
+  .choices { display: grid; gap: 8px; margin-bottom: 12px; }
+  .choice { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 14px; text-align: left; border: 2px solid transparent; border-radius: 12px; }
+  .choice.on { background: var(--ok-bg); border-color: var(--ok); }
+  .choice .ring { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--grey); }
+  .choice.on .ring { border: 6px solid var(--ok); background: #fff; }
+  .choice .name { font-size: 16px; font-weight: 600; }
+  .choice .sub { font-size: 13px; }
+  .ailine { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 14px; }
+  .ailine .who { flex: none; width: 76px; font-weight: 600; }
+  .ailine .what { flex: 1; min-width: 0; }
+  .ailine .times { flex: none; color: var(--grey); font-size: 13px; }
+  #aiCard .rowmsg { margin: 0 0 10px; }
+  #aiCard .warn { margin: 0 0 8px 20px; }
+  #aiCard .sub a { color: inherit; }
   /* 用量 */
   .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .tile { background: var(--bg); border-radius: 10px; padding: 8px 10px; }
@@ -85,6 +100,10 @@
   <div id="banner" class="banner" hidden></div>
   <div id="status">載入中…</div>
   <div id="content" hidden>
+    <section class="card" id="aiCard" hidden>
+      <h2>🤖 用哪個 AI</h2>
+      <div id="ai"></div>
+    </section>
     <section class="card" id="systemCard">
       <div id="system"></div>
     </section>

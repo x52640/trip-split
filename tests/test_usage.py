@@ -27,7 +27,7 @@ from app import usage
 from app.config import Settings
 from app.db import Database, connect, migrate
 from app.extractor import ExtractorError, MemberRef
-from app.extractor import claude_cli
+from app.extractor import claude_cli, prefer
 from app.extractor.claude_cli import REQUIRED_FLAGS, ClaudeCliExtractor
 from app.fx_rates import FxClient
 from app.line_client import LineClient
@@ -61,7 +61,7 @@ def fixture_stream(name: str, output: dict | None = None) -> tuple[str, int]:
 # ---------------------------------------------------------------- 假 claude 腳本
 
 FAKE = r'''#!{python}
-import json, os, sys, time
+import json, os, signal, sys, time
 D = {dir!r}
 if "--help" in sys.argv:
     print({help!r})
@@ -73,6 +73,8 @@ spec = json.load(open(os.path.join(D, which + ".json")))
 if spec.get("exit_now"):
     sys.exit(3)
 sys.stdin.read()
+if spec.get("stubborn"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if spec.get("sleep"):
     with open(os.path.join(D, which + ".pid"), "w") as f:
         f.write(str(os.getpid()))
@@ -631,6 +633,45 @@ def test_shutdown_cancels_llm_call_and_writes_cancelled_row(tmp_path, settings, 
     assert (r["outcome"], r["group_id"]) == ("cancelled", GROUP)
     with pytest.raises(ProcessLookupError):
         os.kill(cli.pid("sub"), 0)
+
+
+def test_shutdown_waits_for_a_beaten_call_to_finish(tmp_path, settings, fake_line, fake_fx):
+    """回覆已經用了 ChatGPT 的答案、claude 還在收尾時關機：等它被強制結束、用量寫進去（剛好一列 cancelled）。"""
+    cli = Cli(tmp_path)
+    cli.set("sub", {**ok(), "sleep": 30, "stubborn": True})
+    (tmp_path / "token").write_text(TOKEN)
+    migrate(settings.db_path)
+    rec = UsageRecorder(Database(settings.db_path), AlertConfig(), FakeNotifier())
+    ex = ClaudeCliExtractor(str(cli.script), str(tmp_path / "token"), "sonnet", tmp_path / "sb", usage=rec)
+    ex._optional = []
+
+    class ChatGPT:
+        async def ask(self, *args):
+            while cli.pid("sub") is None:
+                await asyncio.sleep(0.01)
+            return intent("chat", description="備援")
+    ex.backup = claude_cli.Backup(ChatGPT(), "m", {"text": "m"}, {})
+    left, drain = [], rec.drain
+
+    async def drained(*args):
+        left.append(len(ex.tasks))
+        await drain(*args)
+    rec.drain = drained
+    app = create_app(settings, LineClient("t", transport=httpx.MockTransport(fake_line.handler)), start_worker=False,
+                     extractor=ex, fx=FxClient(transport=httpx.MockTransport(fake_fx.handler)))
+
+    async def ask():
+        prefer.CURRENT.set(prefer.CLAUDE)
+        return await ex.extract_text("x", [], "m1", "2027-01-15", 5)
+    with TestClient(app) as c:
+        got = c.portal.call(ask)
+        assert got.description == "備援"
+        os.kill(cli.pid("sub"), 0)
+    with pytest.raises(ProcessLookupError):
+        os.kill(cli.pid("sub"), 0)
+    assert left == [0]                           # 收尾完才關用量，不然那一列會漏
+    assert [r["outcome"] for r in rows(Database(settings.db_path))] == ["cancelled"]
+    assert list((tmp_path / "sb").iterdir()) == []
 
 
 def test_worker_shutdown_waits_at_most_timeout(settings, fake_line):
