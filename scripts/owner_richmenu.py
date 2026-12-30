@@ -7,7 +7,7 @@
 
 選單只出現在和 bot 的一對一聊天；不設 default rich menu，所以朋友私訊 bot 看不到任何選單。
 一顆 URI 按鈕（不經 webhook）：〔🛠 後台〕https://liff.line.me/<LIFF_LEDGER_ID>/admin（系統狀態燈號就在
-後台最上方，2026-12-18 擁有者決定不另設〔📊 狀態〕）。圖片是 repo 裡做好的 deploy/richmenu-owner.png（1200×270）。
+後台最上方，2026-12-18 擁有者決定不另設〔📊 狀態〕）。圖片是 repo 裡做好的 deploy/richmenu-owner.png（2500×844）。
 
 本機狀態檔 <DATA_DIR>/owner-richmenu.json（原子寫入）：rich_menu_id、image_sha256、liff_id、
 linked（可能已綁定的 userId）。**先記再做**：建好選單立刻存 id、綁某人之前先把他加進 linked、
@@ -39,7 +39,7 @@ DATA_API = "https://api-data.line.me/v2/bot"
 MENU_NAME = "owner-admin-v1"
 IMAGE = PROJECT_ROOT / "deploy" / "richmenu-owner.png"
 STATE_FILE = "owner-richmenu.json"
-WIDTH, HEIGHT = 1200, 270
+WIDTH, HEIGHT = 2500, 844
 TIMEOUT_SEC = 15
 
 

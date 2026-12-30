@@ -4,7 +4,9 @@
  * - 資料一律用 textContent 放進畫面（不用 innerHTML）：名字、群組名稱都是別人取的。
  * - 會改變東西的按鈕：撤銷、拒絕、作廢、暫停群組要按兩次（第一次變紅、寫後果），核准、恢復按一次（重送也不會重複）。
  * - 群組數上限（1–10）：產生邀請時選、每位群組管理者可個別改；調低不停用既有群組。
- * - 最上方系統狀態列（綠／黃／紅＋一句話，點開看明細）、〔📊 用量〕區（彙總、依群組／依人、暫停／恢復群組）；
+ * - 最上面〔🤖 用哪個 AI〕：點一下就換先用 Claude／先用 ChatGPT、兩家燈號與今天次數、Claude 官方公告；
+ *   沒設 ChatGPT（d.ai 是 null）就不顯示。openai-fallback 規格 §5.14。
+ * - 系統狀態列（綠／黃／紅＋一句話，點開看明細）、〔📊 用量〕區（彙總、依群組／依人、暫停／恢復群組）；
  *   網址帶 ?view=system（擁有者私人選單〔📊 狀態〕）→ 第一次載入後捲到系統狀態並展開。
  *   擁有者後台規格 §5.2、§5.4、§5.5、§5.7。
  * 純函式（fmtTime、groupSummary、revokeWarning、limitLine、overLimitNote、用量／系統狀態的格式化）匯出給 tests 用 node 測。 */
@@ -100,6 +102,56 @@ function suspendWarning(g) {
     "否則只解除暫停、不開" + (owner ? "（機器人被踢要重新邀請）" : "（被撤銷的要先重新核准他，機器人被踢要朋友重新邀請）") + "。";
 }
 
+// ---- 用哪個 AI ----
+
+function agoText(sec) {
+  if (sec < 60) return "剛剛";
+  if (sec < 3600) return Math.floor(sec / 60) + " 分鐘前";
+  return Math.floor(sec / 3600) + " 小時前";
+}
+
+// 最近 24 小時內那次的結果 → {dot, text}；太久或沒有紀錄 → 待命。時間都用伺服器的，不看手機的鐘
+function aiRecent(side, asOf) {
+  const sec = side.at ? (new Date(asOf) - new Date(side.at)) / 1000 : NaN;
+  if (!side.state || !(sec <= 86400)) return { dot: "grey", text: "待命" };
+  const word = { ok: "正常", slow: "沒回應", down: "連不上" }[side.state];
+  return { dot: side.state === "ok" ? "green" : "red", text: word + "，" + agoText(sec) };
+}
+
+function claudeLine(ai) { return aiRecent(ai.claude, ai.as_of); }
+
+function chatgptLine(ai) {
+  const g = ai.chatgpt;
+  if (g.login_failed) return { dot: "red", text: "登入失效，要重新登入" };
+  if (g.paused) return { dot: "yellow", text: "暫停中" };
+  const mine = aiRecent(g, ai.as_of);
+  if (ai.prefer === "claude" && claudeLine(ai).dot === "red" && mine.dot === "green" &&
+      new Date(g.at) >= new Date(ai.claude.at)) return { dot: "green", text: "正在代答" };
+  return mine;
+}
+
+function aiTimes(side) { return side.today == null ? "讀不到次數" : num(side.today) + " 次"; }
+
+// 兩個選項：{value, title, subs, on, disabled}
+function aiChoices(ai) {
+  const claude = ["有問題自動換 ChatGPT"], gpt = ["有問題換 Claude 的付費 API，不用訂閱"];
+  if (ai.alone.length) claude.push(ai.alone.join("、") + "沒有備援");
+  if (ai.paid.length) gpt.push(ai.paid.join("、") + "一律走付費 API");
+  const locked = !ai.has_key && ai.prefer !== "chatgpt";
+  if (locked) gpt.push("不能選：讀不到付費 API 的金鑰");
+  return [
+    { value: "claude", title: "先用 Claude", subs: claude, on: ai.prefer === "claude", disabled: false },
+    { value: "chatgpt", title: "先用 ChatGPT", subs: gpt, on: ai.prefer === "chatgpt", disabled: locked }];
+}
+
+// 要他處理的事（紅字）；沒有 → ""
+function aiProblem(ai) {
+  if (!ai.prefer) return "讀不到你選了哪一個，現在都走付費 API。請重選一次。";
+  if (ai.prefer === "chatgpt" && !ai.has_key) return "讀不到付費 API 的金鑰：ChatGPT 有問題時沒有人能接手" +
+    (ai.paid.length ? "，" + ai.paid.join("、") + "也不能用。" : "。");
+  return "";
+}
+
 // ---- 系統狀態（§5.5）----
 
 function fmtUptime(sec) {
@@ -160,7 +212,8 @@ function llmText(m) {
   return "自動切換中：目前改用 API" + (r.retry_at ? "，" + fmtTime(r.retry_at) + " 試著換回訂閱" : "");
 }
 
-function systemRows(s) {
+// ai：有掛 ChatGPT 時，模型路由寫明講的是 Claude
+function systemRows(s, ai) {
   const st = s.stuck_events, f = s.failed_24h;
   return [
     ["啟動", s.started_at ? fmtTime(s.started_at) + "（已運作 " + fmtUptime(s.uptime_sec) + "）" : "不明"],
@@ -169,7 +222,7 @@ function systemRows(s) {
     ["最後備份", backupText(s.last_backup)],
     ["卡住的訊息", st.count ? st.count + " 件（最舊 " + fmtTime(st.oldest_at) + "，" + (st.oldest_type || "不明") + "）" : "沒有"],
     ["近 24 小時失敗", f.count ? f.count + " 件：" + f.by_code.map((c) => c.code + " ×" + c.count).join("、") : "沒有"],
-    ["模型路由", llmText(s.llm_mode)],
+    ["模型路由", (ai ? "Claude：" : "") + llmText(s.llm_mode)],
     ["資料庫大小", fmtBytes(s.db_size)],
     ["磁碟剩餘", fmtBytes(s.disk_free)],
     ["健康檢查最後執行", s.health_check_at ? fmtTime(s.health_check_at) : "還沒跑過"],
@@ -189,7 +242,7 @@ if (typeof module !== "undefined") module.exports = {
   fmtTime, groupSummary, revokeWarning, limitLine, overLimitNote,
   fmtUsd, fmtTwd, money, breakdown, missingNote, usageLine, periodHead, periodSub, openerText, personGroups,
   personKey, showUnassigned, suspendWarning, fmtUptime, fmtBytes, issueText, statusLine, backupText, llmText,
-  systemRows, wantsSystemView };
+  systemRows, wantsSystemView, agoText, claudeLine, chatgptLine, aiTimes, aiChoices, aiProblem };
 
 if (typeof document !== "undefined") (function () {
   const $ = (id) => document.getElementById(id);
@@ -199,6 +252,8 @@ if (typeof document !== "undefined") (function () {
   let usageMode = "group";          // 〔依群組｜依人〕
   let lastUsage = null;
   const openKeys = new Set();       // 點開中的明細（重新整理、按鈕操作後保持展開；只在記憶體）
+  let lastAi = null;
+  let aiMsg = null;                 // 換 AI 的結果 {text, err}：顯示在卡片裡
   let rowMsg = null;                // 群組列上一次暫停／恢復的結果 {gid, text, err}：顯示在那一列（手機看不到最上面的 banner）
 
   function el(tag, props, ...kids) {
@@ -278,14 +333,64 @@ if (typeof document !== "undefined") (function () {
     return d;
   }
 
+  // ---- 用哪個 AI ----
+  function renderAi(ai) {
+    lastAi = ai;
+    $("aiCard").hidden = !ai;
+    const box = $("ai");
+    box.replaceChildren();
+    if (!ai) return;
+    const problem = aiProblem(ai), claude = claudeLine(ai);
+    const line = (who, st, side) => el("div", { cls: "ailine" }, el("span", { cls: "dot " + st.dot }),
+      el("span", { cls: "who", text: who }), el("span", { cls: "what", text: st.text }),
+      el("span", { cls: "times", text: aiTimes(side) }));
+    const news = el("div", { cls: "warn", hidden: true });
+    if (aiMsg) box.append(el("div", { cls: "rowmsg" + (aiMsg.err ? " err" : ""), role: "status", text: aiMsg.text }));
+    if (problem) box.append(el("div", { cls: "rowmsg err", text: problem }));
+    box.append(
+      el("div", { cls: "choices", role: "radiogroup", "aria-label": "用哪個 AI" }, aiChoices(ai).map((c) =>
+        el("button", { type: "button", role: "radio", "aria-checked": String(c.on), cls: "choice" + (c.on ? " on" : ""),
+                       disabled: c.disabled, onclick: () => act("prefer", { value: c.value }) },
+          el("span", { cls: "ring" }),
+          el("span", {}, el("div", { cls: "name", text: c.title }), c.subs.map((t) => el("div", { cls: "sub", text: t })))))),
+      line("Claude", claude, ai.claude), news, line("ChatGPT", chatgptLine(ai), ai.chatgpt),
+      el("div", { cls: "sub" }, "次數是今天的。ChatGPT 還剩多少額度，要到 ", usageLink(ai.usage_url), "看。"));
+    if (claude.dot === "red") loadNews(news);
+  }
+
+  function usageLink(url) {
+    if (!url) return "ChatGPT 設定頁";
+    const a = el("a", { href: url, target: "_blank", rel: "noopener", text: "ChatGPT 設定頁" });
+    a.addEventListener("click", (e) => {
+      if (DEV || typeof liff === "undefined" || !liff.isInClient()) return;
+      e.preventDefault();
+      liff.openWindow({ url, external: true });
+    });
+    return a;
+  }
+
+  // Claude 紅燈才問官方公告；不經過 call（它一次只能一個，會擋到按鈕），讀不到就不顯示
+  async function loadNews(box) {
+    try {
+      const res = await fetch("/liff/api/admin", {
+        method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken, action: "claude_status" }),
+      });
+      const text = res.ok ? (await res.json()).text : "";
+      if (!text) return;             // 這時卡片已經重畫過也沒關係：box 不在畫面上了
+      box.textContent = "Claude 官方公告：" + text;
+      box.hidden = false;
+    } catch (e) { /* 只是給人看的 */ }
+  }
+
   // ---- 系統狀態列 ----
-  function renderSystem(s) {
+  function renderSystem(s, ai) {
     const box = $("system");
     box.replaceChildren();
     const head = el("div", { cls: "sysline" }, el("span", { cls: "dot " + (s ? s.level : "unknown") }),
                     el("span", { text: statusLine(s) }));
     if (!s) { box.append(head); return; }
-    const rows = systemRows(s).map(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]).flat();
+    const rows = systemRows(s, ai).map(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]).flat();
     box.append(fold("sys", head, el("dl", { cls: "kv" }, rows)));
   }
 
@@ -379,7 +484,8 @@ if (typeof document !== "undefined") (function () {
   function render(d) {
     $("content").hidden = false;
     status("");
-    renderSystem(d.system);
+    renderAi(d.ai);
+    renderSystem(d.system, d.ai);
     renderUsage(d.usage);
     const lim = d.limits;
     const mg = $("maxGroups");
@@ -465,12 +571,14 @@ if (typeof document !== "undefined") (function () {
     return null;
   }
 
+  // 換 AI 的結果顯示在卡片裡，不放最上面的 banner
   // gid：從群組列按的（暫停／恢復）→ 結果也顯示在那一列；失敗（連不上等）就捲到最上面的訊息
   async function act(action, extra, gid) {
-    rowMsg = null;
+    rowMsg = aiMsg = null;
     const d = await call(action, extra);
-    if (!d) { if (gid) $("banner").scrollIntoView({ block: "center" }); return; }
-    banner(d.message || "", d.ok === false);
+    if (!d) { renderAi(lastAi); if (gid) $("banner").scrollIntoView({ block: "center" }); return; }
+    if (action === "prefer") aiMsg = { text: d.message || "", err: d.ok === false };
+    banner(aiMsg ? "" : d.message || "", d.ok === false);
     if (gid) rowMsg = { gid, text: d.message || "", err: d.ok === false };
     render(d);
     return d;

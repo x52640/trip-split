@@ -34,6 +34,9 @@
   <true/>
   <key>ThrottleInterval</key>
   <integer>10</integer>
+  <!-- 關機最多等幾秒才強制結束：ChatGPT 的新權杖要存好檔，中途被殺掉登入就失效 -->
+  <key>ExitTimeOut</key>
+  <integer>30</integer>
   <key>StandardOutPath</key>
   <string>__APP_DIR__/logs/app.out.log</string>
   <key>StandardErrorPath</key>

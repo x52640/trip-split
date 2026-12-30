@@ -135,7 +135,7 @@ def test_setup_creates_and_links(ctx):
     assert len(line.menus) == 1
     mid, menu = next(iter(line.menus.items()))
     body = menu["body"]
-    assert body["name"] == "owner-admin-v1" and body["size"] == {"width": 1200, "height": 270}
+    assert body["name"] == "owner-admin-v1" and body["size"] == {"width": 2500, "height": 844}
     uris = [a["action"]["uri"] for a in body["areas"]]
     assert uris == [f"https://liff.line.me/{LIFF}/admin"]
     assert body["areas"][0]["bounds"] == {"x": 0, "y": 0, "width": rm.WIDTH, "height": rm.HEIGHT}
@@ -280,7 +280,7 @@ def test_repo_image_is_valid():
     data = (ROOT / "deploy" / "richmenu-owner.png").read_bytes()
     assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) < 1024 * 1024
     width, height = struct.unpack(">II", data[16:24])
-    assert (width, height) == (rm.WIDTH, rm.HEIGHT) == (1200, 270)
+    assert (width, height) == (rm.WIDTH, rm.HEIGHT) == (2500, 844)
 
 
 def test_rejects_non_user_ids():

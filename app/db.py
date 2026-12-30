@@ -712,12 +712,11 @@ def ignored_stub(payload: dict) -> dict:
     return out
 
 
-def finish_job(conn: sqlite3.Connection, event_id: str, state: str, reply_status: str | None,
-               error_code: str | None = None, result: dict | None = None, ignored: bool = False) -> None:
-    """結束事件並清掉 payload 內的 reply token（呼叫端持有交易）。
+def close_event(conn: sqlite3.Connection, event_id: str, state: str, reply_status: str | None,
+                error_code: str | None = None, result: dict | None = None, ignored: bool = False) -> None:
+    """結束事件並清掉 payload 內的 reply token（呼叫端持有交易）。只碰 event_jobs：沒有分帳那些表的資料庫也能用。
     ignored：機器人沒理的訊息 → payload 只留 ignored_stub（不留訊息文字）。
-    沒做完就結束（過期、逾時、出錯）→ 這個事件在「接著記這筆」或長按回覆的提問底下出了但沒送出的下一題作廢：
-    原本那張卡可以再按（提問可以再回覆），那題還開著的話打字會答到它，再按卡片就記兩筆（RD-05、RD-07）。"""
+    分帳的事件一律走 finish_job，直接呼叫這支會漏掉作廢下一題。"""
     row = conn.execute(
         "SELECT payload_json FROM event_jobs WHERE webhook_event_id=?", (event_id,)
     ).fetchone()
@@ -732,6 +731,14 @@ def finish_job(conn: sqlite3.Connection, event_id: str, state: str, reply_status
          json.dumps(result, ensure_ascii=False) if result is not None else None,
          json.dumps(payload, ensure_ascii=False), utc_iso(), event_id),
     )
+
+
+def finish_job(conn: sqlite3.Connection, event_id: str, state: str, reply_status: str | None,
+               error_code: str | None = None, result: dict | None = None, ignored: bool = False) -> None:
+    """分帳的結束事件：close_event＋作廢沒送出的下一題（同一個交易，呼叫端持有）。
+    沒做完就結束（過期、逾時、出錯）→ 這個事件在「接著記這筆」或長按回覆的提問底下出了但沒送出的下一題作廢：
+    原本那張卡可以再按（提問可以再回覆），那題還開著的話打字會答到它，再按卡片就記兩筆（RD-05、RD-07）。"""
+    close_event(conn, event_id, state, reply_status, error_code, result, ignored)
     if state in ("expired", "failed"):
         conn.execute(
             "UPDATE pending_choices SET state='cancelled', resolved_at=? WHERE state='open' AND choice_id IN ("
@@ -771,7 +778,10 @@ def vacuum_marker(path: Path) -> Path:
     return path.with_name(path.name + ".vacuum-pending")
 
 
-def migrate(path: Path) -> int:
+def migrate(path: Path, migrations: list | None = None, vacuum_at: int = VACUUM_AT) -> int:
+    """把資料庫升到最新版，回傳版本。migrations：None＝分帳的 MIGRATIONS；別的資料庫傳自己的清單。
+    vacuum_at：從這版以前升上來時 VACUUM 一次；0＝完全不做（VACUUM_AT 是分帳的版本號，傳自己的清單時要一起傳）。"""
+    steps = MIGRATIONS if migrations is None else migrations
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = connect(path)
     try:
@@ -779,8 +789,8 @@ def migrate(path: Path) -> int:
         conn.execute("PRAGMA foreign_keys = OFF")
         conn.execute("BEGIN IMMEDIATE")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        for i in range(version, len(MIGRATIONS)):
-            step = MIGRATIONS[i]
+        for i in range(version, len(steps)):
+            step = steps[i]
             if callable(step):
                 step(conn)
             else:
@@ -788,19 +798,19 @@ def migrate(path: Path) -> int:
                     if stmt.strip():
                         conn.execute(stmt)
             conn.execute(f"PRAGMA user_version = {i + 1}")
-        if version < len(MIGRATIONS) and (bad := conn.execute("PRAGMA foreign_key_check").fetchall()):
+        if version < len(steps) and (bad := conn.execute("PRAGMA foreign_key_check").fetchall()):
             raise MigrationError(f"外鍵檢查失敗（{len(bad)} 列），例：{tuple(bad[0])}")
         pending = vacuum_marker(path)
-        if version < VACUUM_AT <= len(MIGRATIONS):
+        if version < vacuum_at <= len(steps):
             pending.touch()         # COMMIT 前先留記號：提交後、VACUUM 前當機，下次啟動照樣會補跑
         conn.execute("COMMIT")
         final = conn.execute("PRAGMA user_version").fetchone()[0]
-        if pending.exists():
+        if vacuum_at and pending.exists():
             try:
                 _vacuum(conn)       # 交易外才能跑；升上來那次跑一次，失敗就留記號、下次啟動再試
                 pending.unlink(missing_ok=True)
             except sqlite3.Error as e:      # 例：備份正在讀 → 忙碌。migration 已提交，不擋啟動
-                log.warning("v21 VACUUM 失敗（migration 已完成，下次啟動再試）：%s", e)
+                log.warning("v%d VACUUM 失敗（migration 已完成，下次啟動再試）：%s", vacuum_at, e)
                 pending.touch()
         return final
     except BaseException:
@@ -831,7 +841,8 @@ class Database:
         try:
             conn.execute("PRAGMA query_only = ON")
             conn.execute("BEGIN")
-            conn.execute("SELECT 1 FROM groups LIMIT 1").fetchall()     # 讀取交易從這裡開始（固定版本）
+            # BEGIN 還沒固定版本，第一次讀才算；查 sqlite_master 是因為每個資料庫都有
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
             yield conn
         finally:
             if conn.in_transaction:
